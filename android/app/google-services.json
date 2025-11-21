@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "1026663384766",
+    "project_id": "ebooking-perkeso-ff4c3",
+    "storage_bucket": "ebooking-perkeso-ff4c3.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1026663384766:android:c9abcbaa2cdc386b4a00ef",
+        "android_client_info": {
+          "package_name": "com.example.smartbooking"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDv_Id7QCJKYDxZXSl0_wOU_GqGIZpFBM4"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
