@@ -4,7 +4,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:google_maps_flutter/google_maps_flutter.dart';
-import 'package:geolocator/geolocator.dart'; // For getting user location
+import 'package:geolocator/geolocator.dart'; 
+
+// --- NEW IMPORTS for Firebase and Date Formatting ---
+import 'package:cloud_firestore/cloud_firestore.dart'; 
+import 'package:firebase_auth/firebase_auth.dart'; // ADDED for getting UID
+import 'package:intl/intl.dart'; 
+// --- END NEW IMPORTS ---
 
 // --- Brand Guideline Colors (Refined) ---
 const Color kPrimaryColor = Color(0xFF007DC5);
@@ -112,6 +118,139 @@ class _VBookingPageState extends State<VBookingPage> {
     _paxController.dispose();
     super.dispose();
   }
+
+  // -------------------------------------------------------------------
+  // --- Firestore Logic for Generating Sequential Booking ID ---
+  // -------------------------------------------------------------------
+  Future<String> _generateBookingId(DateTime bookingDate) async {
+    // Format the date to get the yyyymm prefix
+    final idPrefix = DateFormat('yyyyMM').format(bookingDate); // e.g., '202511'
+
+    // Get a reference to the counter document for this month/year in a 'counters' collection
+    final counterRef = FirebaseFirestore.instance.collection('counters').doc(idPrefix);
+
+    int currentCount = 0;
+
+    // Use a Firestore Transaction to safely read, increment, and write the counter
+    // This prevents race conditions if multiple users book at the same time.
+    await FirebaseFirestore.instance.runTransaction((transaction) async {
+      final snapshot = await transaction.get(counterRef);
+      
+      if (snapshot.exists) {
+        // Counter exists, get the current count
+        currentCount = (snapshot.data()?['count'] ?? 0) as int;
+      }
+      
+      // Increment the counter
+      currentCount++;
+
+      // Update the counter document in the transaction
+      transaction.set(counterRef, {'count': currentCount});
+    });
+
+    // Format the count to a 4-digit string (e.g., 1 -> '0001', 123 -> '0123')
+    final idSuffix = currentCount.toString().padLeft(4, '0');
+
+    return '$idPrefix$idSuffix'; // Final format: 'yyyymmxxxx'
+  }
+
+
+  // -------------------------------------------------------------------
+  // --- FIXED: _onBookingSubmitted to save data and navigate ---
+  // -------------------------------------------------------------------
+  Future<void> _onBookingSubmitted() async {
+    // 1. Get the authenticated user ID. Fallback for unauthenticated users.
+    final String currentUserId = FirebaseAuth.instance.currentUser?.uid ?? 'guest_user_id'; 
+
+    // Show a progress indicator while processing
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => const Center(child: CircularProgressIndicator(color: kPrimaryColor)),
+    );
+
+    try {
+      // 2. Generate the unique booking ID based on the pickup date
+      final bookingId = await _generateBookingId(_pickupDateTime!);
+
+      // Get vehicle details
+      final vehicle = _availableVehicles.firstWhere(
+          (v) => (v['plate'] ?? '') == _selectedVehicleType,
+          orElse: () => const {},
+      );
+
+      // 3. Prepare the booking data
+      final bookingData = {
+        'bookingId': bookingId, // The primary key
+        'userId': currentUserId, // Link to the user/list of users
+        'vehiclePlate': _selectedVehicleType,
+        'vehicleModel': vehicle['model'],
+        'vehicleType': vehicle['type'],
+        'pickupDateTime': _pickupDateTime!.toIso8601String(),
+        'returnDateTime': _returnDateTime!.toIso8601String(),
+        'pickupLocation': _pickupLocationController.text,
+        'returnLocation': _sameLocation ? _pickupLocationController.text : _returnLocationController.text,
+        'destination': _destinationController.text,
+        'pax': _pax,
+        'requireDriver': _requireDriver,
+        'purpose': _purpose,
+        'uploadedDocument': _uploadedDocName,
+        'status': 'Pending', // Initial status
+        'timestamp': FieldValue.serverTimestamp(), // Firestore server timestamp for creation
+      };
+
+      // 4. Write to Firestore in the nested collection: user/[userId]/bookings/[bookingId]
+      await FirebaseFirestore.instance
+          .collection('user') 
+          .doc(currentUserId) 
+          .collection('bookings') 
+          .doc(bookingId) 
+          .set(bookingData);
+
+      // Dismiss loading dialog
+      Navigator.of(context).pop();
+
+      // Show success dialog
+      showDialog(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: Colors.green.shade100,
+          title: const Text('Booking Submitted'),
+          content: Text('Your booking request has been successfully submitted with ID: $bookingId'),
+          actions: [
+            TextButton(
+              onPressed: () {
+                Navigator.of(ctx).pop(); // Dismiss the AlertDialog
+                // FIXED: Navigate back to the dashboard ('/dashboard') and remove all other routes
+                Navigator.of(context).pushNamedAndRemoveUntil('/dashboard', (route) => false); 
+              },
+              child: const Text('OK', style: TextStyle(color: Colors.green, fontWeight: FontWeight.bold)),
+            ),
+          ],
+        ),
+      );
+    } catch (e) {
+        // Dismiss loading dialog
+        Navigator.of(context).pop();
+
+        // Show error dialog
+        showDialog(
+            context: context,
+            builder: (ctx) => AlertDialog(
+                backgroundColor: Colors.red.shade100,
+                title: const Text('Booking Failed'),
+                content: Text('An error occurred while submitting your booking: ${e.toString()}'),
+                actions: [
+                    TextButton(
+                        onPressed: () => Navigator.of(ctx).pop(),
+                        child: const Text('OK', style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
+                    ),
+                ],
+            ),
+        );
+    }
+  }
+
 
   @override
   Widget build(BuildContext context) {
@@ -325,28 +464,7 @@ class _VBookingPageState extends State<VBookingPage> {
     );
   }
 
-  Future<void> _onBookingSubmitted() async {
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: Colors.green.shade100,
-        title: const Text('Booking Submitted'),
-        content: const Text('Your booking request has been successfully submitted.'),
-        actions: [
-          TextButton(
-            onPressed: () {
-              // NOTE: Assuming '/myBookingPage' is a defined route or MyBooking2Page
-              Navigator.of(ctx).pop();
-              // Replace with your actual navigation logic after booking
-              // Example: Navigator.push(context, MaterialPageRoute(builder: (_) => const MyBooking2Page()));
-            },
-            child: const Text('OK', style: TextStyle(color: Colors.green, fontWeight: FontWeight.bold)),
-          ),
-        ],
-      ),
-    );
-  }
-
+  // NOTE: This now only calls the updated _onBookingSubmitted which handles Firebase logic
   Widget _buildSubmitButton() {
     return SizedBox(
       width: double.infinity,
@@ -384,7 +502,7 @@ class _VBookingPageState extends State<VBookingPage> {
             );
             return;
           }
-
+          // All validation passed, proceed to submission (which now includes Firebase)
           _onBookingSubmitted();
         },
         child: const Text(
@@ -690,11 +808,13 @@ class _MapPickerPageState extends State<MapPickerPage> {
       if (mounted) {
         // Fallback to initial center if location fails
         _mapController?.animateCamera(CameraUpdate.newLatLngZoom(_initialCenter, 12.0));
+        // NOTE: The error message you saw is likely here.
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not get location. Showing default map view. Error: $e')));
       }
     }
   }
 
+  // FIXED: Added region=my parameter for stronger Malaysia bias.
   Future<void> _searchPlaces(String input) async {
     if (input.trim().length < 2) {
       setState(() => _predictions = []);
@@ -712,7 +832,7 @@ class _MapPickerPageState extends State<MapPickerPage> {
       
       // Google Places Autocomplete API call
       final url = Uri.parse(
-          'https://maps.googleapis.com/maps/api/place/autocomplete/json?input=${Uri.encodeQueryComponent(input)}&key=$kGoogleMapsApiKey&sessiontoken=$_sessionToken&locationbias=${Uri.encodeQueryComponent(locationBias)}&components=country:MY');
+          'https://maps.googleapis.com/maps/api/place/autocomplete/json?input=${Uri.encodeQueryComponent(input)}&key=$kGoogleMapsApiKey&sessiontoken=$_sessionToken&locationbias=${Uri.encodeQueryComponent(locationBias)}&components=country:MY&region=my'); // <<< FIXED HERE
       final resp = await http.get(url).timeout(const Duration(seconds: 10));
       if (resp.statusCode == 200) {
         final jsonResp = json.decode(resp.body) as Map<String, dynamic>;

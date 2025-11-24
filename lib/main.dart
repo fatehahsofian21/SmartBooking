@@ -178,10 +178,13 @@ class _LoginPageState extends State<LoginPage> {
       // Role-based navigation using email prefix
       if (userEmail != null) {
         if (userEmail.startsWith("driver@")) {
+          // Changed to pushNamedAndRemoveUntil for proper navigation flow after login
           Navigator.of(context).pushNamedAndRemoveUntil('/dridash', (route) => false);
         } else if (userEmail.startsWith("approver@")) {
+          // Changed to pushNamedAndRemoveUntil for proper navigation flow after login
           Navigator.of(context).pushNamedAndRemoveUntil('/appdash', (route) => false);
         } else {
+          // Changed to pushNamedAndRemoveUntil for proper navigation flow after login
           Navigator.of(context).pushNamedAndRemoveUntil('/dashboard', (route) => false);
         }
       }
@@ -312,8 +315,9 @@ class _LoginPageState extends State<LoginPage> {
                     Center(
                       child: Column(
                         children: [
+                          // NOTE: Ensure you have an asset named 'assets/perkeso.png'
                           Image.asset('assets/perkeso.png',
-                              height: 90, fit: BoxFit.contain),
+                              height: 90, fit: BoxFit.contain), 
                           const SizedBox(height: 8.0),
                           const Text(
                             'SmartBooking',
@@ -437,7 +441,7 @@ class GradientButton extends StatelessWidget {
       decoration: BoxDecoration(
         gradient: gradient,
         borderRadius: BorderRadius.circular(10.0),
-        // FIXED: Changed 'boxBoxShadow' to 'boxShadow'
+        // FIXED: Corrected the typo 'boxBoxShadow' to 'boxShadow'
         boxShadow: [
           BoxShadow(
               color: Colors.blue.withOpacity(0.3),

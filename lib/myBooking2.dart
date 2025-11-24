@@ -1,45 +1,142 @@
 import 'package:flutter/material.dart';
-// NEW: Import the rating bar package
+import 'package:cloud_firestore/cloud_firestore.dart'; 
+import 'package:firebase_auth/firebase_auth.dart';     
+import 'package:intl/intl.dart';                      
 import 'package:flutter_rating_bar/flutter_rating_bar.dart';
-import 'Vbooking.dart'; // Retained original relative import
-import 'dashboard2.dart'; // Retained original relative import
-import 'package:url_launcher/url_launcher.dart'; // Import for document viewing
+import 'Vbooking.dart'; 
+import 'dashboard2.dart'; 
+import 'package:url_launcher/url_launcher.dart'; 
 
-// Needed for MyCalendar's home navigation
+// =========================================================
+// 1. BOOKING DATA MODEL
+// =========================================================
+class Booking {
+  final String bookingId;
+  final String userId;
+  final String vehiclePlate;
+  final String vehicleModel;
+  final String vehicleType;
+  final DateTime pickupDateTime;
+  final DateTime returnDateTime;
+  final String pickupLocation;
+  final String returnLocation;
+  final String destination;
+  final int pax;
+  final bool requireDriver;
+  final String purpose;
+  final String status;
+  final String? uploadedDocument; 
+  final String? assignedDriver;   
+  final DateTime? approvalDateTime; 
+  
+  // --- NEW FIELDS FOR REJECTION ---
+  final String? rejectionReason;
+  final String? rejectedBy;
+  final DateTime? rejectionDateTime;
 
-const Color kPrimaryColor = Color(0xFF007DC5);       // PERKESO's primary blue
-const Color kPrimaryDarkColor = Color.fromARGB(255, 24, 42, 94); // Dark blue for text/headers
-const Color kBackgroundColor = Color(0xFFF5F5F5);   // Standard light gray background
-const Color kApproved = Color(0xFF007DC5);     // Blue (matches primary)
-const Color kPending = Color(0xFFF39F21);     // Mustard yellow
-const Color kWarning = Color(0xFFA82525);     // Red (for rejected/canceled/errors)
-const Color kHoliday = Color(0xFFE74C3C);     // Red for holidays
-const Color kComplete = Color(0xFF2ECC71);    // Green for complete status
+  Booking({
+    required this.bookingId,
+    required this.userId,
+    required this.vehiclePlate,
+    required this.vehicleModel,
+    required this.vehicleType,
+    required this.pickupDateTime,
+    required this.returnDateTime,
+    required this.pickupLocation,
+    required this.returnLocation,
+    required this.destination,
+    required this.pax,
+    required this.requireDriver,
+    required this.purpose,
+    required this.status,
+    this.uploadedDocument,
+    this.assignedDriver,
+    this.approvalDateTime,
+    this.rejectionReason,
+    this.rejectedBy,
+    this.rejectionDateTime,
+  });
+
+  factory Booking.fromFirestore(Map<String, dynamic> data) {
+    DateTime? _parseDateTime(dynamic field) {
+      if (field is Timestamp) {
+        return field.toDate();
+      } else if (field is String && field.isNotEmpty) {
+        return DateTime.tryParse(field);
+      }
+      return null;
+    }
+
+    String? _parseString(dynamic field) {
+      if (field is String && field.isNotEmpty) return field;
+      return null;
+    }
+
+    DateTime pickupDate = _parseDateTime(data['pickupDateTime']) ?? DateTime.now();
+    DateTime returnDate = _parseDateTime(data['returnDateTime']) ?? DateTime.now();
+
+    return Booking(
+      bookingId: data['bookingId'] ?? 'N/A',
+      userId: data['userId'] ?? 'N/A',
+      vehiclePlate: data['vehiclePlate'] ?? 'N/A',
+      vehicleModel: data['vehicleModel'] ?? 'N/A',
+      vehicleType: data['vehicleType'] ?? 'N/A',
+      pickupDateTime: pickupDate, 
+      returnDateTime: returnDate,
+      pickupLocation: data['pickupLocation'] ?? 'N/A',
+      returnLocation: data['returnLocation'] ?? 'N/A',
+      destination: data['destination'] ?? 'N/A',
+      pax: (data['pax'] as num?)?.toInt() ?? 1,
+      requireDriver: data['requireDriver'] ?? false,
+      purpose: data['purpose'] ?? 'N/A',
+      status: (data['status'] as String? ?? 'PENDING').toUpperCase(), 
+      uploadedDocument: _parseString(data['uploadedDocument']),
+      assignedDriver: _parseString(data['assignedDriver']),
+      approvalDateTime: _parseDateTime(data['approvalDateTime']), 
+      rejectionReason: _parseString(data['rejectionReason']),
+      rejectedBy: _parseString(data['rejectedBy']),
+      rejectionDateTime: _parseDateTime(data['rejectionDateTime']),
+    );
+  }
+}
+
+// --- Super Booking Model ---
+class SuperBooking {
+  final Booking booking;
+  final String requesterName; 
+  final String requesterDepartment; 
+
+  SuperBooking({
+    required this.booking,
+    required this.requesterName,
+    this.requesterDepartment = 'N/A',
+  });
+}
+
+// Global Constants/Colors
+const Color kPrimaryColor = Color(0xFF007DC5);
+const Color kPrimaryDarkColor = Color.fromARGB(255, 24, 42, 94);
+const Color kBackgroundColor = Color(0xFFF5F5F5);
+const Color kApproved = Color(0xFF007DC5);
+const Color kPending = Color(0xFFF39F21);
+const Color kWarning = Color(0xFFA82525);
+const Color kComplete = Color(0xFF2ECC71);
 const Color kBorder = Color(0xFFCFD6DE);
-const Color kRejectColor = Color(0xFFdc3545); // Added for consistency
-const Color kApproveColor = Color(0xFF28a745); // Added for consistency
+const Color kApproveColor = Color(0xFF28a745); 
 
-// DUMMY CONSTANTS for document download/view (COPIED FROM PREVIOUS FILE)
 const String kDownloadBaseUrl = 'https://docs.google.com/gview?url=';
 const String kDummyPdfUrl = 'https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf';
 
-
-// Centralized helper function to determine status color
 Color _statusColor(String status) {
   switch (status) {
-    case 'PENDING':
-      return kPending;
-    case 'APPROVED':
-      return kApproved;
-    case 'HOLIDAY':
-      return kWarning;
-    case 'COMPLETE':
-      return kComplete;
+    case 'PENDING': return kPending;
+    case 'APPROVED': return kApproved;
+    case 'ASSIGNED': return kApproveColor; // Added ASSIGNED
+    case 'HOLIDAY': return kWarning;
+    case 'COMPLETE': return kComplete;
     case 'REJECTED':
-    case 'CANCELED':
-      return kWarning;
-    default:
-      return Colors.grey;
+    case 'CANCELED': return kWarning;
+    default: return Colors.grey;
   }
 }
 
@@ -47,30 +144,29 @@ String _formatDateTime(String? dt) {
   if (dt == null || dt.isEmpty) return 'N/A';
   try {
     final d = DateTime.parse(dt);
-    return '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year} ${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
+    return DateFormat('dd/MM/yyyy HH:mm').format(d);
   } catch (_) {
     return dt ?? 'N/A';
   }
 }
 
-String _formatTime(String? dt) {
-  if (dt == null || dt.isEmpty) return '';
-  try {
-    final d = DateTime.parse(dt);
-    return '${d.hour.toString().padLeft(2, "0")}:${d.minute.toString().padLeft(2, "0")}';
-  } catch (_) {
-    return dt ?? '';
-  }
+String _formatDateTimeFromObject(DateTime? dt) {
+  if (dt == null) return 'N/A';
+  return DateFormat('dd/MM/yyyy HH:mm').format(dt);
+}
+
+String _formatTimeFromObject(DateTime? dt) {
+  if (dt == null) return '';
+  return DateFormat('HH:mm').format(dt);
 }
 
 // =========================================================================
-// BOOKING DETAILS PAGE (REFINED TO MATCH MyBooking.dart)
+// 2. BOOKING DETAILS PAGE
 // =========================================================================
 class BookingDetailsPage extends StatelessWidget {
   final Map<String, dynamic> booking;
   const BookingDetailsPage({super.key, required this.booking});
 
-  // NEW: Function to handle the document download/view (Restored url_launcher logic)
   Future<void> _launchDownloadUrl(String docName) async {
     final String encodedUrl = Uri.encodeComponent(kDummyPdfUrl);
     final Uri launchUri = Uri.parse('$kDownloadBaseUrl$encodedUrl');
@@ -78,7 +174,6 @@ class BookingDetailsPage extends StatelessWidget {
     if (await canLaunchUrl(launchUri)) {
       await launchUrl(launchUri, mode: LaunchMode.externalApplication); 
     } else {
-      // ignore: avoid_print
       print('Could not launch $launchUri');
     }
   }
@@ -94,32 +189,20 @@ class BookingDetailsPage extends StatelessWidget {
         children: [
           Text(
             title,
-            style: const TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.bold,
-              color: Color(0xFF8B97A6),
-            ),
+            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Color(0xFF8B97A6)),
           ),
           const SizedBox(height: 4),
-          Text(
-            value, // Use the non-null value here
-            style: TextStyle(
-              fontSize: 16,
-              color: valueColor,
-            ),
-          ),
+          Text(value, style: TextStyle(fontSize: 16, color: valueColor)),
           const Divider(height: 16),
         ],
       ),
     );
   }
 
-  // NEW: Info row for Downloadable Document (COPIED FROM PREVIOUS FILE)
   Widget _buildDownloadableInfoRow(String title, String? docName) {
     if (docName == null || docName == 'N/A' || docName.trim().isEmpty) {
       return _buildInfoRow(title, 'No Document Uploaded');
     }
-
     return Padding(
       padding: const EdgeInsets.only(bottom: 12.0),
       child: Column(
@@ -128,20 +211,13 @@ class BookingDetailsPage extends StatelessWidget {
           Text(title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Color(0xFF8B97A6))),
           const SizedBox(height: 4),
           InkWell(
-            onTap: () => _launchDownloadUrl(docName), // Restored to use actual url_launcher
+            onTap: () => _launchDownloadUrl(docName), 
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Icon(Icons.picture_as_pdf, color: kRejectColor, size: 20),
+                const Icon(Icons.picture_as_pdf, color: kWarning, size: 20),
                 const SizedBox(width: 8),
-                Text(
-                  docName,
-                  style: const TextStyle(
-                    fontSize: 16, 
-                    color: kPrimaryColor, 
-                    decoration: TextDecoration.underline,
-                  ),
-                ),
+                Text(docName, style: const TextStyle(fontSize: 16, color: kPrimaryColor, decoration: TextDecoration.underline)),
                 const SizedBox(width: 8),
                 const Icon(Icons.download, color: kPrimaryColor, size: 18),
               ],
@@ -153,17 +229,10 @@ class BookingDetailsPage extends StatelessWidget {
     );
   }
 
-  // NEW: Info row for Approved By (COPIED AND ADAPTED FROM REFERENCE)
   Widget _buildApprovedByInfoRow(String? approvedBy, String? approvalDateTime) {
-    // Only show the box if there is an approvedBy name
     if (approvedBy == null || approvedBy.trim().isEmpty || approvedBy.toUpperCase() == 'N/A') {
       return const SizedBox.shrink();
     }
-
-    final String approvedText = 'Approved by: $approvedBy';
-    // Format the date/time string using the helper
-    final String dateTimeText = 'Date/Time: ${_formatDateTime(approvalDateTime)}'; 
-
     return Padding(
       padding: const EdgeInsets.only(bottom: 12.0),
       child: Container(
@@ -176,13 +245,13 @@ class BookingDetailsPage extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('APPROVAL DETAILS', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: kApproveColor)),
+            const Text('APPROVAL DETAILS', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: kApproveColor)),
             const Divider(height: 12, color: Colors.transparent),
             Row(
               children: [
                 const Icon(Icons.person_pin, size: 18, color: kApproveColor),
                 const SizedBox(width: 8),
-                Expanded(child: Text(approvedText, style: const TextStyle(fontSize: 15, color: kApproveColor, fontWeight: FontWeight.w500))),
+                Expanded(child: Text('Approved by: $approvedBy', style: const TextStyle(fontSize: 15, color: kApproveColor, fontWeight: FontWeight.w500))),
               ],
             ),
             const SizedBox(height: 8),
@@ -190,7 +259,7 @@ class BookingDetailsPage extends StatelessWidget {
               children: [
                 const Icon(Icons.access_time_filled, size: 18, color: kApproveColor),
                 const SizedBox(width: 8),
-                Expanded(child: Text(dateTimeText, style: const TextStyle(fontSize: 15, color: kApproveColor, fontWeight: FontWeight.w500))),
+                Expanded(child: Text('Date/Time: ${_formatDateTime(approvalDateTime)}', style: const TextStyle(fontSize: 15, color: kApproveColor, fontWeight: FontWeight.w500))),
               ],
             ),
           ],
@@ -199,6 +268,44 @@ class BookingDetailsPage extends StatelessWidget {
     );
   }
 
+  Widget _buildRejectedByInfoRow(String? rejectedBy, String? rejectionDateTime) {
+    if (rejectedBy == null || rejectedBy.trim().isEmpty || rejectedBy.toUpperCase() == 'N/A') {
+      return const SizedBox.shrink();
+    }
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12.0),
+      child: Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: kWarning.withOpacity(0.05),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: kWarning.withOpacity(0.3)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('REJECTION DETAILS', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: kWarning)),
+            const Divider(height: 12, color: Colors.transparent),
+            Row(
+              children: [
+                const Icon(Icons.person_off, size: 18, color: kWarning),
+                const SizedBox(width: 8),
+                Expanded(child: Text('Rejected by: $rejectedBy', style: const TextStyle(fontSize: 15, color: kWarning, fontWeight: FontWeight.w500))),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                const Icon(Icons.access_time_filled, size: 18, color: kWarning),
+                const SizedBox(width: 8),
+                Expanded(child: Text('Date/Time: ${_formatDateTime(rejectionDateTime)}', style: const TextStyle(fontSize: 15, color: kWarning, fontWeight: FontWeight.w500))),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   Widget _buildStatusTag(String status) {
     return Container(
@@ -209,12 +316,7 @@ class BookingDetailsPage extends StatelessWidget {
       ),
       child: Text(
         status,
-        style: const TextStyle(
-          color: Colors.white,
-          fontWeight: FontWeight.bold,
-          fontSize: 16,
-          letterSpacing: 0.8,
-        ),
+        style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16, letterSpacing: 0.8),
       ),
     );
   }
@@ -235,33 +337,23 @@ class BookingDetailsPage extends StatelessWidget {
                 TextField(
                   onChanged: (value) => cancelReason = value,
                   maxLines: 3,
-                  decoration: const InputDecoration(
-                    hintText: 'Reason for cancellation',
-                    border: OutlineInputBorder(),
-                  ),
+                  decoration: const InputDecoration(hintText: 'Reason for cancellation', border: OutlineInputBorder()),
                 ),
               ],
             ),
           ),
           actions: <Widget>[
-            TextButton(
-              child: const Text('No'),
-              onPressed: () => Navigator.of(dialogContext).pop(),
-            ),
+            TextButton(child: const Text('No'), onPressed: () => Navigator.of(dialogContext).pop()),
             TextButton(
               style: TextButton.styleFrom(foregroundColor: kWarning),
               child: const Text('Yes, Cancel'),
               onPressed: () {
                 if (cancelReason.trim().isEmpty) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Cancellation reason is required.')),
-                  );
+                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Cancellation reason is required.')));
                   return;
                 }
                 Navigator.of(dialogContext).pop();
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text('Booking $bookingId canceled with reason: $cancelReason')),
-                );
+                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Booking $bookingId canceled with reason: $cancelReason')));
                 Navigator.of(context).pop();
               },
             ),
@@ -271,11 +363,9 @@ class BookingDetailsPage extends StatelessWidget {
     );
   }
   
-  // ADDED BACK: _showFeedbackDialog (using RatingBar)
   Future<void> _showFeedbackDialog(BuildContext context) async {
     double rating = 3.0;
     final feedbackController = TextEditingController();
-
     return showDialog(
       context: context,
       builder: (context) {
@@ -296,21 +386,14 @@ class BookingDetailsPage extends StatelessWidget {
                         minRating: 1,
                         itemPadding: const EdgeInsets.symmetric(horizontal: 4.0),
                         itemBuilder: (context, _) => const Icon(Icons.star, color: kPending),
-                        onRatingUpdate: (newRating) {
-                          setState(() {
-                            rating = newRating;
-                          });
-                        },
+                        onRatingUpdate: (newRating) => setState(() => rating = newRating),
                       ),
                     ),
                     const SizedBox(height: 20),
                     TextField(
                       controller: feedbackController,
                       maxLines: 4,
-                      decoration: const InputDecoration(
-                        hintText: 'Add your comments here...',
-                        border: OutlineInputBorder(),
-                      ),
+                      decoration: const InputDecoration(hintText: 'Add your comments here...', border: OutlineInputBorder()),
                     ),
                   ],
                 ),
@@ -318,17 +401,12 @@ class BookingDetailsPage extends StatelessWidget {
             },
           ),
           actions: [
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(),
-              child: const Text('Cancel'),
-            ),
+            TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
             ElevatedButton(
               style: ElevatedButton.styleFrom(backgroundColor: kPrimaryColor),
               onPressed: () {
                 Navigator.of(context).pop();
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text('Feedback submitted: $rating stars.')),
-                );
+                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Feedback submitted: $rating stars.')));
               },
               child: const Text('Submit', style: TextStyle(color: Colors.white)),
             ),
@@ -364,15 +442,9 @@ class BookingDetailsPage extends StatelessWidget {
                         return ChoiceChip(
                           label: Text(category),
                           selected: selectedCategory == category,
-                          onSelected: (selected) {
-                            setState(() {
-                              selectedCategory = selected ? category : null;
-                            });
-                          },
+                          onSelected: (selected) => setState(() => selectedCategory = selected ? category : null),
                           selectedColor: kPrimaryColor,
-                          labelStyle: TextStyle(
-                            color: selectedCategory == category ? Colors.white : Colors.black,
-                          ),
+                          labelStyle: TextStyle(color: selectedCategory == category ? Colors.white : Colors.black),
                         );
                       }).toList(),
                     ),
@@ -385,20 +457,13 @@ class BookingDetailsPage extends StatelessWidget {
                       divisions: 2,
                       label: severity == 0 ? 'Minor' : (severity == 1 ? 'Moderate' : 'Urgent'),
                       activeColor: severity == 2 ? kWarning : (severity == 1 ? kPending : kComplete),
-                      onChanged: (value) {
-                        setState(() {
-                          severity = value;
-                        });
-                      },
+                      onChanged: (value) => setState(() => severity = value),
                     ),
                     const SizedBox(height: 20),
                     TextField(
                       controller: complaintController,
                       maxLines: 4,
-                      decoration: const InputDecoration(
-                        hintText: 'Please describe the issue...',
-                        border: OutlineInputBorder(),
-                      ),
+                      decoration: const InputDecoration(hintText: 'Please describe the issue...', border: OutlineInputBorder()),
                     ),
                   ],
                 ),
@@ -406,23 +471,16 @@ class BookingDetailsPage extends StatelessWidget {
             },
           ),
           actions: [
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(),
-              child: const Text('Cancel'),
-            ),
+            TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
             ElevatedButton(
               style: ElevatedButton.styleFrom(backgroundColor: kWarning),
               onPressed: () {
                 if (selectedCategory == null) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Please select a complaint category.')),
-                  );
+                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please select a complaint category.')));
                   return;
                 }
                 Navigator.of(context).pop();
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text('Complaint filed for $selectedCategory.')),
-                );
+                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Complaint filed for $selectedCategory.')));
               },
               child: const Text('Submit', style: TextStyle(color: Colors.white)),
             ),
@@ -432,7 +490,6 @@ class BookingDetailsPage extends StatelessWidget {
     );
   }
 
-  // MODIFIED: Restored both Feedback and Complaint buttons for COMPLETE status
   Widget _buildActionButtons(BuildContext context) {
     final status = booking['status'] ?? 'UNKNOWN';
     final bookingId = booking['id'] ?? '';
@@ -490,10 +547,14 @@ class BookingDetailsPage extends StatelessWidget {
   Widget build(BuildContext context) {
     final String status = booking['status'] ?? 'UNKNOWN';
     final bool showApprovedDetails = status == 'APPROVED' || status == 'COMPLETE';
+    final bool showRejectedDetails = status == 'REJECTED';
     
-    // Extracting the assigned driver and approval time directly from the booking map
     final String assignedDriver = booking['assignedDriver'] ?? 'N/A'; 
     final String approvalDateTime = booking['approvalDateTime'] ?? '';
+    
+    // --- GET REJECTION DATA ---
+    final String rejectedBy = booking['rejectedBy'] ?? 'N/A';
+    final String rejectionDateTime = booking['rejectionDateTime'] ?? '';
 
     return Scaffold(
       backgroundColor: kBackgroundColor,
@@ -533,16 +594,22 @@ class BookingDetailsPage extends StatelessWidget {
                     const Text('Vehicle Booking Information', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: kPrimaryColor)),
                     const SizedBox(height: 16),
                     
+                    // --- SHOW APPROVAL BOX ---
                     if (showApprovedDetails) 
-                      // NEW: Use the Approval Info box for approved/complete status
                       _buildApprovedByInfoRow(
-                        'Approver Name (Dummy)', // Approver name is not in the map, so I use a dummy string here.
+                        assignedDriver, 
                         approvalDateTime,
+                      ),
+                    
+                    // --- SHOW REJECTION BOX ---
+                    if (showRejectedDetails)
+                      _buildRejectedByInfoRow(
+                        rejectedBy,
+                        rejectionDateTime,
                       ),
                     
                     _buildInfoRow('Booking ID', booking['id'] ?? 'N/A'),
                     
-                    // Display Assigned Driver only if explicitly present and status is approved/complete
                     if (showApprovedDetails && assignedDriver.toUpperCase() != 'N/A')
                       _buildInfoRow('Assigned Driver', assignedDriver),
                       
@@ -557,7 +624,6 @@ class BookingDetailsPage extends StatelessWidget {
                     _buildInfoRow('Return Location', booking['returnLocation']),
                     _buildInfoRow('Purpose of Booking', booking['purpose']),
                     
-                    // Show Downloadable Document for all statuses
                     _buildDownloadableInfoRow('Supported Document', booking['uploadedDocName']),
                     
                     if (status == 'REJECTED' && booking['rejectionReason'] != null)
@@ -575,6 +641,9 @@ class BookingDetailsPage extends StatelessWidget {
   }
 }
 
+// =========================================================================
+// 3. MY BOOKING 2 PAGE (UPDATED SUPER CALENDAR FILTER)
+// =========================================================================
 class MyBooking2Page extends StatefulWidget {
   const MyBooking2Page({super.key});
 
@@ -583,10 +652,18 @@ class MyBooking2Page extends StatefulWidget {
 }
 
 class _MyBooking2PageState extends State<MyBooking2Page> {
-  // ======================= REFINED STATE =======================
-  bool _isMyCalendarActive = false;
-  // =============================================================
+  final FirebaseAuth _auth = FirebaseAuth.instance;
+  Map<int, List<Booking>> _bookingsByDayMy = {}; 
+  List<Booking>? _bookingsForSelectedDateMy;
+  DateTime? _selectedDateMy;
+  bool _isLoadingMy = true; 
 
+  Map<int, List<SuperBooking>> _bookingsByDaySuper = {}; 
+  List<SuperBooking>? _bookingsForSelectedDateSuper;
+  DateTime? _selectedDateSuper;
+  bool _isLoadingSuper = true; 
+
+  bool _isMyCalendarActive = false;
   final PageController _pageController = PageController(initialPage: 120);
   final DateTime _baseMonth = DateTime(DateTime.now().year, DateTime.now().month, 1);
   static const _monthNames = <String>[
@@ -594,39 +671,140 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
     'July', 'August', 'September', 'October', 'November', 'December'
   ];
 
-  DateTime? _selectedDateSuper;
-  List<Map<String, String>>? _bookingsForSelectedDateSuper;
-  final Map<int, List<Map<String, String>>> bookingsByDaySuper = {
-    5: [{'plate': 'WPC1234', 'name': 'SHERA', 'department': 'Engineering', 'time': '10:00 AM – 3:00 PM', 'status': 'APPROVED', 'vehicle': 'Car'}],
-    9: [{'plate': 'VAN9988', 'name': 'SAMIR', 'department': 'HR', 'time': '2:00 PM – 5:00 PM', 'status': 'PENDING', 'vehicle': 'Van'}],
-    25: [{'name': 'PUBLIC HOLIDAY', 'department': '', 'time': '', 'status': 'HOLIDAY', 'vehicle': ''}],
-  };
-  
-  DateTime? _selectedDateMy;
-  List<Map<String, dynamic>>? _bookingsForSelectedDateMy;
-  final Map<int, List<Map<String, dynamic>>> bookingsByDayMy = {};
-  final List<Map<String, dynamic>> _allMyBookings = [
-    // ADDED DUMMY DRIVER AND APPROVAL TIME
-    {'id': '1', 'vehicle': 'Car', 'plate': 'WPC1234', 'status': 'PENDING', 'pickupDate': '2025-10-05 10:00', 'returnDate': '2025-10-05 14:00', 'model': 'Toyota Vios', 'pax': 2, 'requireDriver': true, 'destination': 'Kuala Lumpur Convention Centre', 'pickupLocation': 'PERKESO JALAN AMPANG', 'returnLocation': 'PERKESO JALAN AMPANG', 'purpose': 'Official meeting.', 'uploadedDocName': 'meeting_req.pdf', 'assignedDriver': 'N/A', 'approvalDateTime': null},
-    {'id': '2', 'vehicle': 'Van', 'plate': 'VAN9988', 'status': 'APPROVED', 'pickupDate': '2025-10-09 14:00', 'returnDate': '2025-10-09 17:00', 'model': 'Toyota Hiace', 'pax': 5, 'requireDriver': false, 'destination': 'Klang Valley Site A', 'pickupLocation': 'PERKESO JALAN AMPANG', 'returnLocation': 'Klang Valley Site A', 'purpose': 'Site inspection.', 'uploadedDocName': null, 'assignedDriver': 'Bala Subramaniam', 'approvalDateTime': '2025-10-09 10:30'},
-    {'id': '6', 'vehicle': 'Car', 'plate': 'CAR1234', 'status': 'COMPLETE', 'pickupDate': '2025-10-20 09:00', 'returnDate': '2025-10-20 12:00', 'model': 'Toyota Vios', 'pax': 3, 'requireDriver': false, 'destination': 'Bandar Sunway', 'pickupLocation': 'PERKESO JALAN AMPANG', 'returnLocation': 'PERKESO JALAN AMPANG', 'purpose': 'Client visit.', 'uploadedDocName': null, 'assignedDriver': 'Chan Wei Lun', 'approvalDateTime': '2025-10-18 15:00'},
-    {'id': '7', 'vehicle': 'Car', 'plate': 'CAR6677', 'status': 'REJECTED', 'pickupDate': '2025-10-22 10:00', 'returnDate': '2025-10-22 14:00', 'model': 'Proton Persona', 'pax': 2, 'requireDriver': true, 'destination': 'Shah Alam Factory', 'pickupLocation': 'PERKESO JALAN AMPANG', 'returnLocation': 'PERKESO JALAN AMPANG', 'purpose': 'Machine inspection.', 'uploadedDocName': 'inspection_list.pdf', 'rejectionReason': 'Vehicle is unavailable due to maintenance.', 'assignedDriver': 'N/A', 'approvalDateTime': null},
-  ];
-
   @override
   void initState() {
     super.initState();
-    _rebuildMyCalendarBookingsMap();
+    final initialMonth = _monthForPage(_pageController.initialPage);
+    _fetchBookings(initialMonth); 
+    _fetchSuperBookings(initialMonth); 
+  }
+  
+  Future<void> _fetchSuperBookings(DateTime month) async {
+    setState(() {
+      if (month.month != (_selectedDateSuper?.month ?? -1)) {
+          _isLoadingSuper = true;
+      }
+    });
+
+    try {
+      final startOfMonth = DateTime(month.year, month.month, 1);
+      final endOfMonth = DateTime(month.year, month.month + 1, 0).add(const Duration(hours: 23, minutes: 59, seconds: 59, milliseconds: 999));
+      
+      final startFilter = startOfMonth.toIso8601String().substring(0, 10);
+      final endFilter = endOfMonth.toIso8601String(); 
+
+      final snapshot = await FirebaseFirestore.instance
+          .collectionGroup('bookings')
+          .where('pickupDateTime', isGreaterThanOrEqualTo: startFilter) 
+          .where('pickupDateTime', isLessThanOrEqualTo: endFilter)
+          .get();
+
+      final newBookingsByDay = <int, List<SuperBooking>>{};
+      final userIds = snapshot.docs.map((doc) => doc.data()['userId'] as String).where((id) => id.isNotEmpty).toSet().toList();
+      
+      Map<String, dynamic> userDetails = {};
+      if(userIds.isNotEmpty) {
+        final usersToQuery = userIds.take(10).toList();
+        final usersSnapshot = await FirebaseFirestore.instance
+            .collection('user')
+            .where(FieldPath.documentId, whereIn: usersToQuery) 
+            .get();
+            
+        userDetails = {for (var doc in usersSnapshot.docs) doc.id: doc.data()};
+      }
+
+      for (var doc in snapshot.docs) {
+        final booking = Booking.fromFirestore(doc.data());
+        
+        // --- FILTER LOGIC: ONLY PENDING, APPROVED, ASSIGNED ---
+        // Skip Rejected, Complete, Canceled, Holiday
+        if (booking.status != 'PENDING' && 
+            booking.status != 'APPROVED' && 
+            booking.status != 'ASSIGNED') {
+          continue;
+        }
+        // ------------------------------------------------------
+
+        final userData = userDetails[booking.userId];
+        
+        final requesterName = userData?['name'] ?? 'User ${booking.userId.substring(0, 5)}...';
+        final requesterDept = userData?['department'] ?? 'N/A';
+        
+        final superBooking = SuperBooking(
+          booking: booking,
+          requesterName: requesterName,
+          requesterDepartment: requesterDept,
+        );
+
+        final day = booking.pickupDateTime.day; 
+        newBookingsByDay.putIfAbsent(day, () => []).add(superBooking);
+      }
+      
+      setState(() {
+        _bookingsByDaySuper = newBookingsByDay;
+        _isLoadingSuper = false;
+        
+        if (_selectedDateSuper != null && _selectedDateSuper!.month == month.month) {
+             _bookingsForSelectedDateSuper = _bookingsByDaySuper[_selectedDateSuper!.day];
+        } else {
+             _bookingsForSelectedDateSuper = null;
+        }
+      });
+
+    } catch (e) {
+      print("Error fetching Super bookings: $e");
+      setState(() => _isLoadingSuper = false);
+    }
   }
 
-  void _rebuildMyCalendarBookingsMap() {
-    bookingsByDayMy.clear();
-    for (final b in _allMyBookings) {
-      try {
-        final pickup = DateTime.parse(b['pickupDate']!);
-        final day = pickup.day;
-        bookingsByDayMy.putIfAbsent(day, () => []).add(b);
-      } catch (_) {}
+  Future<void> _fetchBookings(DateTime month) async {
+    final String currentUserId = _auth.currentUser?.uid ?? 'OVBrnOJZSkfLqCAV7sPGf2G4p133'; 
+    
+    if (currentUserId.isEmpty || currentUserId == 'OVBrnOJZSkfLqCAV7sPGf2G4p133') { 
+         setState(() => _isLoadingMy = false);
+         return; 
+    }
+
+    setState(() {
+      if (month.month != (_selectedDateMy?.month ?? -1)) {
+          _isLoadingMy = true;
+      }
+    });
+
+    try {
+      final startOfMonth = DateTime(month.year, month.month, 1);
+      final endOfMonth = DateTime(month.year, month.month + 1, 0).add(const Duration(hours: 23, minutes: 59, seconds: 59, milliseconds: 999));
+
+      final snapshot = await FirebaseFirestore.instance
+          .collection('user')
+          .doc(currentUserId) 
+          .collection('bookings')
+          .where('pickupDateTime', isGreaterThanOrEqualTo: startOfMonth.toIso8601String().substring(0, 10)) 
+          .where('pickupDateTime', isLessThanOrEqualTo: endOfMonth.toIso8601String())
+          .get();
+
+      final newBookingsByDay = <int, List<Booking>>{};
+
+      for (var doc in snapshot.docs) {
+        final booking = Booking.fromFirestore(doc.data());
+        final day = booking.pickupDateTime.day; 
+        newBookingsByDay.putIfAbsent(day, () => []).add(booking);
+      }
+      
+      setState(() {
+        _bookingsByDayMy = newBookingsByDay;
+        _isLoadingMy = false;
+        
+        if (_selectedDateMy != null && _selectedDateMy!.month == month.month) {
+             _bookingsForSelectedDateMy = _bookingsByDayMy[_selectedDateMy!.day];
+        } else {
+             _bookingsForSelectedDateMy = null;
+        }
+      });
+
+    } catch (e) {
+      print("Error fetching My bookings: $e");
+      setState(() => _isLoadingMy = false);
     }
   }
 
@@ -635,21 +813,45 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
   void _onDateTappedSuper(DateTime month, int day) {
     setState(() {
       _selectedDateSuper = DateTime(month.year, month.month, day);
-      _bookingsForSelectedDateSuper = bookingsByDaySuper[day];
+      _bookingsForSelectedDateSuper = _bookingsByDaySuper[day];
     });
   }
 
   void _onDateTappedMy(DateTime month, int day) {
+    final selectedDate = DateTime(month.year, month.month, day);
     setState(() {
-      _selectedDateMy = DateTime(month.year, month.month, day);
-      _bookingsForSelectedDateMy = bookingsByDayMy[day];
+      _selectedDateMy = selectedDate;
+      _bookingsForSelectedDateMy = _bookingsByDayMy[day];
     });
   }
 
-  void _navigateToBookingDetails(Map<String, dynamic> booking) {
+  void _navigateToBookingDetails(Booking booking) {
+    final bookingMap = {
+        'id': booking.bookingId,
+        'vehicle': booking.vehicleType,
+        'plate': booking.vehiclePlate,
+        'status': booking.status,
+        'pickupDate': booking.pickupDateTime.toIso8601String(), 
+        'returnDate': booking.returnDateTime.toIso8601String(), 
+        'model': booking.vehicleModel,
+        'pax': booking.pax,
+        'requireDriver': booking.requireDriver,
+        'destination': booking.destination,
+        'pickupLocation': booking.pickupLocation,
+        'returnLocation': booking.returnLocation,
+        'purpose': booking.purpose,
+        'uploadedDocName': booking.uploadedDocument,
+        'assignedDriver': booking.assignedDriver,
+        'approvalDateTime': booking.approvalDateTime?.toIso8601String(), 
+        'rejectionReason': booking.rejectionReason,
+        // --- PASS REJECTION DATA ---
+        'rejectedBy': booking.rejectedBy,
+        'rejectionDateTime': booking.rejectionDateTime?.toIso8601String(),
+    };
+
     Navigator.push(
       context,
-      MaterialPageRoute(builder: (_) => BookingDetailsPage(booking: booking)),
+      MaterialPageRoute(builder: (_) => BookingDetailsPage(booking: bookingMap)),
     );
   }
 
@@ -670,9 +872,7 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
         child: SingleChildScrollView(
           child: Column(
             children: [
-              // ======================= REFINED: ORIGINAL TOGGLE IS BACK =======================
               _buildCalendarToggle(),
-              // ===============================================================================
               Container(
                 margin: const EdgeInsets.all(12),
                 padding: const EdgeInsets.fromLTRB(12, 16, 12, 20),
@@ -687,7 +887,15 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
                   height: _calendarHeightForPage(context),
                   child: PageView.builder(
                     controller: _pageController,
-                    onPageChanged: (_) => setState(() {}),
+                    onPageChanged: (page) {
+                      final month = _monthForPage(page);
+                      _fetchBookings(month); 
+                      _fetchSuperBookings(month);
+                      setState(() {
+                        _selectedDateSuper = null;
+                        _selectedDateMy = null;
+                      });
+                    },
                     itemBuilder: (context, page) {
                       final month = _monthForPage(page);
                       return Column(
@@ -719,10 +927,9 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
         ),
       ),
       bottomNavigationBar: BottomNavigationBar(
-        currentIndex: 2, // Highlight "My Bookings"
+        currentIndex: 2, 
         onTap: (i) {
-          if (i == 2) return; // Do nothing if already on this page
-          
+          if (i == 2) return; 
           if (i == 0) {
             Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const Dashboard2Screen()));
           } else if (i == 1) {
@@ -734,18 +941,9 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
         selectedItemColor: Colors.white,
         unselectedItemColor: Colors.white70,
         items: const [
-          BottomNavigationBarItem(
-            icon: Icon(Icons.grid_view_outlined),
-            label: 'Vehicle List',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.add),
-            label: 'Book Vehicle',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.calendar_today_outlined),
-            label: 'My Bookings',
-          ),
+          BottomNavigationBarItem(icon: Icon(Icons.grid_view_outlined), label: 'Vehicle List'),
+          BottomNavigationBarItem(icon: Icon(Icons.add), label: 'Book Vehicle'),
+          BottomNavigationBarItem(icon: Icon(Icons.calendar_today_outlined), label: 'My Bookings'),
         ],
       ),
     );
@@ -768,19 +966,10 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
                 padding: const EdgeInsets.symmetric(vertical: 12),
                 decoration: BoxDecoration(
                   color: !_isMyCalendarActive ? kPrimaryColor : Colors.white,
-                  borderRadius: const BorderRadius.only(
-                    topLeft: Radius.circular(9),
-                    bottomLeft: Radius.circular(9),
-                  ),
+                  borderRadius: const BorderRadius.only(topLeft: Radius.circular(9), bottomLeft: Radius.circular(9)),
                 ),
                 child: Center(
-                  child: Text(
-                    'Super Calendar',
-                    style: TextStyle(
-                      fontWeight: FontWeight.bold,
-                      color: !_isMyCalendarActive ? Colors.white : kPrimaryColor,
-                    ),
-                  ),
+                  child: Text('Super Calendar', style: TextStyle(fontWeight: FontWeight.bold, color: !_isMyCalendarActive ? Colors.white : kPrimaryColor)),
                 ),
               ),
             ),
@@ -792,19 +981,10 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
                 padding: const EdgeInsets.symmetric(vertical: 12),
                 decoration: BoxDecoration(
                   color: _isMyCalendarActive ? kPrimaryColor : Colors.white,
-                  borderRadius: const BorderRadius.only(
-                    topRight: Radius.circular(9),
-                    bottomRight: Radius.circular(9),
-                  ),
+                  borderRadius: const BorderRadius.only(topRight: Radius.circular(9), bottomRight: Radius.circular(9)),
                 ),
                 child: Center(
-                  child: Text(
-                    'My Calendar',
-                    style: TextStyle(
-                      fontWeight: FontWeight.bold,
-                      color: _isMyCalendarActive ? Colors.white : kPrimaryColor,
-                    ),
-                  ),
+                  child: Text('My Calendar', style: TextStyle(fontWeight: FontWeight.bold, color: _isMyCalendarActive ? Colors.white : kPrimaryColor)),
                 ),
               ),
             ),
@@ -854,12 +1034,19 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
     required BuildContext context,
     required DateTime month,
     required DateTime? selectedDate,
-    required Map<int, List<Map<String, dynamic>>> bookingsByDay,
+    required Map<int, List<dynamic>> bookingsByDay, 
     required Function(DateTime, int) onDateTapped,
+    required bool isMyCalendar,
+    required bool isLoading,
   }) {
+    if (isLoading && bookingsByDay.isEmpty) {
+      return const Center(child: CircularProgressIndicator(color: kPrimaryColor));
+    }
+
     final daysInMonth = DateUtils.getDaysInMonth(month.year, month.month);
     final firstWeekday = DateTime(month.year, month.month, 1).weekday % 7;
     final totalCells = ((firstWeekday + daysInMonth + 6) ~/ 7) * 7;
+    
     return GridView.builder(
       physics: const NeverScrollableScrollPhysics(),
       shrinkWrap: true,
@@ -869,17 +1056,20 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
         final day = i - firstWeekday + 1;
         if (day < 1 || day > daysInMonth) return const SizedBox();
 
-        final isSelected = selectedDate != null &&
-            selectedDate.year == month.year &&
-            selectedDate.month == month.month &&
-            selectedDate.day == day;
-        
+        final isSelected = selectedDate != null && selectedDate.year == month.year && selectedDate.month == month.month && selectedDate.day == day;
         final bookingsForDay = bookingsByDay[day];
-        final isHoliday = bookingsForDay?.any((b) => b['status'] == 'HOLIDAY') ?? false;
-        final isApproved = bookingsForDay?.any((b) => b['status'] == 'APPROVED') ?? false;
-        final isPending = bookingsForDay?.any((b) => b['status'] == 'PENDING') ?? false;
-        final isComplete = bookingsForDay?.any((b) => b['status'] == 'COMPLETE') ?? false;
-        final isRejected = bookingsForDay?.any((b) => b['status'] == 'REJECTED') ?? false;
+        final bool hasBookings = bookingsForDay != null && bookingsForDay.isNotEmpty;
+        
+        String _getStatus(dynamic b) {
+          if (isMyCalendar) return (b as Booking).status;
+          return (b as SuperBooking).booking.status;
+        }
+
+        final isHoliday = hasBookings && bookingsForDay!.any((b) => _getStatus(b) == 'HOLIDAY');
+        final isApproved = hasBookings && bookingsForDay!.any((b) => _getStatus(b) == 'APPROVED');
+        final isPending = hasBookings && bookingsForDay!.any((b) => _getStatus(b) == 'PENDING');
+        final isComplete = hasBookings && bookingsForDay!.any((b) => _getStatus(b) == 'COMPLETE');
+        final isRejected = hasBookings && bookingsForDay!.any((b) => _getStatus(b) == 'REJECTED');
 
         Color backgroundColor = Colors.transparent;
         Color borderColor = kBorder;
@@ -890,14 +1080,11 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
           backgroundColor = kPrimaryColor;
           borderColor = kPrimaryColor;
           textColor = Colors.white;
-        } else if (isHoliday) {
+        } else if (isHoliday || isRejected) {
           borderColor = kWarning;
           borderWidth = 2.6;
         } else if (isApproved || isPending || isComplete) {
           borderColor = isApproved ? kApproved : isPending ? kPending : kComplete;
-          borderWidth = 2.6;
-        } else if (isRejected) {
-          borderColor = kWarning;
           borderWidth = 2.6;
         }
 
@@ -922,8 +1109,10 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
       context: context,
       month: month,
       selectedDate: _selectedDateSuper,
-      bookingsByDay: bookingsByDaySuper.cast<int, List<Map<String, dynamic>>>(),
+      bookingsByDay: _bookingsByDaySuper, 
       onDateTapped: _onDateTappedSuper,
+      isMyCalendar: false,
+      isLoading: _isLoadingSuper,
     );
   }
 
@@ -932,63 +1121,77 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
       context: context,
       month: month,
       selectedDate: _selectedDateMy,
-      bookingsByDay: bookingsByDayMy,
+      bookingsByDay: _bookingsByDayMy, 
       onDateTapped: _onDateTappedMy,
+      isMyCalendar: true,
+      isLoading: _isLoadingMy,
     );
   }
   
   Widget _buildSuperCalendarDetails() {
-    if (_selectedDateSuper == null) return const SizedBox.shrink();
+    if (_selectedDateSuper == null) {
+      return Container(
+        padding: const EdgeInsets.symmetric(vertical: 20),
+        child: const Text('Select a date on the calendar to view all vehicle bookings.', style: TextStyle(color: Colors.black54)),
+      );
+    }
+    
+    if (_isLoadingSuper) {
+        return const Center(child: Padding(padding: EdgeInsets.all(20.0), child: CircularProgressIndicator(color: kPrimaryColor)));
+    }
+    
+    final dateTitle = DateFormat('dd/MM/yyyy').format(_selectedDateSuper!);
+    final details = _bookingsForSelectedDateSuper;
+    
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
       child: Column(
         children: [
-          Text(
-            '${_selectedDateSuper?.day}/${_selectedDateSuper?.month}/${_selectedDateSuper?.year}',
-            style: const TextStyle(fontWeight: FontWeight.bold, color: kPrimaryDarkColor, fontSize: 16),
-          ),
+          Text(dateTitle, style: const TextStyle(fontWeight: FontWeight.bold, color: kPrimaryDarkColor, fontSize: 16)),
           const SizedBox(height: 10),
-          if (_bookingsForSelectedDateSuper != null)
-            ..._bookingsForSelectedDateSuper!.map((b) {
-              final status = b['status'] ?? '';
+          if (details != null && details.isNotEmpty)
+            ...details.map((b) {
+              final status = b.booking.status;
+              final timeRange = status == 'HOLIDAY' ? 'N/A' : '${_formatTimeFromObject(b.booking.pickupDateTime)} - ${_formatTimeFromObject(b.booking.returnDateTime)}';
+              
+              if (status == 'HOLIDAY') {
+                return Container(
+                  margin: const EdgeInsets.only(bottom: 10),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(8), border: Border.all(color: kWarning)),
+                  child: const Center(child: Text('PUBLIC HOLIDAY', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: kWarning))),
+                );
+              }
+
               return Container(
                 margin: const EdgeInsets.only(bottom: 10),
                 padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: kBorder),
-                ),
+                decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(8), border: Border.all(color: kBorder)),
                 child: Row(
                   children: [
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          if ((b['plate'] ?? '').isNotEmpty) Text(b['plate']!, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                          Text(b.booking.vehiclePlate, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
                           const SizedBox(height: 6),
-                          Text(b['name']!, style: const TextStyle(fontWeight: FontWeight.w600)),
+                          Text('Requester: ${b.requesterName}', style: const TextStyle(fontWeight: FontWeight.w600)), 
                           const SizedBox(height: 4),
-                          if ((b['department'] ?? '').isNotEmpty) Text(b['department']!, style: const TextStyle(color: Colors.black54)),
-                          if ((b['time'] ?? '').isNotEmpty) ...[
-                            const SizedBox(height: 6),
-                            Text(b['time']!, style: const TextStyle(color: Colors.black87)),
-                          ]
+                          Text(b.requesterDepartment, style: const TextStyle(color: Colors.black54)), 
+                          const SizedBox(height: 6),
+                          Text(timeRange, style: const TextStyle(color: Colors.black87)),
                         ],
                       ),
                     ),
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                      decoration: BoxDecoration(
-                        color: _statusColor(status),
-                        borderRadius: BorderRadius.circular(14),
-                      ),
+                      decoration: BoxDecoration(color: _statusColor(status), borderRadius: BorderRadius.circular(14)),
                       child: Text(status, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
                     )
                   ],
                 ),
               );
-            })
+            }).toList()
           else
             const Text('No bookings for this date', style: TextStyle(color: Colors.black54)),
         ],
@@ -997,52 +1200,52 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
   }
 
   Widget _buildMyCalendarDetails() {
-    if (_selectedDateMy == null) return const SizedBox.shrink();
+    if (_selectedDateMy == null) {
+      return Container(
+        padding: const EdgeInsets.symmetric(vertical: 20),
+        child: const Text('Select a date on the calendar to view your bookings.', style: TextStyle(color: Colors.black54)),
+      );
+    }
+    
+    if (_isLoadingMy) {
+        return const Center(child: Padding(padding: EdgeInsets.all(20.0), child: CircularProgressIndicator(color: kPrimaryColor)));
+    }
+    
+    final dateTitle = DateFormat('dd/MM/yyyy').format(_selectedDateMy!);
+    final details = _bookingsForSelectedDateMy;
+    
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
       child: Column(
         children: [
-          Text(
-            '${_selectedDateMy?.day}/${_selectedDateMy?.month}/${_selectedDateMy?.year}',
-            style: const TextStyle(fontWeight: FontWeight.bold, color: kPrimaryDarkColor, fontSize: 16),
-          ),
+          Text(dateTitle, style: const TextStyle(fontWeight: FontWeight.bold, color: kPrimaryDarkColor, fontSize: 16)),
           const SizedBox(height: 10),
-          if (_bookingsForSelectedDateMy != null && _bookingsForSelectedDateMy!.isNotEmpty)
-            ..._bookingsForSelectedDateMy!.map((b) => GestureDetector(
+          if (details != null && details.isNotEmpty)
+            ...details.map((b) => GestureDetector(
                   onTap: () => _navigateToBookingDetails(b),
                   child: Container(
                     margin: const EdgeInsets.only(bottom: 10),
                     padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: kBorder),
-                    ),
+                    decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(8), border: Border.all(color: kBorder)),
                     child: Row(
                       children: [
                         Expanded(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text(b['plate'] ?? b['name'] ?? '', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                              Text(b.vehiclePlate, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
                               const SizedBox(height: 6),
-                              Text(b['vehicle'] ?? '', style: const TextStyle(fontWeight: FontWeight.w600)),
+                              Text(b.vehicleModel, style: const TextStyle(fontWeight: FontWeight.w600)),
                               const SizedBox(height: 6),
-                              if((b['status'] as String?) != 'HOLIDAY')
-                                Text(
-                                  '${_formatTime(b['pickupDate'])} - ${_formatTime(b['returnDate'])}',
-                                  style: const TextStyle(color: Colors.black87),
-                                ),
+                              if(b.status != 'HOLIDAY')
+                                Text('${_formatTimeFromObject(b.pickupDateTime)} - ${_formatTimeFromObject(b.returnDateTime)}', style: const TextStyle(color: Colors.black87)),
                             ],
                           ),
                         ),
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                          decoration: BoxDecoration(
-                            color: _statusColor(b['status'] ?? ''),
-                            borderRadius: BorderRadius.circular(14),
-                          ),
-                          child: Text(b['status'] ?? '', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                          decoration: BoxDecoration(color: _statusColor(b.status), borderRadius: BorderRadius.circular(14)),
+                          child: Text(b.status, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
                         ),
                       ],
                     ),
@@ -1069,9 +1272,7 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
     final weekHeaderHeight = 28.0;
     final verticalGaps = 8.0 + 8.0;
     final gridSpacing = 8.0 * (rows > 0 ? (rows - 1) : 0);
-    
     final totalHeight = headerHeight + weekHeaderHeight + verticalGaps + (rows * cellHeight) + gridSpacing;
-
     return totalHeight;
   }
 }
