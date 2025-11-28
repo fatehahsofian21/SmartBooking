@@ -131,7 +131,7 @@ Color _statusColor(String status) {
   switch (status) {
     case 'PENDING': return kPending;
     case 'APPROVED': return kApproved;
-    case 'ASSIGNED': return kApproveColor; // Added ASSIGNED
+    case 'ASSIGNED': return kApproveColor; 
     case 'HOLIDAY': return kWarning;
     case 'COMPLETE': return kComplete;
     case 'REJECTED':
@@ -963,7 +963,9 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
             child: GestureDetector(
               onTap: () => setState(() => _isMyCalendarActive = false),
               child: Container(
-                padding: const EdgeInsets.symmetric(vertical: 12),
+                // ================== FIXED HERE ==================
+                // Adjusted padding to 14 (balanced size)
+                padding: const EdgeInsets.symmetric(vertical: 14), 
                 decoration: BoxDecoration(
                   color: !_isMyCalendarActive ? kPrimaryColor : Colors.white,
                   borderRadius: const BorderRadius.only(topLeft: Radius.circular(9), bottomLeft: Radius.circular(9)),
@@ -978,7 +980,9 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
             child: GestureDetector(
               onTap: () => setState(() => _isMyCalendarActive = true),
               child: Container(
-                padding: const EdgeInsets.symmetric(vertical: 12),
+                // ================== FIXED HERE ==================
+                // Adjusted padding to 14 (balanced size)
+                padding: const EdgeInsets.symmetric(vertical: 14),
                 decoration: BoxDecoration(
                   color: _isMyCalendarActive ? kPrimaryColor : Colors.white,
                   borderRadius: const BorderRadius.only(topRight: Radius.circular(9), bottomRight: Radius.circular(9)),
@@ -1267,12 +1271,19 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
     final availableWidth = screenW - 48;
     final totalCrossSpacing = 8.0 * (7 - 1);
     final cellWidth = (availableWidth - totalCrossSpacing) / 7.0;
-    final cellHeight = cellWidth * 0.95;
+    
+    // ================== FIXED HERE ==================
+    // Set to 1.0 (perfect square) so it is not too long
+    final cellHeight = cellWidth * 1.0; 
+    
     final headerHeight = 44.0;
     final weekHeaderHeight = 28.0;
     final verticalGaps = 8.0 + 8.0;
     final gridSpacing = 8.0 * (rows > 0 ? (rows - 1) : 0);
     final totalHeight = headerHeight + weekHeaderHeight + verticalGaps + (rows * cellHeight) + gridSpacing;
-    return totalHeight;
+    
+    // ================== FIXED HERE ==================
+    // Added just +12 buffer. Enough to show bottom border, but no huge gap.
+    return totalHeight + 12.0;
   }
 }

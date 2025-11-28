@@ -5,7 +5,7 @@ import 'package:intl/intl.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 // =========================================================
-// 1. DATA MODELS
+// 1. DATA MODELS & CONSTANTS
 // =========================================================
 
 class Booking {
@@ -58,10 +58,6 @@ class SuperBooking {
   });
 }
 
-// =========================================================
-// 2. CONSTANTS & UTILS
-// =========================================================
-
 const Color kPrimaryColor = Color(0xFF007DC5);
 const Color kBackgroundColor = Color(0xFFF5F5F5);
 const Color kApproveColor = Color(0xFF28a745);
@@ -102,7 +98,7 @@ class AppActions {
     if (await canLaunchUrl(launchUri)) {
       await launchUrl(launchUri);
     } else {
-      print('Could not launch $phoneNumber');
+      debugPrint('Could not launch $phoneNumber');
     }
   }
 
@@ -112,7 +108,7 @@ class AppActions {
 }
 
 // =========================================================
-// 3. MAIN PAGE: AppBookingDetailPage
+// 2. MAIN PAGE: AppBookingDetailPage
 // =========================================================
 
 class AppBookingDetailPage extends StatefulWidget {
@@ -124,7 +120,7 @@ class AppBookingDetailPage extends StatefulWidget {
     super.key,
     required this.bookingDetails,
     this.sourcePage,
-    this.userRole = 'approver',
+    this.userRole = 'approver', 
   });
 
   @override
@@ -137,22 +133,18 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
   String _requesterDisplayName = 'Loading...';
   String _requesterDepartment = 'Loading...';
 
-  // --- UPDATED: Available Vehicles Matching VBookingPage ---
   final List<Map<String, String>> availableVehicles = [
-    {'plate': 'BNM7729', 'type': 'Car', 'model': 'Toyota Alphard'}, // 7 Seater
-    {'plate': 'VNH6542', 'type': 'Car', 'model': 'Toyota Camry'},   // 5 Seater
-    {'plate': 'WWJ6735', 'type': 'Van', 'model': 'Toyota Hiace'},   // 10 Seater
-    {'plate': 'BRU4484', 'type': 'Van', 'model': 'Nissan Urvan'},   // 14 Seater
-    {'plate': 'ABC4567', 'type': 'Bus', 'model': 'Hino S\'elega'},  // 44 Seater
+    {'plate': 'BNM7729', 'type': 'Car', 'model': 'Toyota Alphard'}, 
+    {'plate': 'VNH6542', 'type': 'Car', 'model': 'Toyota Camry'},   
+    {'plate': 'WWJ6735', 'type': 'Van', 'model': 'Toyota Hiace'},   
+    {'plate': 'BRU4484', 'type': 'Van', 'model': 'Nissan Urvan'},   
+    {'plate': 'ABC4567', 'type': 'Bus', 'model': 'Hino S\'elega'},  
   ];
 
-  // --- UPDATED: Available Drivers Restricted ---
-  // Key = Firestore ID (or value to save), Value = Display Name
   final List<Map<String, String>> availableDrivers = [
-    {'id': 'p8esfUAUUoNdBko3DNGdm9uAPzu2', 'name': 'Dedicated Driver (p8es...)'},
+    {'id': 'p8esfUAUUoNdBko3DNGdm9uAPzu2', 'name': 'Dedicated Driver (Ali)'},
+    {'id': 'driver2_id', 'name': 'Driver Abu'},
   ];
-
-  String _formatVehicle(Map<String, String> v) => '${v['model']} (${v['plate']})';
 
   @override
   void initState() {
@@ -162,11 +154,11 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
   }
 
   Future<void> _fetchRequesterDetails() async {
-    final String userId = widget.bookingDetails['userId'] ?? '';
+    final String userId = bookingData['userId'] ?? '';
     
-    if (userId.isEmpty) {
+    if (userId.isEmpty || userId == 'N/A') {
       setState(() {
-        _requesterDisplayName = 'Unknown';
+        _requesterDisplayName = 'Unknown User';
         _requesterDepartment = 'N/A';
       });
       return;
@@ -186,15 +178,15 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
         });
       } else {
         setState(() {
-          _requesterDisplayName = userId; 
+          _requesterDisplayName = 'User Not Found ($userId)'; 
           _requesterDepartment = 'N/A';
         });
       }
     } catch (e) {
-      print("Error fetching user details: $e");
+      debugPrint("Error fetching user details: $e");
       setState(() {
         _requesterDisplayName = userId;
-        _requesterDepartment = 'N/A';
+        _requesterDepartment = 'Error loading';
       });
     }
   }
@@ -214,12 +206,12 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
       return val.toString();
     }
 
-    String resolvedStatus = raw['status']?.toUpperCase() ?? 'PENDING';
+    String resolvedStatus = (raw['status'] as String? ?? 'PENDING').toUpperCase();
     final bool isApprovedOrAssigned = resolvedStatus == 'ASSIGNED' || resolvedStatus == 'APPROVED';
 
     bookingData = {
       'bookingId': raw['docId'] ?? raw['bookingId'] ?? 'N/A',
-      'userId': raw['userId'] ?? '', // IMPORTANT: Needed for Firestore update path
+      'userId': raw['userId'] ?? '', 
       
       'model': raw['vehicleModel'] ?? 'N/A',
       'plate': raw['vehiclePlate'] ?? 'N/A',
@@ -254,41 +246,12 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
     if (await canLaunchUrl(launchUri)) {
       await launchUrl(launchUri, mode: LaunchMode.externalApplication); 
     } else {
-      print('Could not launch $launchUri');
+      debugPrint('Could not launch $launchUri');
     }
   }
 
-  Widget _buildPhoneIconButton() {
-    return PopupMenuButton<CallOption>(
-      onSelected: (result) => _onCallOptionSelected(context, result),
-      itemBuilder: (BuildContext context) => <PopupMenuEntry<CallOption>>[
-        PopupMenuItem<CallOption>(
-          value: CallOption.admin,
-          child: ListTile(
-            leading: const Icon(Icons.support_agent, color: kRejectColor),
-            title: const Text('Call Admin'),
-            subtitle: const Text(AppActions.adminPhoneNumber),
-            contentPadding: EdgeInsets.zero,
-            dense: true,
-          ),
-        ),
-      ],
-      offset: const Offset(-20, 50), 
-      color: Colors.white,
-      elevation: 8,
-      child: Container(
-        padding: const EdgeInsets.all(8),
-        decoration: BoxDecoration(
-          color: Colors.transparent,
-          borderRadius: BorderRadius.circular(20),
-        ),
-        child: Icon(Icons.phone_rounded, color: Colors.grey.shade400, size: 24),
-      ),
-    );
-  }
-
   // =========================================================
-  // LOGIC: REJECT DIALOG (With Firestore Update)
+  // LOGIC: REJECT DIALOG
   // =========================================================
   Future<void> _showRejectDialog() async {
     final TextEditingController reasonController = TextEditingController();
@@ -310,10 +273,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                 hintText: 'e.g., Vehicle unavailable',
                 border: OutlineInputBorder(),
               ),
-              validator: (value) {
-                if (value == null || value.trim().isEmpty) return 'Reason cannot be empty.';
-                return null;
-              },
+              validator: (value) => (value == null || value.trim().isEmpty) ? 'Reason cannot be empty.' : null,
             ),
           ),
           actions: [
@@ -325,10 +285,11 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
               style: ElevatedButton.styleFrom(backgroundColor: kRejectColor),
               onPressed: () async {
                 if (formKey.currentState!.validate()) {
-                  // Perform Firestore Update
                   try {
                     String bookingId = bookingData['bookingId'];
-                    String userId = bookingData['userId']; // Requester's ID
+                    String userId = bookingData['userId'];
+
+                    if (userId.isEmpty) throw "User ID missing";
 
                     await FirebaseFirestore.instance
                         .collection('user')
@@ -342,11 +303,13 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                           'rejectionDateTime': FieldValue.serverTimestamp(),
                         });
                     
-                    Navigator.pop(dialogContext); // Close dialog
-                    _showConfirmationDialog(
-                      title: 'Booking Rejected',
-                      content: 'The booking has been successfully rejected.',
-                    );
+                    if (mounted) {
+                      Navigator.pop(dialogContext);
+                      _showConfirmationDialog(
+                        title: 'Booking Rejected',
+                        content: 'The booking has been successfully rejected.',
+                      );
+                    }
                   } catch (e) {
                     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e')));
                   }
@@ -361,17 +324,13 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
   }
 
   // =========================================================
-  // LOGIC: APPROVE DIALOG (With Auto-Select & Firestore Update)
+  // LOGIC: APPROVE DIALOG
   // =========================================================
   Future<void> _showApproveDialog() async {
     final bool needsDriver = bookingData['requireDriver'] == true;
     final formKey = GlobalKey<FormState>();
 
-    // 1. Get Requested Info
     final String requestedPlate = bookingData['plate'] ?? '';
-    
-    // 2. Logic: Auto-Choose the vehicle that the requester applied for
-    // We check if the requested plate exists in our allowed list
     String? initialSelectedPlate;
     try {
       final match = availableVehicles.firstWhere(
@@ -383,10 +342,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
       }
     } catch (_) {}
 
-    // 3. Logic: Driver selection
-    // Default to "No Driver" unless specifically set, but logic below handles dropdown
     String? selectedDriverId = needsDriver ? null : 'NO_DRIVER'; 
-
     final carChangeReasonController = TextEditingController();
     final noDriverReasonController = TextEditingController();
 
@@ -405,15 +361,13 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      // --- VEHICLE DROPDOWN ---
                       DropdownButtonFormField<String>(
                         decoration: const InputDecoration(
                           labelText: 'Select a Vehicle',
                           border: OutlineInputBorder(),
-                          hintText: 'Select a vehicle',
                           suffixIcon: Icon(Icons.directions_car_filled),
                         ),
-                        value: selectedPlate, // Pre-selected here
+                        value: selectedPlate,
                         items: availableVehicles.map((v) {
                           return DropdownMenuItem(
                             value: v['plate'],
@@ -426,28 +380,22 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                       
                       const SizedBox(height: 10),
 
-                      // If admin changes the car from what was requested
                       if (selectedPlate != initialSelectedPlate && selectedPlate != null)
                         TextFormField(
                           controller: carChangeReasonController,
                           decoration: const InputDecoration(
                             labelText: 'Reason for Vehicle Change',
                             border: OutlineInputBorder(),
-                            prefixIcon: Icon(Icons.edit_note),
                           ),
-                          // Optional: Make it required or optional based on preference
-                          // validator: (value) => value == null || value.trim().isEmpty ? 'Reason required.' : null,
                           maxLines: 2,
                         ),
                         
                       if (needsDriver) ...[
                         const SizedBox(height: 20),
-                        // --- DRIVER DROPDOWN (Restricted List) ---
                         DropdownButtonFormField<String>(
                           decoration: const InputDecoration(
                             labelText: 'Select a Driver',
                             border: OutlineInputBorder(),
-                            hintText: 'Select driver',
                             suffixIcon: Icon(Icons.person_pin),
                           ),
                           value: selectedDriverId,
@@ -489,15 +437,15 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                   onPressed: () async {
                     if (formKey.currentState!.validate()) {
                       try {
-                        // Find full vehicle object for saving
                         final vehicleObj = availableVehicles.firstWhere((v) => v['plate'] == selectedPlate);
                         
                         String bookingId = bookingData['bookingId'];
                         String userId = bookingData['userId'];
 
-                        // Prepare update data
+                        if (userId.isEmpty) throw "User ID missing";
+
                         Map<String, dynamic> updateData = {
-                          'status': 'APPROVED', // Change status to Approved
+                          'status': 'APPROVED',
                           'vehiclePlate': vehicleObj['plate'],
                           'vehicleModel': vehicleObj['model'],
                           'assignedDriver': selectedDriverId == 'NO_DRIVER' ? 'No Driver' : selectedDriverId, 
@@ -505,7 +453,6 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                           'approvalDateTime': FieldValue.serverTimestamp(),
                         };
                         
-                        // Add reason notes if applicable
                         if (carChangeReasonController.text.isNotEmpty) {
                             updateData['vehicleChangeReason'] = carChangeReasonController.text;
                         }
@@ -513,7 +460,6 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                             updateData['noDriverReason'] = noDriverReasonController.text;
                         }
 
-                        // Execute Firestore Update
                         await FirebaseFirestore.instance
                             .collection('user')
                             .doc(userId)
@@ -521,18 +467,20 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                             .doc(bookingId)
                             .update(updateData);
 
-                        Navigator.pop(dialogContext); // Close Dialog
-                        _showConfirmationDialog(
-                          title: 'Booking Approved',
-                          content: 'Booking has been approved. Status updated for Requester.', 
-                        );
+                        if (mounted) {
+                          Navigator.pop(dialogContext);
+                          _showConfirmationDialog(
+                            title: 'Booking Approved',
+                            content: 'Booking has been approved. Status updated for Requester.', 
+                          );
+                        }
 
                       } catch (e) {
                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error approving: $e')));
                       }
                     }
                   },
-                  child: const Text('Approve Booking', style: TextStyle(color: Colors.white)),
+                  child: const Text('Approve', style: TextStyle(color: Colors.white)),
                 ),
               ],
             );
@@ -542,31 +490,6 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
     );
   }
   
-  Future<void> _handleCompleteBooking() async {
-    try {
-        String bookingId = bookingData['bookingId'];
-        String userId = bookingData['userId'];
-
-        await FirebaseFirestore.instance
-            .collection('user')
-            .doc(userId)
-            .collection('bookings')
-            .doc(bookingId)
-            .update({
-              'status': 'COMPLETED',
-              'completedBy': FirebaseAuth.instance.currentUser?.uid ?? 'Admin',
-              'completionDateTime': FieldValue.serverTimestamp(),
-            });
-
-        await _showConfirmationDialog(
-          title: 'Booking Completed',
-          content: 'The booking has now been marked as completed.',
-        );
-    } catch (e) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e')));
-    }
-  }
-
   Future<void> _showConfirmationDialog({required String title, required String content}) async {
     await showDialog(
       context: context,
@@ -587,62 +510,6 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
     );
   }
 
-  Widget _buildApproverHeader(String? pickupDate, String? status) {
-    final dateParts = (pickupDate ?? 'N/A • N/A').split('•');
-    final date = dateParts[0].trim();
-    final time = dateParts.length > 1 ? dateParts[1].trim() : '';
-    
-    final String currentStatus = (status?.toUpperCase() ?? 'N/A');
-    final Color statusColor = _statusColor(currentStatus);
-
-    Widget statusTag = Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-      decoration: BoxDecoration(
-        color: statusColor.withOpacity(0.1),
-        borderRadius: BorderRadius.circular(6),
-      ),
-      child: Text(currentStatus, style: TextStyle(color: statusColor, fontSize: 12, fontWeight: FontWeight.bold)),
-    );
-    
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Colors.grey.shade300),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(date, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: kPrimaryColor)),
-                    const SizedBox(height: 4),
-                    Text(time, style: TextStyle(fontSize: 16, color: Colors.grey[700])),
-                  ],
-                ),
-              ),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                    statusTag, 
-                    const SizedBox(width: 8),
-                    _buildPhoneIconButton(), 
-                ],
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     if (widget.userRole == 'driver') {
@@ -650,7 +517,6 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
     }
     
     final String currentStatus = (bookingData['status']?.toUpperCase() ?? 'PENDING');
-    
     final bool showApprovalInfo = (currentStatus == 'APPROVED' || currentStatus == 'COMPLETED' || currentStatus == 'ASSIGNED');
     final bool showAssignedDriver = currentStatus != 'PENDING' && (bookingData['driverName'] != null && bookingData['driverName'] != 'N/A');
 
@@ -703,10 +569,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     if (showApprovalInfo) 
-                      _buildApprovedByInfoRow(
-                        bookingData['approvedBy'], 
-                        bookingData['approvalDateTime'],
-                      ),
+                      _buildApprovedByInfoRow(bookingData['approvedBy'], bookingData['approvalDateTime']),
                     
                     _buildInfoRow('Booking ID', bookingData['bookingId']),
                     _buildInfoRow('Requester', _requesterDisplayName),
@@ -744,11 +607,89 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
       ),
     );
   }
-  
+
+  Widget _buildApproverHeader(String? pickupDate, String? status) {
+    final dateParts = (pickupDate ?? 'N/A • N/A').split('•');
+    final date = dateParts[0].trim();
+    final time = dateParts.length > 1 ? dateParts[1].trim() : '';
+    
+    final String currentStatus = (status?.toUpperCase() ?? 'N/A');
+    final Color statusColor = _statusColor(currentStatus);
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.grey.shade300),
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(date, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: kPrimaryColor)),
+              const SizedBox(height: 4),
+              Text(time, style: TextStyle(fontSize: 16, color: Colors.grey[700])),
+            ],
+          ),
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: statusColor.withOpacity(0.1),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Text(currentStatus, style: TextStyle(color: statusColor, fontSize: 12, fontWeight: FontWeight.bold)),
+              ),
+              const SizedBox(width: 8),
+              _buildPhoneIconButton(),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPhoneIconButton() {
+    return PopupMenuButton<CallOption>(
+      onSelected: (result) => _onCallOptionSelected(context, result),
+      itemBuilder: (BuildContext context) => <PopupMenuEntry<CallOption>>[
+        PopupMenuItem<CallOption>(
+          value: CallOption.admin,
+          child: ListTile(
+            leading: const Icon(Icons.support_agent, color: kRejectColor),
+            title: const Text('Call Admin'),
+            subtitle: const Text(AppActions.adminPhoneNumber),
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+          ),
+        ),
+      ],
+      offset: const Offset(-20, 50), 
+      child: Container(
+        padding: const EdgeInsets.all(8),
+        child: Icon(Icons.phone_rounded, color: Colors.grey.shade400, size: 24),
+      ),
+    );
+  }
+
   Widget _buildEditableInfoRow(String title, String? model, String? plate) {
-    final String modelValue = model ?? 'N/A';
-    final String plateValue = plate ?? 'N/A';
-    final String value = '$modelValue ($plateValue)';
+    final String value = '${model ?? 'N/A'} (${plate ?? 'N/A'})';
+    return _buildBaseInfoRow(title, value);
+  }
+
+  Widget _buildInfoRow(String title, String? value) {
+    if (value == null || value == 'N/A' || value.trim().isEmpty) {
+      if(title != 'Department' && title != 'Requester') return const SizedBox.shrink();
+    }
+    return _buildBaseInfoRow(title, value ?? 'N/A');
+  }
+
+  Widget _buildBaseInfoRow(String title, String value) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 12.0),
       child: Column(
@@ -763,12 +704,84 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
     );
   }
 
+  Widget _buildDownloadableInfoRow(String title, String? docName) {
+    if (docName == null || docName == 'N/A' || docName.trim().isEmpty) {
+      return _buildInfoRow(title, 'No Document Uploaded');
+    }
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12.0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Color(0xFF8B97A6))),
+          const SizedBox(height: 4),
+          InkWell(
+            onTap: () => _launchDownloadUrl(docName), 
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.picture_as_pdf, color: kRejectColor, size: 20),
+                const SizedBox(width: 8),
+                Text(
+                  docName,
+                  style: const TextStyle(fontSize: 16, color: kPrimaryColor, decoration: TextDecoration.underline),
+                ),
+              ],
+            ),
+          ),
+          const Divider(height: 16),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildHighlightedInfoRow(String title, String? value, Color textColor) {
+    if (value == null || value.trim().isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12.0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Color(0xFF8B97A6))),
+          const SizedBox(height: 4),
+          Text(value, style: TextStyle(fontSize: 16, color: textColor, fontWeight: FontWeight.w500)),
+          const Divider(height: 16),
+        ],
+      ),
+    );
+  }
+  
+  Widget _buildApprovedByInfoRow(String? approvedBy, String? approvalDateTime) {
+    if (approvedBy == null || approvedBy.trim().isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12.0),
+      child: Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: kApproveColor.withOpacity(0.05),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: kApproveColor.withOpacity(0.3)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('APPROVAL DETAILS', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: kApproveColor)),
+            const Divider(height: 12, color: Colors.transparent),
+            Text('Approved by: $approvedBy', style: const TextStyle(fontSize: 15, color: kApproveColor)),
+            const SizedBox(height: 4),
+            Text('Date: ${approvalDateTime ?? 'N/A'}', style: const TextStyle(fontSize: 15, color: kApproveColor)),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildApproverActionButtons() {
     final String currentStatus = (bookingData['status']?.toUpperCase() ?? 'PENDING');
-    final bool showPendingActions = currentStatus == 'PENDING';
-    final bool showApprovedActions = currentStatus == 'APPROVED' || currentStatus == 'ASSIGNED';
-
-    if (showPendingActions) {
+    
+    // Only show buttons if PENDING. 
+    // The "Complete Booking" button for Approved/Assigned status has been REMOVED.
+    if (currentStatus == 'PENDING') {
       return Row(
         children: [
           Expanded(
@@ -802,144 +815,13 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
       );
     }
     
-    if (showApprovedActions) {
-      return SizedBox(
-        width: double.infinity,
-        child: ElevatedButton.icon(
-          icon: const Icon(Icons.event_available, size: 18),
-          label: const Text('Complete Booking'),
-          onPressed: _handleCompleteBooking,
-          style: ElevatedButton.styleFrom(
-            backgroundColor: kCompletedColor,
-            foregroundColor: Colors.white,
-            padding: const EdgeInsets.symmetric(vertical: 14),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-          ),
-        ),
-      );
-    }
+    // Return empty space if no actions available (e.g. Approved, Completed, Rejected)
     return const SizedBox.shrink();
-  }
-  
-  Widget _buildInfoRow(String title, String? value) {
-    if (value == null || value == 'N/A' || value.trim().isEmpty) {
-       if(title != 'Department' && title != 'Requester') {
-         return const SizedBox.shrink();
-       }
-    }
-    final displayValue = (value == null || value.isEmpty) ? 'N/A' : value;
-
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12.0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Color(0xFF8B97A6))),
-          const SizedBox(height: 4),
-          Text(displayValue, style: const TextStyle(fontSize: 16, color: Color(0xFF2E3A59))),
-          const Divider(height: 16),
-        ],
-      ),
-    );
-  }
-  
-  Widget _buildDownloadableInfoRow(String title, String? docName) {
-    if (docName == null || docName == 'N/A' || docName.trim().isEmpty) {
-      return _buildInfoRow(title, 'No Document Uploaded');
-    }
-
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12.0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Color(0xFF8B97A6))),
-          const SizedBox(height: 4),
-          InkWell(
-            onTap: () => _launchDownloadUrl(docName), 
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(Icons.picture_as_pdf, color: kRejectColor, size: 20),
-                const SizedBox(width: 8),
-                Text(
-                  docName,
-                  style: const TextStyle(
-                    fontSize: 16, 
-                    color: kPrimaryColor, 
-                    decoration: TextDecoration.underline,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                const Icon(Icons.download, color: kPrimaryColor, size: 18),
-              ],
-            ),
-          ),
-          const Divider(height: 16),
-        ],
-      ),
-    );
-  }
-  
-  Widget _buildApprovedByInfoRow(String? approvedBy, String? approvalDateTime) {
-    if (approvedBy == null || approvedBy.trim().isEmpty) {
-      return const SizedBox.shrink();
-    }
-
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12.0),
-      child: Container(
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: kApproveColor.withOpacity(0.05),
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: kApproveColor.withOpacity(0.3)),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('APPROVAL DETAILS', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: kApproveColor)),
-            const Divider(height: 12, color: Colors.transparent),
-            Row(
-              children: [
-                const Icon(Icons.person_pin, size: 18, color: kApproveColor),
-                const SizedBox(width: 8),
-                Expanded(child: Text('Approved by: $approvedBy', style: const TextStyle(fontSize: 15, color: kApproveColor, fontWeight: FontWeight.w500))),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                const Icon(Icons.access_time_filled, size: 18, color: kApproveColor),
-                const SizedBox(width: 8),
-                Expanded(child: Text('Date/Time: ${approvalDateTime ?? 'N/A'}', style: const TextStyle(fontSize: 15, color: kApproveColor, fontWeight: FontWeight.w500))),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildHighlightedInfoRow(String title, String? value, Color textColor) {
-    if (value == null || value.trim().isEmpty) return const SizedBox.shrink();
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12.0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Color(0xFF8B97A6))),
-          const SizedBox(height: 4),
-          Text(value, style: TextStyle(fontSize: 16, color: textColor, fontWeight: FontWeight.w500)),
-          const Divider(height: 16),
-        ],
-      ),
-    );
   }
 }
 
 // =========================================================================
-// 4. SUPER CALENDAR WIDGET
+// 3. SUPER CALENDAR WIDGET
 // =========================================================================
 
 class SuperCalendarDialogWidget extends StatefulWidget {
@@ -976,38 +858,31 @@ class _SuperCalendarDialogWidgetState extends State<SuperCalendarDialogWidget> {
     setState(() => _isLoadingSuper = true);
 
     try {
-      final startOfMonth = DateTime(month.year, month.month, 1);
-      final endOfMonth = DateTime(month.year, month.month + 1, 0).add(const Duration(hours: 23, minutes: 59, seconds: 59));
-      
-      final startFilter = startOfMonth.toIso8601String().substring(0, 10);
-      final endFilter = endOfMonth.toIso8601String(); 
-
-      // 1. Fetch from Collection Group
       final snapshot = await FirebaseFirestore.instance
           .collectionGroup('bookings')
-          .where('pickupDateTime', isGreaterThanOrEqualTo: startFilter) 
-          .where('pickupDateTime', isLessThanOrEqualTo: endFilter)
-          .get();
+          .get(); 
 
       final newBookingsByDay = <int, List<SuperBooking>>{};
       final userIds = <String>{};
       final validDocs = <QueryDocumentSnapshot<Map<String, dynamic>>>[];
 
-      // 2. Filter & Collect Users
       for (var doc in snapshot.docs) {
         final data = doc.data();
-        final status = (data['status'] as String? ?? 'PENDING').toUpperCase();
+        dynamic pDate = data['pickupDateTime'];
+        DateTime? dt;
+        if(pDate is Timestamp) dt = pDate.toDate();
+        if(pDate is String) dt = DateTime.tryParse(pDate);
 
-        if (status == 'REJECTED' || status == 'COMPLETED' || status == 'HOLIDAY' || status == 'CANCELED') {
-           continue; 
-        }
+        if (dt == null || dt.month != month.month || dt.year != month.year) continue;
+
+        final status = (data['status'] as String? ?? 'PENDING').toUpperCase();
+        if (status == 'REJECTED' || status == 'CANCELED') continue;
 
         validDocs.add(doc);
         final uid = data['userId'] as String?;
         if (uid != null && uid.isNotEmpty) userIds.add(uid);
       }
 
-      // 3. Fetch User Info 
       Map<String, dynamic> userDetails = {};
       if (userIds.isNotEmpty) {
         final chunks = userIds.toList();
@@ -1026,18 +901,14 @@ class _SuperCalendarDialogWidgetState extends State<SuperCalendarDialogWidget> {
         }
       }
 
-      // 4. Map to Objects
       for (var doc in validDocs) {
         final booking = Booking.fromFirestore(doc.data());
         final userData = userDetails[booking.userId];
         
-        final name = userData?['name'] ?? booking.userId; 
-        final dept = userData?['department'] ?? 'N/A';
-
         final superB = SuperBooking(
           booking: booking,
-          requesterName: name,
-          requesterDepartment: dept,
+          requesterName: userData?['name'] ?? booking.userId,
+          requesterDepartment: userData?['department'] ?? 'N/A',
         );
 
         final day = booking.pickupDateTime.day;
@@ -1054,7 +925,7 @@ class _SuperCalendarDialogWidgetState extends State<SuperCalendarDialogWidget> {
       }
 
     } catch (e) {
-      print("Error fetching super calendar: $e");
+      debugPrint("Error fetching super calendar: $e");
       if (mounted) setState(() => _isLoadingSuper = false);
     }
   }
@@ -1157,7 +1028,6 @@ class _SuperCalendarDialogWidgetState extends State<SuperCalendarDialogWidget> {
                 borderWidth = 2.0;
             }
         }
-
         if (isSelected) {
             borderColor = kPrimaryColor;
             borderWidth = 2.0;
@@ -1181,7 +1051,7 @@ class _SuperCalendarDialogWidgetState extends State<SuperCalendarDialogWidget> {
 
   Widget _buildSuperCalendarDetails() {
     if (_selectedDateSuper == null) {
-      return const Padding(padding: EdgeInsets.all(16.0), child: Center(child: Text("Select a date to see pending/approved bookings", style: TextStyle(color: Colors.grey))));
+      return const Padding(padding: EdgeInsets.all(16.0), child: Center(child: Text("Select a date to see bookings", style: TextStyle(color: Colors.grey))));
     }
     
     final bookings = _bookingsForSelectedDateSuper;
@@ -1213,7 +1083,7 @@ class _SuperCalendarDialogWidgetState extends State<SuperCalendarDialogWidget> {
                     ],
                   ),
                   const Divider(height: 16),
-                  _buildDetailRow(Icons.person_outline, 'Requester:', '${sb.requesterName} (${sb.requesterDepartment})'),
+                  _buildDetailRow(Icons.person_outline, 'Req:', '${sb.requesterName} (${sb.requesterDepartment})'),
                   _buildDetailRow(Icons.directions_car_outlined, 'Vehicle:', b.vehicleModel),
                   _buildDetailRow(Icons.access_time, 'Time:', '${_formatTimeFromObject(b.pickupDateTime)} - ${_formatTimeFromObject(b.returnDateTime)}'),
                 ], 

@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart'; 
 import 'package:intl/intl.dart';
+// Ensure these imports match your actual file structure
 import 'package:smartbooking/AppBookingDetail.dart';
 import 'package:smartbooking/AppDash.dart';
 import 'package:smartbooking/AppHistory.dart'; 
@@ -23,6 +24,7 @@ class ApprovalPage extends StatefulWidget {
 class _ApprovalPageState extends State<ApprovalPage> {
   int _currentIndex = 0;
 
+  // Navigation Logic
   void _onTabTapped(int index) {
     if (index == _currentIndex) return;
     setState(() {
@@ -41,17 +43,9 @@ class _ApprovalPageState extends State<ApprovalPage> {
     }
   }
 
-  // Helper to check if a date is Today
-  bool _isSameDay(DateTime? date1, DateTime date2) {
-    if (date1 == null) return false;
-    return date1.year == date2.year &&
-        date1.month == date2.month &&
-        date1.day == date2.day;
-  }
-
   @override
   Widget build(BuildContext context) {
-    // 1. QUERY: Use collectionGroup to find bookings inside User sub-collections.
+    // 1. QUERY: Get ALL 'Pending' bookings
     final Query pendingQuery = FirebaseFirestore.instance
         .collectionGroup('bookings')
         .where('status', isEqualTo: 'Pending');
@@ -74,10 +68,7 @@ class _ApprovalPageState extends State<ApprovalPage> {
         builder: (context, snapshot) {
           // --- Error Handling ---
           if (snapshot.hasError) {
-            return Center(child: Padding(
-              padding: const EdgeInsets.all(20.0),
-              child: Text('Error loading data:\n${snapshot.error}', textAlign: TextAlign.center),
-            ));
+            return Center(child: Text('Error: ${snapshot.error}'));
           }
 
           if (snapshot.connectionState == ConnectionState.waiting) {
@@ -87,7 +78,7 @@ class _ApprovalPageState extends State<ApprovalPage> {
           // --- Data Processing ---
           final List<QueryDocumentSnapshot> docs = snapshot.data?.docs ?? [];
 
-          // Sort them in Memory (Newest First)
+          // 1. Sort List by Newest First
           docs.sort((a, b) {
             final dataA = a.data() as Map<String, dynamic>;
             final dataB = b.data() as Map<String, dynamic>;
@@ -97,22 +88,11 @@ class _ApprovalPageState extends State<ApprovalPage> {
 
             if (timeA == null) return 1; 
             if (timeB == null) return -1;
-            return timeB.compareTo(timeA); // Descending order
+            return timeB.compareTo(timeA); // Descending
           });
 
-          // Calculate "Pending Today" count
-          final now = DateTime.now();
-          int pendingTodayCount = 0;
-
-          for (var doc in docs) {
-            final data = doc.data() as Map<String, dynamic>;
-            if (data['timestamp'] != null && data['timestamp'] is Timestamp) {
-              DateTime createdDate = (data['timestamp'] as Timestamp).toDate();
-              if (_isSameDay(createdDate, now)) {
-                pendingTodayCount++;
-              }
-            }
-          }
+          // 2. Total Pending Count (All time)
+          int totalPendingCount = docs.length;
 
           return Column(
             children: [
@@ -121,14 +101,16 @@ class _ApprovalPageState extends State<ApprovalPage> {
                 padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
                 child: Row(
                   children: [
+                    // Card 1: Pending Booking (All Time)
                     Expanded(
                       child: _StatCard(
-                        count: pendingTodayCount,
-                        label: 'Pending Today',
+                        count: totalPendingCount,
+                        label: 'Pending Booking', 
                         color: Colors.orange.shade700,
                       ),
                     ),
                     const SizedBox(width: 16),
+                    // Card 2: Approved This Week (Mon-Sun)
                     const Expanded(
                       child: _ApprovedWeeklyCard(),
                     ),
@@ -139,10 +121,17 @@ class _ApprovalPageState extends State<ApprovalPage> {
               // --- Booking List ---
               Expanded(
                 child: docs.isEmpty
-                    ? const Center(
-                        child: Text(
-                          "No pending bookings found.",
-                          style: TextStyle(color: Colors.grey, fontSize: 16),
+                    ? Center(
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(Icons.check_circle_outline, size: 60, color: Colors.grey[300]),
+                            const SizedBox(height: 10),
+                            const Text(
+                              "No pending approvals.",
+                              style: TextStyle(color: Colors.grey, fontSize: 16),
+                            ),
+                          ],
                         ),
                       )
                     : ListView.builder(
@@ -151,7 +140,7 @@ class _ApprovalPageState extends State<ApprovalPage> {
                         itemBuilder: (context, index) {
                           final doc = docs[index];
                           final data = doc.data() as Map<String, dynamic>;
-                          data['docId'] = doc.id; // Store ID for actions
+                          data['docId'] = doc.id; 
                           return _BookingApprovalCard(booking: data);
                         },
                       ),
@@ -186,30 +175,56 @@ class _ApprovedWeeklyCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // Only filter by Status here to keep the query simple
+    // FIX: Added "APPROVED" to the list to match your Firestore data
     final Query approvedQuery = FirebaseFirestore.instance
         .collectionGroup('bookings')
-        .where('status', isEqualTo: 'Approved');
+        .where('status', whereIn: ['Approved', 'approved', 'APPROVED']);
 
     return StreamBuilder<QuerySnapshot>(
       stream: approvedQuery.snapshots(),
       builder: (context, snapshot) {
-        if (!snapshot.hasData) {
+        if (snapshot.connectionState == ConnectionState.waiting) {
+           return const _StatCard(count: 0, label: 'Approved This Week', color: kApproveColor);
+        }
+
+        if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
           return const _StatCard(count: 0, label: 'Approved This Week', color: kApproveColor);
         }
 
         final docs = snapshot.data!.docs;
         final now = DateTime.now();
-        // Define "This Week" (Last 7 days)
-        final sevenDaysAgo = now.subtract(const Duration(days: 7));
+
+        // LOGIC: Calculate "This Week" (Monday 00:00 to Next Monday 00:00)
+        final todayStart = DateTime(now.year, now.month, now.day);
+        
+        // Find Monday of the current week
+        // now.weekday: 1=Mon ... 7=Sun
+        final startOfWeek = todayStart.subtract(Duration(days: now.weekday - 1)); 
+        
+        // Find start of NEXT week
+        final endOfWeek = startOfWeek.add(const Duration(days: 7));
 
         int weeklyCount = 0;
+
         for (var doc in docs) {
            final data = doc.data() as Map<String, dynamic>;
+           
+           DateTime? createdDate;
+           
+           // Check 'timestamp' (which exists in your screenshot)
            if (data['timestamp'] != null && data['timestamp'] is Timestamp) {
-             DateTime createdDate = (data['timestamp'] as Timestamp).toDate();
-             // Check if date is within the last 7 days
-             if (createdDate.isAfter(sevenDaysAgo) && createdDate.isBefore(now.add(const Duration(days: 1)))) {
+             createdDate = (data['timestamp'] as Timestamp).toDate();
+           } 
+           // Fallback to 'pickupDateTime' if timestamp is missing
+           else if (data['pickupDateTime'] != null) {
+             createdDate = DateTime.tryParse(data['pickupDateTime'].toString());
+           }
+
+           // Only count if valid date found
+           if (createdDate != null) {
+             // Check: Date is >= Monday 00:00 AND < Next Monday 00:00
+             if (createdDate.isAtSameMomentAs(startOfWeek) || 
+                (createdDate.isAfter(startOfWeek) && createdDate.isBefore(endOfWeek))) {
                weeklyCount++;
              }
            }
@@ -236,7 +251,7 @@ class _StatCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 16),
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(14),
@@ -249,16 +264,18 @@ class _StatCard extends StatelessWidget {
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.center,
+        mainAxisAlignment: MainAxisAlignment.center,
         children: [
           Text(count.toString(),
               style: TextStyle(
-                  color: color, fontSize: 28, fontWeight: FontWeight.bold)),
+                  color: color, fontSize: 32, fontWeight: FontWeight.bold)),
           const SizedBox(height: 4),
           Text(label,
               style: TextStyle(
                   color: Colors.grey[700],
-                  fontSize: 14,
+                  fontSize: 13,
                   fontWeight: FontWeight.w600),
+              textAlign: TextAlign.center,
               maxLines: 1,
               overflow: TextOverflow.ellipsis),
         ],
@@ -274,12 +291,10 @@ class _BookingApprovalCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // 1. Extract Vehicle Info
     final String plate = booking['vehiclePlate'] ?? 'No Plate';
     final String model = booking['vehicleModel'] ?? 'Unknown Model';
     final String requesterId = booking['userId'] ?? 'Unknown User';
 
-    // 2. Parse Dates for "Start - End"
     DateTime? startDate;
     DateTime? endDate;
 
@@ -287,7 +302,6 @@ class _BookingApprovalCard extends StatelessWidget {
       if (booking['pickupDateTime'] != null) {
         startDate = DateTime.parse(booking['pickupDateTime']);
       } else if (booking['timestamp'] != null) {
-        // Fallback to request time if pickup time missing
         startDate = (booking['timestamp'] as Timestamp).toDate();
       }
 
@@ -295,10 +309,9 @@ class _BookingApprovalCard extends StatelessWidget {
         endDate = DateTime.parse(booking['returnDateTime']);
       }
     } catch (e) {
-      // Handle parsing errors silently
+       // Parsing error ignored
     }
 
-    // 3. Format Strings
     final dateFormat = DateFormat('dd MMM yyyy');
     final timeFormat = DateFormat('hh:mm a');
 
@@ -327,7 +340,7 @@ class _BookingApprovalCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // --- TOP: Vehicle Info ---
+            // --- TOP ROW: Vehicle ---
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
@@ -337,7 +350,7 @@ class _BookingApprovalCard extends StatelessWidget {
                     children: [
                       Text(model,
                           style: const TextStyle(
-                              fontWeight: FontWeight.bold, fontSize: 18)),
+                              fontWeight: FontWeight.bold, fontSize: 18, color: Colors.black87)),
                       const SizedBox(height: 4),
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
@@ -350,16 +363,15 @@ class _BookingApprovalCard extends StatelessWidget {
                           style: TextStyle(
                             color: Colors.grey.shade800,
                             fontWeight: FontWeight.bold,
-                            fontSize: 14,
+                            fontSize: 12,
                           ),
                         ),
                       ),
                     ],
                   ),
                 ),
-                // Status Badge
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                   decoration: BoxDecoration(
                     color: Colors.orange.shade50,
                     borderRadius: BorderRadius.circular(20),
@@ -377,65 +389,50 @@ class _BookingApprovalCard extends StatelessWidget {
             const Divider(height: 1, color: Colors.black12),
             const SizedBox(height: 12),
 
-            // --- MIDDLE: Requester ---
+            // --- USER INFO ---
             Row(
               children: [
-                const Icon(Icons.person, size: 16, color: Colors.grey),
+                CircleAvatar(
+                  radius: 12,
+                  backgroundColor: Colors.grey.shade200,
+                  child: const Icon(Icons.person, size: 16, color: Colors.grey),
+                ),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    requesterId, // Replace with Name if you fetch it
-                    style: const TextStyle(fontWeight: FontWeight.w500, color: Colors.black87),
-                    overflow: TextOverflow.ellipsis,
+                    requesterId, 
+                    style: const TextStyle(fontWeight: FontWeight.w600, color: Colors.black87),
                   ),
                 ),
               ],
             ),
 
-            const SizedBox(height: 8),
+            const SizedBox(height: 12),
 
-            // --- BOTTOM: Date & Time Ranges ---
-            // Date Row
+            // --- DATE & TIME ---
             Row(
               children: [
-                const Icon(Icons.calendar_today, size: 16, color: kPrimaryColor),
+                const Icon(Icons.calendar_today_rounded, size: 16, color: kPrimaryColor),
                 const SizedBox(width: 8),
                 Expanded(
-                  child: RichText(
-                    text: TextSpan(
-                      style: const TextStyle(color: Colors.black87, fontSize: 14),
-                      children: [
-                        const TextSpan(text: "Date: ", style: TextStyle(fontWeight: FontWeight.bold)),
-                        TextSpan(text: dateRange),
-                      ],
-                    ),
-                  ),
+                  child: Text(dateRange, style: const TextStyle(fontSize: 14, color: Colors.black87)),
                 ),
               ],
             ),
             const SizedBox(height: 6),
-            // Time Row
             Row(
               children: [
-                const Icon(Icons.access_time, size: 16, color: kPrimaryColor),
+                const Icon(Icons.access_time_rounded, size: 16, color: kPrimaryColor),
                 const SizedBox(width: 8),
                 Expanded(
-                  child: RichText(
-                    text: TextSpan(
-                      style: const TextStyle(color: Colors.black87, fontSize: 14),
-                      children: [
-                        const TextSpan(text: "Time: ", style: TextStyle(fontWeight: FontWeight.bold)),
-                        TextSpan(text: timeRange),
-                      ],
-                    ),
-                  ),
+                  child: Text(timeRange, style: const TextStyle(fontSize: 14, color: Colors.black87)),
                 ),
               ],
             ),
 
-            const SizedBox(height: 20),
+            const SizedBox(height: 16),
             
-            // --- BUTTON: "View Detail" (Blue, Full Width) ---
+            // --- ACTION BUTTON ---
             SizedBox(
               width: double.infinity, 
               child: ElevatedButton(
@@ -449,16 +446,16 @@ class _BookingApprovalCard extends StatelessWidget {
                   );
                 },
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: kPrimaryColor, // Changed to BLUE
+                  backgroundColor: kPrimaryColor,
                   foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(vertical: 14),
+                  padding: const EdgeInsets.symmetric(vertical: 12),
                   shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(8)),
-                  elevation: 2,
+                  elevation: 0,
                 ),
                 child: const Text(
-                  'View Detail',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                  'View Details',
+                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
                 ),
               ),
             ),
