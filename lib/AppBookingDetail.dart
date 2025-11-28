@@ -94,7 +94,9 @@ class AppActions {
   static const String adminPhoneNumber = '0322221111';
 
   static Future<void> callNumber(String phoneNumber) async {
-    final Uri launchUri = Uri(scheme: 'tel', path: phoneNumber);
+    final String cleanNumber = phoneNumber.replaceAll(RegExp(r'[^0-9+]'), '');
+    final Uri launchUri = Uri(scheme: 'tel', path: cleanNumber);
+    
     if (await canLaunchUrl(launchUri)) {
       await launchUrl(launchUri);
     } else {
@@ -142,8 +144,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
   ];
 
   final List<Map<String, String>> availableDrivers = [
-    {'id': 'p8esfUAUUoNdBko3DNGdm9uAPzu2', 'name': 'Dedicated Driver (Ali)'},
-    {'id': 'driver2_id', 'name': 'Driver Abu'},
+    {'id': 'p8esfUAUUoNdBko3DNGdm9uAPzu2'},
   ];
 
   @override
@@ -327,10 +328,13 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
   // LOGIC: APPROVE DIALOG
   // =========================================================
   Future<void> _showApproveDialog() async {
-    final bool needsDriver = bookingData['requireDriver'] == true;
     final formKey = GlobalKey<FormState>();
+    final carChangeReasonController = TextEditingController();
+    final noDriverReasonController = TextEditingController();
 
     final String requestedPlate = bookingData['plate'] ?? '';
+    
+    // Attempt to match vehicle
     String? initialSelectedPlate;
     try {
       final match = availableVehicles.firstWhere(
@@ -342,16 +346,15 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
       }
     } catch (_) {}
 
-    String? selectedDriverId = needsDriver ? null : 'NO_DRIVER'; 
-    final carChangeReasonController = TextEditingController();
-    final noDriverReasonController = TextEditingController();
-
+    // Initial driver selection state
+    String? selectedDriverId; 
+    
     await showDialog(
       context: context,
       builder: (dialogContext) {
         return StatefulBuilder(
           builder: (context, setState) {
-            String? selectedPlate = initialSelectedPlate; 
+            String? selectedPlate = initialSelectedPlate;
 
             return AlertDialog(
               title: const Text('Approve & Assign'),
@@ -361,6 +364,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
+                      // --- Vehicle Selection ---
                       DropdownButtonFormField<String>(
                         decoration: const InputDecoration(
                           labelText: 'Select a Vehicle',
@@ -374,13 +378,19 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                             child: Text('${v['model']} (${v['plate']})'),
                           );
                         }).toList(),
-                        onChanged: (value) => setState(() => selectedPlate = value),
+                        onChanged: (value) {
+                          initialSelectedPlate = value;
+                          setState(() => selectedPlate = value);
+                        },
                         validator: (value) => value == null ? 'Please select a vehicle.' : null,
                       ),
                       
                       const SizedBox(height: 10),
 
-                      if (selectedPlate != initialSelectedPlate && selectedPlate != null)
+                      // --- Reason for change (optional) ---
+                      if (selectedPlate != null && 
+                          bookingData['plate'] != 'N/A' && 
+                          selectedPlate != bookingData['plate'])
                         TextFormField(
                           controller: carChangeReasonController,
                           decoration: const InputDecoration(
@@ -390,38 +400,51 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                           maxLines: 2,
                         ),
                         
-                      if (needsDriver) ...[
-                        const SizedBox(height: 20),
-                        DropdownButtonFormField<String>(
-                          decoration: const InputDecoration(
-                            labelText: 'Select a Driver',
-                            border: OutlineInputBorder(),
-                            suffixIcon: Icon(Icons.person_pin),
-                          ),
-                          value: selectedDriverId,
-                          items: [
-                             const DropdownMenuItem(value: 'NO_DRIVER', child: Text('No Driver')),
-                            ...availableDrivers.map((d) => DropdownMenuItem(
-                                value: d['id'], 
-                                child: Text(d['name']!)
-                            )).toList(),
-                          ],
-                          onChanged: (value) => setState(() => selectedDriverId = value),
-                          validator: (value) => value == null ? 'Required.' : null,
+                      const SizedBox(height: 20),
+                      
+                      // --- Driver Selection (FIXED: Overflow prevention & Order) ---
+                      DropdownButtonFormField<String>(
+                        isExpanded: true, // Prevents overflow for long IDs
+                        decoration: const InputDecoration(
+                          labelText: 'Select a Driver',
+                          border: OutlineInputBorder(),
+                          suffixIcon: Icon(Icons.person_pin),
                         ),
-                        
-                        if (selectedDriverId == 'NO_DRIVER') ...[
-                          const SizedBox(height: 10), 
-                          TextFormField(
-                            controller: noDriverReasonController,
-                            decoration: const InputDecoration(
-                              labelText: 'Reason for No Driver',
-                              border: OutlineInputBorder(),
-                            ),
-                            validator: (value) => value == null || value.trim().isEmpty ? 'Required.' : null,
-                            maxLines: 2,
+                        value: selectedDriverId,
+                        items: [
+                          // 1. Existing Drivers (ID ONLY)
+                          ...availableDrivers.map((d) => DropdownMenuItem(
+                              value: d['id'], 
+                              child: Text(
+                                d['id']!, 
+                                overflow: TextOverflow.ellipsis,
+                                maxLines: 1,
+                              ) 
+                          )).toList(),
+                          
+                          // 2. "No Driver" Option at the BOTTOM
+                          const DropdownMenuItem(
+                            value: 'NO_DRIVER', 
+                            child: Text('No Driver')
                           ),
                         ],
+                        onChanged: (value) => setState(() => selectedDriverId = value),
+                        validator: (value) => value == null ? 'Please select a driver option.' : null,
+                      ),
+                      
+                      // --- Reason for No Driver (Conditional) ---
+                      if (selectedDriverId == 'NO_DRIVER') ...[
+                        const SizedBox(height: 10), 
+                        TextFormField(
+                          controller: noDriverReasonController,
+                          decoration: const InputDecoration(
+                            labelText: 'Reason for No Driver',
+                            border: OutlineInputBorder(),
+                            helperText: 'Why is no driver assigned?'
+                          ),
+                          validator: (value) => value == null || value.trim().isEmpty ? 'Reason required.' : null,
+                          maxLines: 2,
+                        ),
                       ],
                     ],
                   ),
@@ -437,7 +460,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                   onPressed: () async {
                     if (formKey.currentState!.validate()) {
                       try {
-                        final vehicleObj = availableVehicles.firstWhere((v) => v['plate'] == selectedPlate);
+                        final vehicleObj = availableVehicles.firstWhere((v) => v['plate'] == initialSelectedPlate);
                         
                         String bookingId = bookingData['bookingId'];
                         String userId = bookingData['userId'];
@@ -448,16 +471,19 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                           'status': 'APPROVED',
                           'vehiclePlate': vehicleObj['plate'],
                           'vehicleModel': vehicleObj['model'],
-                          'assignedDriver': selectedDriverId == 'NO_DRIVER' ? 'No Driver' : selectedDriverId, 
                           'approvedBy': FirebaseAuth.instance.currentUser?.uid ?? 'Admin',
                           'approvalDateTime': FieldValue.serverTimestamp(),
+                          'assignedDriver': selectedDriverId == 'NO_DRIVER' ? 'No Driver' : selectedDriverId,
                         };
                         
                         if (carChangeReasonController.text.isNotEmpty) {
                             updateData['vehicleChangeReason'] = carChangeReasonController.text;
                         }
-                        if (noDriverReasonController.text.isNotEmpty) {
+                        
+                        if (selectedDriverId == 'NO_DRIVER') {
                             updateData['noDriverReason'] = noDriverReasonController.text;
+                        } else {
+                             updateData['noDriverReason'] = FieldValue.delete();
                         }
 
                         await FirebaseFirestore.instance
@@ -471,7 +497,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                           Navigator.pop(dialogContext);
                           _showConfirmationDialog(
                             title: 'Booking Approved',
-                            content: 'Booking has been approved. Status updated for Requester.', 
+                            content: 'Booking has been approved successfully.', 
                           );
                         }
 
@@ -627,14 +653,17 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(date, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: kPrimaryColor)),
-              const SizedBox(height: 4),
-              Text(time, style: TextStyle(fontSize: 16, color: Colors.grey[700])),
-            ],
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(date, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: kPrimaryColor)),
+                const SizedBox(height: 4),
+                Text(time, style: TextStyle(fontSize: 16, color: Colors.grey[700])),
+              ],
+            ),
           ),
+          const SizedBox(width: 8),
           Row(
             children: [
               Container(
@@ -780,7 +809,6 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
     final String currentStatus = (bookingData['status']?.toUpperCase() ?? 'PENDING');
     
     // Only show buttons if PENDING. 
-    // The "Complete Booking" button for Approved/Assigned status has been REMOVED.
     if (currentStatus == 'PENDING') {
       return Row(
         children: [
@@ -815,13 +843,12 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
       );
     }
     
-    // Return empty space if no actions available (e.g. Approved, Completed, Rejected)
     return const SizedBox.shrink();
   }
 }
 
 // =========================================================================
-// 3. SUPER CALENDAR WIDGET
+// 3. SUPER CALENDAR WIDGET (FIXED FOR OVERFLOW)
 // =========================================================================
 
 class SuperCalendarDialogWidget extends StatefulWidget {
@@ -939,37 +966,45 @@ class _SuperCalendarDialogWidgetState extends State<SuperCalendarDialogWidget> {
 
   @override
   Widget build(BuildContext context) {
+    // FIX 2: Wrapped the entire content in a scroll view inside a bounded container.
+    // Removed 'Expanded' inside 'Column' to fix the RenderFlex overflow.
     return Container(
       padding: const EdgeInsets.all(12),
-      height: 600, 
+      constraints: BoxConstraints(
+         maxHeight: MediaQuery.of(context).size.height * 0.8,
+      ),
       decoration: BoxDecoration(
         color: kBackgroundColor,
         borderRadius: BorderRadius.circular(18),
       ),
-      child: Column(
-        children: [
-            SizedBox(
-              height: 380,
-              child: PageView.builder(
-                controller: _pageController,
-                onPageChanged: (page) => _fetchSuperBookings(_monthForPage(page)),
-                itemBuilder: (context, page) {
-                  final month = _monthForPage(page);
-                  return Column(
-                    children: [
-                      _monthHeader(month),
-                      const SizedBox(height: 8),
-                      _weekHeader(),
-                      const SizedBox(height: 8),
-                      Expanded(child: _monthGridSuper(month)),
-                    ],
-                  );
-                },
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min, 
+          children: [
+              SizedBox(
+                height: 380, // Grid height
+                child: PageView.builder(
+                  controller: _pageController,
+                  onPageChanged: (page) => _fetchSuperBookings(_monthForPage(page)),
+                  itemBuilder: (context, page) {
+                    final month = _monthForPage(page);
+                    return Column(
+                      children: [
+                        _monthHeader(month),
+                        const SizedBox(height: 8),
+                        _weekHeader(),
+                        const SizedBox(height: 8),
+                        Expanded(child: _monthGridSuper(month)),
+                      ],
+                    );
+                  },
+                ),
               ),
-            ),
-            const Divider(),
-            Expanded(child: SingleChildScrollView(child: _buildSuperCalendarDetails())),
-        ],
+              const Divider(),
+              // Removed Expanded() wrapper here to prevent crash
+              _buildSuperCalendarDetails(),
+          ],
+        ),
       ),
     );
   }
