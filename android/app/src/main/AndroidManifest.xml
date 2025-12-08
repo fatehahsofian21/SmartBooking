@@ -5,10 +5,24 @@
     <!-- ADDED: Essential Location permission for the map to work correctly -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
     
+    <!-- ADDED FOR FILE/CAMERA ACCESS (Image_picker and File_picker requirements) -->
+    <!-- Allows app to read from external storage (Gallery/Files on older Android) -->
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>
+    <!-- Allows app to write to external storage (e.g., saving temp files, Camera output) -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"/>
+    <!-- Allows access to the Camera -->
+    <uses-permission android:name="android.permission.CAMERA"/>
+    
+    <!-- ADDED FOR ANDROID 13+ (Granular media access for image_picker/file_picker) -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/>
+    
     <application
         android:label="smartbooking"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:requestLegacyExternalStorage="true" 
+        > <!-- ADDED: requestLegacyExternalStorage="true" for compatibility with file_picker on older Android versions -->
         
         <!-- ADDED: Google Maps API Key Meta-data -->
         <!-- *** REPLACE "YOUR_GOOGLE_MAPS_API_KEY_HERE" WITH YOUR ACTUAL KEY *** -->
@@ -25,10 +39,6 @@
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
             android:hardwareAccelerated="true"
             android:windowSoftInputMode="adjustResize">
-            <!-- Specifies an Android theme to apply to this Activity as soon as
-                 the Android process has started. This theme is visible to the user
-                 while the Flutter UI initializes. After that, this theme continues
-                 to determine the Window background behind the Flutter UI. -->
             <meta-data
               android:name="io.flutter.embedding.android.NormalTheme"
               android:resource="@style/NormalTheme"

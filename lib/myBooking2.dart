@@ -1,11 +1,14 @@
+import 'dart:convert'; // REQUIRED for Base64
+import 'dart:typed_data'; // REQUIRED for Image processing
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart'; 
 import 'package:firebase_auth/firebase_auth.dart';     
 import 'package:intl/intl.dart';                      
 import 'package:flutter_rating_bar/flutter_rating_bar.dart';
+import 'package:url_launcher/url_launcher.dart'; 
+// Ensure you have your own imports for Vbooking.dart and dashboard2.dart
 import 'Vbooking.dart'; 
 import 'dashboard2.dart'; 
-import 'package:url_launcher/url_launcher.dart'; 
 
 // =========================================================
 // 1. BOOKING DATA MODEL
@@ -21,16 +24,17 @@ class Booking {
   final String pickupLocation;
   final String returnLocation;
   final String destination;
-  final String? estimatedKm; // NEW: Estimated Distance
+  final String? estimatedKm; 
   final int pax;
   final bool requireDriver;
   final String purpose;
   final String status;
-  final String? uploadedDocument; 
+  final String? uploadedDocument; // Filename
+  final String? uploadedDocumentBase64; // NEW: Actual File Data
   final String? assignedDriver;   
   final DateTime? approvalDateTime; 
   
-  // --- NEW FIELDS FOR REJECTION ---
+  // --- FIELDS FOR REJECTION ---
   final String? rejectionReason;
   final String? rejectedBy;
   final DateTime? rejectionDateTime;
@@ -46,12 +50,13 @@ class Booking {
     required this.pickupLocation,
     required this.returnLocation,
     required this.destination,
-    this.estimatedKm, // NEW: Estimated Distance
+    this.estimatedKm, 
     required this.pax,
     required this.requireDriver,
     required this.purpose,
     required this.status,
     this.uploadedDocument,
+    this.uploadedDocumentBase64, // NEW
     this.assignedDriver,
     this.approvalDateTime,
     this.rejectionReason,
@@ -88,12 +93,13 @@ class Booking {
       pickupLocation: data['pickupLocation'] ?? 'N/A',
       returnLocation: data['returnLocation'] ?? 'N/A',
       destination: data['destination'] ?? 'N/A',
-      estimatedKm: parseString(data['estimatedKm']), // NEW: Parse estimatedKm
+      estimatedKm: parseString(data['estimatedKm']), 
       pax: (data['pax'] as num?)?.toInt() ?? 1,
       requireDriver: data['requireDriver'] ?? false,
       purpose: data['purpose'] ?? 'N/A',
       status: (data['status'] as String? ?? 'PENDING').toUpperCase(), 
-      uploadedDocument: parseString(data['uploadedDocument']),
+      uploadedDocument: parseString(data['uploadedDocumentName']), // Matching your save logic
+      uploadedDocumentBase64: parseString(data['uploadedDocumentBase64']), // Fetch Base64
       assignedDriver: parseString(data['assignedDriver']),
       approvalDateTime: parseDateTime(data['approvalDateTime']), 
       rejectionReason: parseString(data['rejectionReason']),
@@ -127,9 +133,6 @@ const Color kComplete = Color(0xFF2ECC71);
 const Color kBorder = Color(0xFFCFD6DE);
 const Color kApproveColor = Color(0xFF28a745); 
 
-const String kDownloadBaseUrl = 'https://docs.google.com/gview?url=';
-const String kDummyPdfUrl = 'https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf';
-
 Color _statusColor(String status) {
   switch (status) {
     case 'PENDING': return kPending;
@@ -153,11 +156,6 @@ String _formatDateTime(String? dt) {
   }
 }
 
-String _formatDateTimeFromObject(DateTime? dt) {
-  if (dt == null) return 'N/A';
-  return DateFormat('dd/MM/yyyy HH:mm').format(dt);
-}
-
 String _formatTimeFromObject(DateTime? dt) {
   if (dt == null) return '';
   return DateFormat('HH:mm').format(dt);
@@ -170,14 +168,62 @@ class BookingDetailsPage extends StatelessWidget {
   final Map<String, dynamic> booking;
   const BookingDetailsPage({super.key, required this.booking});
 
-  Future<void> _launchDownloadUrl(String docName) async {
-    final String encodedUrl = Uri.encodeComponent(kDummyPdfUrl);
-    final Uri launchUri = Uri.parse('$kDownloadBaseUrl$encodedUrl');
+  // NEW: Function to handle viewing the document
+  void _viewDocument(BuildContext context, String docName) async {
+    final String? base64Data = booking['uploadedDocumentBase64'];
+    
+    // Case 1: We have Base64 Data (From the new upload method)
+    if (base64Data != null && base64Data.isNotEmpty) {
+      
+      // Check if it is an image based on the data prefix
+      if (base64Data.startsWith('data:image')) {
+        try {
+          // Extract the actual base64 bytes (remove the "data:image/jpeg;base64," part)
+          final String pureBase64 = base64Data.split(',').last;
+          final Uint8List bytes = base64Decode(pureBase64);
 
-    if (await canLaunchUrl(launchUri)) {
-      await launchUrl(launchUri, mode: LaunchMode.externalApplication); 
+          // Show Image in a Dialog
+          showDialog(
+            context: context,
+            builder: (ctx) => Dialog(
+              backgroundColor: Colors.transparent,
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  Container(
+                    constraints: const BoxConstraints(maxHeight: 500),
+                    child: Image.memory(bytes, fit: BoxFit.contain),
+                  ),
+                  Positioned(
+                    top: 0,
+                    right: 0,
+                    child: IconButton(
+                      icon: const Icon(Icons.close, color: Colors.white, size: 30),
+                      onPressed: () => Navigator.of(ctx).pop(),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        } catch (e) {
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Error displaying image.')));
+        }
+      } else {
+        // It is a PDF or Doc
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Preview not supported for this file type. Only images can be viewed directly.')),
+        );
+      }
+    } 
+    // Case 2: Legacy URL (If you had urls before)
+    else if (docName.startsWith('http')) {
+       final Uri uri = Uri.parse(docName);
+       if (await canLaunchUrl(uri)) {
+         await launchUrl(uri, mode: LaunchMode.externalApplication);
+       }
     } else {
-      print('Could not launch $launchUri');
+       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Document data not found.')));
     }
   }
 
@@ -202,7 +248,8 @@ class BookingDetailsPage extends StatelessWidget {
     );
   }
 
-  Widget _buildDownloadableInfoRow(String title, String? docName) {
+  // MODIFIED: Clickable Row for Document
+  Widget _buildDownloadableInfoRow(BuildContext context, String title, String? docName) {
     if (docName == null || docName == 'N/A' || docName.trim().isEmpty) {
       return _buildInfoRow(title, 'No Document Uploaded');
     }
@@ -214,15 +261,26 @@ class BookingDetailsPage extends StatelessWidget {
           Text(title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Color(0xFF8B97A6))),
           const SizedBox(height: 4),
           InkWell(
-            onTap: () => _launchDownloadUrl(docName), 
+            onTap: () => _viewDocument(context, docName), 
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Icon(Icons.picture_as_pdf, color: kWarning, size: 20),
+                const Icon(Icons.description, color: kPrimaryColor, size: 20),
                 const SizedBox(width: 8),
-                Text(docName, style: const TextStyle(fontSize: 16, color: kPrimaryColor, decoration: TextDecoration.underline)),
+                Flexible(
+                  child: Text(
+                    docName, 
+                    style: const TextStyle(
+                      fontSize: 16, 
+                      color: kPrimaryColor, 
+                      decoration: TextDecoration.underline,
+                      fontWeight: FontWeight.w500
+                    ),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
                 const SizedBox(width: 8),
-                const Icon(Icons.download, color: kPrimaryColor, size: 18),
+                const Icon(Icons.visibility, color: kPrimaryColor, size: 18),
               ],
             ),
           ),
@@ -554,12 +612,8 @@ class BookingDetailsPage extends StatelessWidget {
     
     final String assignedDriver = booking['assignedDriver'] ?? 'N/A'; 
     final String approvalDateTime = booking['approvalDateTime'] ?? '';
-    
-    // --- GET REJECTION DATA ---
     final String rejectedBy = booking['rejectedBy'] ?? 'N/A';
     final String rejectionDateTime = booking['rejectionDateTime'] ?? '';
-
-    // NEW: Get estimated distance
     final String? estimatedKm = booking['estimatedKm']; 
 
     return Scaffold(
@@ -600,19 +654,11 @@ class BookingDetailsPage extends StatelessWidget {
                     const Text('Vehicle Booking Information', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: kPrimaryColor)),
                     const SizedBox(height: 16),
                     
-                    // --- SHOW APPROVAL BOX ---
                     if (showApprovedDetails) 
-                      _buildApprovedByInfoRow(
-                        assignedDriver, 
-                        approvalDateTime,
-                      ),
+                      _buildApprovedByInfoRow(assignedDriver, approvalDateTime),
                     
-                    // --- SHOW REJECTION BOX ---
                     if (showRejectedDetails)
-                      _buildRejectedByInfoRow(
-                        rejectedBy,
-                        rejectionDateTime,
-                      ),
+                      _buildRejectedByInfoRow(rejectedBy, rejectionDateTime),
                     
                     _buildInfoRow('Booking ID', booking['id'] ?? 'N/A'),
                     
@@ -629,13 +675,13 @@ class BookingDetailsPage extends StatelessWidget {
                     _buildInfoRow('Pick-Up Location', booking['pickupLocation']),
                     _buildInfoRow('Return Location', booking['returnLocation']),
                     
-                    // NEW: Display Estimated Distance (Only in Details Page)
                     if (estimatedKm != null && estimatedKm.isNotEmpty)
                       _buildInfoRow('Estimated Distance (Road)', estimatedKm),
                       
                     _buildInfoRow('Purpose of Booking', booking['purpose']),
                     
-                    _buildDownloadableInfoRow('Supported Document', booking['uploadedDocName']),
+                    // MODIFIED: Document with preview
+                    _buildDownloadableInfoRow(context, 'Supported Document', booking['uploadedDocName']),
                     
                     if (status == 'REJECTED' && booking['rejectionReason'] != null)
                       _buildInfoRow('Rejection Reason', booking['rejectionReason'], valueColor: kWarning),
@@ -653,7 +699,7 @@ class BookingDetailsPage extends StatelessWidget {
 }
 
 // =========================================================================
-// 3. MY BOOKING 2 PAGE (UPDATED SUPER CALENDAR FILTER - REMOVED ESTIMATE KM DISPLAY)
+// 3. MY BOOKING 2 PAGE 
 // =========================================================================
 class MyBooking2Page extends StatefulWidget {
   const MyBooking2Page({super.key});
@@ -727,17 +773,13 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
       for (var doc in snapshot.docs) {
         final booking = Booking.fromFirestore(doc.data());
         
-        // --- FILTER LOGIC: ONLY PENDING, APPROVED, ASSIGNED ---
-        // Skip Rejected, Complete, Canceled, Holiday
         if (booking.status != 'PENDING' && 
             booking.status != 'APPROVED' && 
             booking.status != 'ASSIGNED') {
           continue;
         }
-        // ------------------------------------------------------
 
         final userData = userDetails[booking.userId];
-        
         final requesterName = userData?['name'] ?? 'User ${booking.userId.substring(0, 5)}...';
         final requesterDept = userData?['department'] ?? 'N/A';
         
@@ -850,13 +892,13 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
         'destination': booking.destination,
         'pickupLocation': booking.pickupLocation,
         'returnLocation': booking.returnLocation,
-        'estimatedKm': booking.estimatedKm, // Pass estimatedKm
+        'estimatedKm': booking.estimatedKm, 
         'purpose': booking.purpose,
         'uploadedDocName': booking.uploadedDocument,
+        'uploadedDocumentBase64': booking.uploadedDocumentBase64, // PASS THE FILE DATA
         'assignedDriver': booking.assignedDriver,
         'approvalDateTime': booking.approvalDateTime?.toIso8601String(), 
         'rejectionReason': booking.rejectionReason,
-        // --- PASS REJECTION DATA ---
         'rejectedBy': booking.rejectedBy,
         'rejectionDateTime': booking.rejectionDateTime?.toIso8601String(),
     };
@@ -961,6 +1003,7 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
     );
   }
 
+  // ... (Remainder of MyBooking2Page helper widgets: _buildCalendarToggle, _monthHeader, _weekHeader, _buildCalendarGrid, _monthGridSuper, _monthGridMy, _buildSuperCalendarDetails, _buildMyCalendarDetails, _calendarHeightForPage - THESE REMAIN UNCHANGED)
   Widget _buildCalendarToggle() {
     return Container(
       margin: const EdgeInsets.fromLTRB(12, 12, 12, 0),
@@ -975,8 +1018,6 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
             child: GestureDetector(
               onTap: () => setState(() => _isMyCalendarActive = false),
               child: Container(
-                // ================== FIXED HERE ==================
-                // Adjusted padding to 14 (balanced size)
                 padding: const EdgeInsets.symmetric(vertical: 14), 
                 decoration: BoxDecoration(
                   color: !_isMyCalendarActive ? kPrimaryColor : Colors.white,
@@ -992,8 +1033,6 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
             child: GestureDetector(
               onTap: () => setState(() => _isMyCalendarActive = true),
               child: Container(
-                // ================== FIXED HERE ==================
-                // Adjusted padding to 14 (balanced size)
                 padding: const EdgeInsets.symmetric(vertical: 14),
                 decoration: BoxDecoration(
                   color: _isMyCalendarActive ? kPrimaryColor : Colors.white,
@@ -1284,8 +1323,6 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
     final totalCrossSpacing = 8.0 * (7 - 1);
     final cellWidth = (availableWidth - totalCrossSpacing) / 7.0;
     
-    // ================== FIXED HERE ==================
-    // Set to 1.0 (perfect square) so it is not too long
     final cellHeight = cellWidth * 1.0; 
     
     final headerHeight = 44.0;
@@ -1294,8 +1331,6 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
     final gridSpacing = 8.0 * (rows > 0 ? (rows - 1) : 0);
     final totalHeight = headerHeight + weekHeaderHeight + verticalGaps + (rows * cellHeight) + gridSpacing;
     
-    // ================== FIXED HERE ==================
-    // Added just +12 buffer. Enough to show bottom border, but no huge gap.
     return totalHeight + 12.0;
   }
 }

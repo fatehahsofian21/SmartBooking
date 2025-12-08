@@ -7,12 +7,9 @@ import 'package:http/http.dart' as http;
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:geolocator/geolocator.dart'; 
 
-// NEW Imports for Document Upload 
+// Imports for Document Picking
 import 'package:image_picker/image_picker.dart'; 
 import 'package:file_picker/file_picker.dart'; 
-import 'package:firebase_storage/firebase_storage.dart'; 
-import 'package:path_provider/path_provider.dart'; 
-
 import 'package:cloud_firestore/cloud_firestore.dart'; 
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:intl/intl.dart'; 
@@ -59,8 +56,9 @@ class _VBookingPageState extends State<VBookingPage> {
   int _pax = 1;
   bool _requireDriver = false;
   
+  // CHANGED: We now store the Base64 string with the type prefix
   String? _uploadedDocName; 
-  String? _uploadedDocUrl;  
+  String? _base64DocString; 
   String? _purpose;
 
   LatLng? _pickupCoords;
@@ -175,30 +173,10 @@ class _VBookingPageState extends State<VBookingPage> {
   }
 
   // =========================================================================
-  // Document Upload Functions
-  // This is the function wired to the 'Upload Document' button
+  // MODIFIED: Document Processing with Type Prefixing
   // =========================================================================
 
-  Future<String?> _uploadFileToFirebaseStorage(File file, String path, String mimeType) async {
-    try {
-      final storageRef = FirebaseStorage.instance.ref().child(path);
-      
-      final uploadTask = storageRef.putFile(file, SettableMetadata(contentType: mimeType));
-      
-      final snapshot = await uploadTask.whenComplete(() {});
-      
-      final downloadUrl = await snapshot.ref.getDownloadURL();
-      return downloadUrl;
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Upload failed: ${e.toString()}')));
-      }
-      return null;
-    }
-  }
-
-  Future<void> _pickAndUploadDocument() async {
-    // 1. Show Dialog to select source: Camera, Gallery, or File
+  Future<void> _pickAndProcessDocument() async {
     final source = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -208,12 +186,12 @@ class _VBookingPageState extends State<VBookingPage> {
           children: [
             ListTile(
               leading: const Icon(Icons.camera_alt),
-              title: const Text('Take Picture (Image)'),
+              title: const Text('Take Picture'),
               onTap: () => Navigator.of(ctx).pop('camera'),
             ),
             ListTile(
               leading: const Icon(Icons.image),
-              title: const Text('Select from Gallery (Image)'),
+              title: const Text('Select from Gallery'),
               onTap: () => Navigator.of(ctx).pop('gallery'),
             ),
             ListTile(
@@ -226,110 +204,107 @@ class _VBookingPageState extends State<VBookingPage> {
       ),
     );
 
-    if (source == null) return; // User cancelled the source selection
+    if (source == null) return; 
 
-    // Show Progress Indicator while picking and uploading
     showDialog(
       context: context,
       barrierDismissible: false,
       builder: (ctx) => const Center(child: CircularProgressIndicator(color: kPrimaryColor)),
     );
     
-    String? filePath;
+    File? file;
     String? fileName;
-    String? mimeType;
-    bool isImage = false;
+    String fileTypePrefix = ''; // This will store data:image/..., data:application/pdf..., etc.
 
     try {
       if (source == 'camera' || source == 'gallery') {
         final picker = ImagePicker();
         final XFile? xFile = await picker.pickImage(
           source: (source == 'camera' ? ImageSource.camera : ImageSource.gallery),
-          imageQuality: 50, // Reduce quality and size
+          imageQuality: 25, 
+          maxWidth: 800,
         );
 
         if (xFile != null) {
-          filePath = xFile.path;
+          file = File(xFile.path);
           fileName = xFile.name;
-          mimeType = 'image/jpeg';
-          isImage = true;
+          // Determine generic image type
+          fileTypePrefix = 'data:image/jpeg;base64,'; 
         }
       } else if (source == 'file') {
         final result = await FilePicker.platform.pickFiles(
           type: FileType.custom,
-          allowedExtensions: ['pdf', 'doc', 'docx', 'jpg', 'jpeg', 'png'], 
+          // Added doc and docx to allowed extensions
+          allowedExtensions: ['pdf', 'jpg', 'png', 'doc', 'docx'], 
         );
 
         if (result != null && result.files.single.path != null) {
-          filePath = result.files.single.path;
+          file = File(result.files.single.path!);
           fileName = result.files.single.name;
-          mimeType = result.files.single.extension == 'pdf' ? 'application/pdf' : 'application/octet-stream';
-          isImage = ['jpg', 'jpeg', 'png'].contains(result.files.single.extension?.toLowerCase());
+          
+          // Logic to name the format based on extension
+          String ext = result.files.single.extension?.toLowerCase() ?? '';
+          
+          if (ext == 'pdf') {
+            fileTypePrefix = 'data:application/pdf;base64,';
+          } else if (['doc', 'docx'].contains(ext)) {
+            fileTypePrefix = 'data:application/msword;base64,'; // Standard mime for doc
+          } else if (['jpg', 'jpeg', 'png'].contains(ext)) {
+            fileTypePrefix = 'data:image/jpeg;base64,';
+          } else {
+            // Fallback
+            fileTypePrefix = 'data:application/octet-stream;base64,';
+          }
         }
       }
 
-      if (filePath != null) {
-        final file = File(filePath);
-        final currentUserId = FirebaseAuth.instance.currentUser?.uid ?? 'unknown';
-        final timestamp = DateTime.now().millisecondsSinceEpoch;
-        
-        String uploadPath;
-        String? downloadUrl;
+      if (file != null) {
+        // CHECK SIZE: Firestore limit is 1MB. 
+        // Base64 increases size by ~33%. Safe limit is around 700KB (0.7MB).
+        final int sizeInBytes = await file.length();
+        final double sizeInMb = sizeInBytes / (1024 * 1024);
 
-        // Special handling for images (converting to Base64 for a specific requirement in original code)
-        if (isImage) {
-            final bytes = await file.readAsBytes();
-            final base64String = base64Encode(bytes);
-            
-            final tempDir = await getTemporaryDirectory(); 
-            final base64File = File('${tempDir.path}/$timestamp-image-base64.txt');
-            await base64File.writeAsString(base64String);
-            
-            uploadPath = 'booking_documents/$currentUserId/$timestamp-image.b64';
-            downloadUrl = await _uploadFileToFirebaseStorage(base64File, uploadPath, 'text/plain');
-
-            await base64File.delete(); 
-        } else {
-            uploadPath = 'booking_documents/$currentUserId/$timestamp-$fileName';
-            downloadUrl = await _uploadFileToFirebaseStorage(file, uploadPath, mimeType!);
+        if (sizeInMb > 0.7) { 
+           throw 'File is too large (${sizeInMb.toStringAsFixed(2)} MB). Please use a file smaller than 700KB.';
         }
+
+        final bytes = await file.readAsBytes();
+        final rawBase64 = base64Encode(bytes);
         
+        // Combine Prefix + Base64
+        final finalString = '$fileTypePrefix$rawBase64';
+
         if (!mounted) return;
-        Navigator.of(context).pop(); // Dismiss Progress Indicator
-        
-        if (downloadUrl != null) {
-          setState(() {
-            _uploadedDocName = fileName;
-            _uploadedDocUrl = downloadUrl;
-          });
-          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Document "$fileName" uploaded successfully!')));
-        } else {
-          setState(() {
-            _uploadedDocName = null;
-            _uploadedDocUrl = null;
-          });
-        }
+        Navigator.of(context).pop(); 
+
+        setState(() {
+          _uploadedDocName = fileName;
+          _base64DocString = finalString; 
+        });
+
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Document "$fileName" attached successfully!'))
+        );
       } else {
-        // Dismiss Progress Indicator if pick was cancelled (e.g. user closed the camera/file picker)
         if (!mounted) return;
         Navigator.of(context).pop(); 
       }
     } catch (e) {
       if (!mounted) return;
-      Navigator.of(context).pop(); // Dismiss Progress Indicator on error
-      // Print the actual error to the console for debugging
-      print('Document Upload/Pick Error: ${e.toString()}'); 
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('An error occurred during picking: ${e.toString()}')));
-       setState(() {
+      Navigator.of(context).pop(); 
+      print('Pick/Convert Error: ${e.toString()}'); 
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Error: ${e.toString()}'), backgroundColor: Colors.red)
+      );
+      setState(() {
         _uploadedDocName = null;
-        _uploadedDocUrl = null;
+        _base64DocString = null;
       });
     }
   }
 
-
   // =========================================================================
-  // Booking Submission and Generation (Logic remains the same)
+  // Booking Submission
   // =========================================================================
   Future<String> _generateBookingId(DateTime bookingDate) async {
     final String yearShort = DateFormat('yy').format(bookingDate);
@@ -342,7 +317,7 @@ class _VBookingPageState extends State<VBookingPage> {
       final snapshot = await transaction.get(counterRef);
       if (snapshot.exists) {
         final data = snapshot.data();
-        if (data != null && data is Map<String, dynamic>) {
+        if (data != null) {
            currentCount = (data['count'] ?? 0) as int;
         }
       }
@@ -356,6 +331,7 @@ class _VBookingPageState extends State<VBookingPage> {
 
   Future<void> _onBookingSubmitted() async {
     final String currentUserId = FirebaseAuth.instance.currentUser?.uid ?? 'guest_user_id'; 
+    
     showDialog(
       context: context,
       barrierDismissible: false,
@@ -385,7 +361,7 @@ class _VBookingPageState extends State<VBookingPage> {
         'requireDriver': _requireDriver,
         'purpose': _purpose,
         'uploadedDocumentName': _uploadedDocName,
-        'uploadedDocumentUrl': _uploadedDocUrl,
+        'uploadedDocumentBase64': _base64DocString, 
         'status': 'Pending',
         'timestamp': FieldValue.serverTimestamp(),
       };
@@ -420,12 +396,18 @@ class _VBookingPageState extends State<VBookingPage> {
     } catch (e) {
         if (!mounted) return;
         Navigator.of(context).pop();
+        
+        String errorMessage = e.toString();
+        if (errorMessage.contains('maximum size')) {
+          errorMessage = "The document is too large to save. Please try a smaller file.";
+        }
+
         showDialog(
             context: context,
             builder: (ctx) => AlertDialog(
                 backgroundColor: Colors.red.shade100,
                 title: const Text('Booking Failed'),
-                content: Text('Error: ${e.toString()}'),
+                content: Text('Error: $errorMessage'),
                 actions: [
                     TextButton(
                         onPressed: () => Navigator.of(ctx).pop(),
@@ -582,12 +564,11 @@ class _VBookingPageState extends State<VBookingPage> {
               const SizedBox(height: 8),
               Row(
                 children: [
-                  // --- The Upload Button ---
                   ElevatedButton.icon(
                     style: ElevatedButton.styleFrom(backgroundColor: kPrimaryColor),
-                    onPressed: _pickAndUploadDocument, // <-- This is correctly wired
-                    icon: const Icon(Icons.upload_file, color: Colors.white),
-                    label: const Text('Upload Document', style: TextStyle(color: Colors.white)),
+                    onPressed: _pickAndProcessDocument, // Calls the Base64 logic
+                    icon: const Icon(Icons.attach_file, color: Colors.white),
+                    label: const Text('Attach Document', style: TextStyle(color: Colors.white)),
                   ),
                   const SizedBox(width: 12),
                   if (_uploadedDocName != null) 
@@ -604,7 +585,7 @@ class _VBookingPageState extends State<VBookingPage> {
                       onPressed: () {
                         setState(() {
                           _uploadedDocName = null;
-                          _uploadedDocUrl = null;
+                          _base64DocString = null;
                         });
                         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Document removed.')));
                       },
@@ -797,10 +778,7 @@ class _VBookingPageState extends State<VBookingPage> {
   }
 }
 
-// =========================================================================
-// MAP PICKER PAGE (Included for completeness)
-// =========================================================================
-
+// MapPickerPage class remains exactly the same
 class MapPickerPage extends StatefulWidget {
   const MapPickerPage({super.key});
 
