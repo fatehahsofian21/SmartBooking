@@ -90,11 +90,11 @@ class _DriTripPageState extends State<DriTripPage> {
   Future<void> _launchWhatsApp(String phoneNumber, String message) async {
     String whatsappNumber = phoneNumber.replaceAll(RegExp(r'[^0-9]'), '');
     if (whatsappNumber.startsWith('0')) {
-        whatsappNumber = '6${whatsappNumber}';
+        whatsappNumber = '6$whatsappNumber';
     } else if (!whatsappNumber.startsWith('6') && whatsappNumber.length == 9) {
-        whatsappNumber = '60${whatsappNumber}';
+        whatsappNumber = '60$whatsappNumber';
     } else if (whatsappNumber.length == 10 && whatsappNumber.startsWith('1')) {
-        whatsappNumber = '60${whatsappNumber}';
+        whatsappNumber = '60$whatsappNumber';
     }
 
     final Uri url = Uri.parse("https://wa.me/$whatsappNumber?text=${Uri.encodeComponent(message)}");

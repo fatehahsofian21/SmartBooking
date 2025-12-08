@@ -371,7 +371,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                           border: OutlineInputBorder(),
                           suffixIcon: Icon(Icons.directions_car_filled),
                         ),
-                        value: selectedPlate,
+                        initialValue: selectedPlate,
                         items: availableVehicles.map((v) {
                           return DropdownMenuItem(
                             value: v['plate'],
@@ -410,7 +410,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                           border: OutlineInputBorder(),
                           suffixIcon: Icon(Icons.person_pin),
                         ),
-                        value: selectedDriverId,
+                        initialValue: selectedDriverId,
                         items: [
                           // 1. Existing Drivers (ID ONLY)
                           ...availableDrivers.map((d) => DropdownMenuItem(
@@ -420,7 +420,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                                 overflow: TextOverflow.ellipsis,
                                 maxLines: 1,
                               ) 
-                          )).toList(),
+                          )),
                           
                           // 2. "No Driver" Option at the BOTTOM
                           const DropdownMenuItem(

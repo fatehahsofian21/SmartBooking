@@ -1,10 +1,17 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io'; 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:geolocator/geolocator.dart'; 
+
+// NEW Imports for Document Upload 
+import 'package:image_picker/image_picker.dart'; 
+import 'package:file_picker/file_picker.dart'; 
+import 'package:firebase_storage/firebase_storage.dart'; 
+import 'package:path_provider/path_provider.dart'; 
 
 import 'package:cloud_firestore/cloud_firestore.dart'; 
 import 'package:firebase_auth/firebase_auth.dart';
@@ -51,10 +58,15 @@ class _VBookingPageState extends State<VBookingPage> {
   bool _sameLocation = false;
   int _pax = 1;
   bool _requireDriver = false;
-  String? _uploadedDocName;
+  
+  String? _uploadedDocName; 
+  String? _uploadedDocUrl;  
   String? _purpose;
 
-  // ... (Helper methods kept the same)
+  LatLng? _pickupCoords;
+  LatLng? _destinationCoords;
+  String? _estimatedKm; 
+
   String? _selectedVehicleTypeName() {
     if (_selectedVehicleType == null) return null;
     final v = _availableVehicles.firstWhere(
@@ -89,6 +101,57 @@ class _VBookingPageState extends State<VBookingPage> {
     }
   }
 
+  Future<void> _calculateDistance() async {
+    if (_pickupCoords == null || _destinationCoords == null) {
+      setState(() => _estimatedKm = null);
+      return;
+    }
+    setState(() => _estimatedKm = 'Calculating...');
+
+    final String origins = '${_pickupCoords!.latitude},${_pickupCoords!.longitude}';
+    final String destinations = '${_destinationCoords!.latitude},${_destinationCoords!.longitude}';
+
+    final url = Uri.parse(
+      'https://maps.googleapis.com/maps/api/distancematrix/json?units=metric&origins=$origins&destinations=$destinations&key=$kGoogleMapsApiKey',
+    );
+
+    try {
+      final response = await http.get(url);
+      if (response.statusCode == 200) {
+        final jsonResp = json.decode(response.body);
+        final status = jsonResp['status'];
+
+        if (status == 'OK') {
+          final elements = jsonResp['rows'][0]['elements'][0];
+          final elementStatus = elements['status'];
+
+          if (elementStatus == 'OK') {
+            final distanceText = elements['distance']['text']; 
+            if (mounted) {
+              setState(() => _estimatedKm = distanceText);
+            }
+          } else {
+            if (mounted) {
+              setState(() => _estimatedKm = 'Distance not available.');
+            }
+          }
+        } else {
+          if (mounted) {
+            setState(() => _estimatedKm = 'Error: $status');
+          }
+        }
+      } else {
+        if (mounted) {
+          setState(() => _estimatedKm = 'HTTP Error: ${response.statusCode}');
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _estimatedKm = 'Network or API error.');
+      }
+    }
+  }
+
   @override
   void initState() {
     super.initState();
@@ -111,21 +174,183 @@ class _VBookingPageState extends State<VBookingPage> {
     super.dispose();
   }
 
+  // =========================================================================
+  // Document Upload Functions
+  // This is the function wired to the 'Upload Document' button
+  // =========================================================================
+
+  Future<String?> _uploadFileToFirebaseStorage(File file, String path, String mimeType) async {
+    try {
+      final storageRef = FirebaseStorage.instance.ref().child(path);
+      
+      final uploadTask = storageRef.putFile(file, SettableMetadata(contentType: mimeType));
+      
+      final snapshot = await uploadTask.whenComplete(() {});
+      
+      final downloadUrl = await snapshot.ref.getDownloadURL();
+      return downloadUrl;
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Upload failed: ${e.toString()}')));
+      }
+      return null;
+    }
+  }
+
+  Future<void> _pickAndUploadDocument() async {
+    // 1. Show Dialog to select source: Camera, Gallery, or File
+    final source = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Select Document Source'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.camera_alt),
+              title: const Text('Take Picture (Image)'),
+              onTap: () => Navigator.of(ctx).pop('camera'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.image),
+              title: const Text('Select from Gallery (Image)'),
+              onTap: () => Navigator.of(ctx).pop('gallery'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.file_copy),
+              title: const Text('Select File (PDF/Doc)'),
+              onTap: () => Navigator.of(ctx).pop('file'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (source == null) return; // User cancelled the source selection
+
+    // Show Progress Indicator while picking and uploading
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => const Center(child: CircularProgressIndicator(color: kPrimaryColor)),
+    );
+    
+    String? filePath;
+    String? fileName;
+    String? mimeType;
+    bool isImage = false;
+
+    try {
+      if (source == 'camera' || source == 'gallery') {
+        final picker = ImagePicker();
+        final XFile? xFile = await picker.pickImage(
+          source: (source == 'camera' ? ImageSource.camera : ImageSource.gallery),
+          imageQuality: 50, // Reduce quality and size
+        );
+
+        if (xFile != null) {
+          filePath = xFile.path;
+          fileName = xFile.name;
+          mimeType = 'image/jpeg';
+          isImage = true;
+        }
+      } else if (source == 'file') {
+        final result = await FilePicker.platform.pickFiles(
+          type: FileType.custom,
+          allowedExtensions: ['pdf', 'doc', 'docx', 'jpg', 'jpeg', 'png'], 
+        );
+
+        if (result != null && result.files.single.path != null) {
+          filePath = result.files.single.path;
+          fileName = result.files.single.name;
+          mimeType = result.files.single.extension == 'pdf' ? 'application/pdf' : 'application/octet-stream';
+          isImage = ['jpg', 'jpeg', 'png'].contains(result.files.single.extension?.toLowerCase());
+        }
+      }
+
+      if (filePath != null) {
+        final file = File(filePath);
+        final currentUserId = FirebaseAuth.instance.currentUser?.uid ?? 'unknown';
+        final timestamp = DateTime.now().millisecondsSinceEpoch;
+        
+        String uploadPath;
+        String? downloadUrl;
+
+        // Special handling for images (converting to Base64 for a specific requirement in original code)
+        if (isImage) {
+            final bytes = await file.readAsBytes();
+            final base64String = base64Encode(bytes);
+            
+            final tempDir = await getTemporaryDirectory(); 
+            final base64File = File('${tempDir.path}/$timestamp-image-base64.txt');
+            await base64File.writeAsString(base64String);
+            
+            uploadPath = 'booking_documents/$currentUserId/$timestamp-image.b64';
+            downloadUrl = await _uploadFileToFirebaseStorage(base64File, uploadPath, 'text/plain');
+
+            await base64File.delete(); 
+        } else {
+            uploadPath = 'booking_documents/$currentUserId/$timestamp-$fileName';
+            downloadUrl = await _uploadFileToFirebaseStorage(file, uploadPath, mimeType!);
+        }
+        
+        if (!mounted) return;
+        Navigator.of(context).pop(); // Dismiss Progress Indicator
+        
+        if (downloadUrl != null) {
+          setState(() {
+            _uploadedDocName = fileName;
+            _uploadedDocUrl = downloadUrl;
+          });
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Document "$fileName" uploaded successfully!')));
+        } else {
+          setState(() {
+            _uploadedDocName = null;
+            _uploadedDocUrl = null;
+          });
+        }
+      } else {
+        // Dismiss Progress Indicator if pick was cancelled (e.g. user closed the camera/file picker)
+        if (!mounted) return;
+        Navigator.of(context).pop(); 
+      }
+    } catch (e) {
+      if (!mounted) return;
+      Navigator.of(context).pop(); // Dismiss Progress Indicator on error
+      // Print the actual error to the console for debugging
+      print('Document Upload/Pick Error: ${e.toString()}'); 
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('An error occurred during picking: ${e.toString()}')));
+       setState(() {
+        _uploadedDocName = null;
+        _uploadedDocUrl = null;
+      });
+    }
+  }
+
+
+  // =========================================================================
+  // Booking Submission and Generation (Logic remains the same)
+  // =========================================================================
   Future<String> _generateBookingId(DateTime bookingDate) async {
-    final idPrefix = DateFormat('yyyyMM').format(bookingDate);
+    final String yearShort = DateFormat('yy').format(bookingDate);
+    final String idPrefix = 'V$yearShort'; 
     final counterRef = FirebaseFirestore.instance.collection('counters').doc(idPrefix);
+    
     int currentCount = 0;
 
     await FirebaseFirestore.instance.runTransaction((transaction) async {
       final snapshot = await transaction.get(counterRef);
       if (snapshot.exists) {
-        currentCount = (snapshot.data()?['count'] ?? 0) as int;
+        final data = snapshot.data();
+        if (data != null && data is Map<String, dynamic>) {
+           currentCount = (data['count'] ?? 0) as int;
+        }
       }
       currentCount++;
-      transaction.set(counterRef, {'count': currentCount});
+      transaction.set(counterRef, {'count': currentCount}, SetOptions(merge: true));
     });
 
-    final idSuffix = currentCount.toString().padLeft(4, '0');
+    final idSuffix = currentCount.toString().padLeft(6, '0');
     return '$idPrefix$idSuffix'; 
   }
 
@@ -155,10 +380,12 @@ class _VBookingPageState extends State<VBookingPage> {
         'pickupLocation': _pickupLocationController.text,
         'returnLocation': _sameLocation ? _pickupLocationController.text : _returnLocationController.text,
         'destination': _destinationController.text,
+        'estimatedKm': _estimatedKm, 
         'pax': _pax,
         'requireDriver': _requireDriver,
         'purpose': _purpose,
-        'uploadedDocument': _uploadedDocName,
+        'uploadedDocumentName': _uploadedDocName,
+        'uploadedDocumentUrl': _uploadedDocUrl,
         'status': 'Pending',
         'timestamp': FieldValue.serverTimestamp(),
       };
@@ -171,7 +398,7 @@ class _VBookingPageState extends State<VBookingPage> {
           .set(bookingData);
 
       if (!mounted) return;
-      Navigator.of(context).pop(); // Dismiss loading
+      Navigator.of(context).pop(); 
 
       showDialog(
         context: context,
@@ -294,7 +521,13 @@ class _VBookingPageState extends State<VBookingPage> {
                 onTap: () async {
                   final loc = await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const MapPickerPage()));
                   if (loc != null && loc is Map<String, dynamic>) {
-                    setState(() => _destinationController.text = loc['address'] ?? '');
+                    setState(() {
+                       _destinationController.text = loc['address'] ?? '';
+                       final lat = loc['lat'] as double?;
+                       final lng = loc['lng'] as double?;
+                       _destinationCoords = (lat != null && lng != null) ? LatLng(lat, lng) : null;
+                       _calculateDistance();
+                    });
                   }
                 },
                 decoration: InputDecoration(
@@ -305,6 +538,20 @@ class _VBookingPageState extends State<VBookingPage> {
                   suffixIcon: const Icon(Icons.map, color: kPrimaryColor),
                 ),
               ),
+              if (_estimatedKm != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8.0),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.route, color: Colors.black54, size: 16),
+                      const SizedBox(width: 4),
+                      Text(
+                        'Est. Distance (Road): $_estimatedKm',
+                        style: const TextStyle(fontSize: 14, color: Colors.black54, fontWeight: FontWeight.w600),
+                      ),
+                    ],
+                  ),
+                ),
               const SizedBox(height: 16),
               Row(
                 children: [
@@ -335,17 +582,33 @@ class _VBookingPageState extends State<VBookingPage> {
               const SizedBox(height: 8),
               Row(
                 children: [
+                  // --- The Upload Button ---
                   ElevatedButton.icon(
                     style: ElevatedButton.styleFrom(backgroundColor: kPrimaryColor),
-                    onPressed: () async {
-                       // ... (Keeping existing upload logic simpler for brevity, as per original code)
-                       setState(() => _uploadedDocName = "sample.pdf"); // Placeholder based on your code
-                    },
+                    onPressed: _pickAndUploadDocument, // <-- This is correctly wired
                     icon: const Icon(Icons.upload_file, color: Colors.white),
                     label: const Text('Upload Document', style: TextStyle(color: Colors.white)),
                   ),
                   const SizedBox(width: 12),
-                  if (_uploadedDocName != null) Expanded(child: Text(_uploadedDocName!, style: const TextStyle(color: Colors.black54))),
+                  if (_uploadedDocName != null) 
+                    Expanded(
+                      child: Text(
+                        _uploadedDocName!, 
+                        style: const TextStyle(color: Colors.black54),
+                        overflow: TextOverflow.ellipsis,
+                      )
+                    ),
+                  if (_uploadedDocName != null) 
+                    IconButton( 
+                      icon: const Icon(Icons.clear, color: Colors.red),
+                      onPressed: () {
+                        setState(() {
+                          _uploadedDocName = null;
+                          _uploadedDocUrl = null;
+                        });
+                        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Document removed.')));
+                      },
+                    ),
                 ],
               ),
               const SizedBox(height: 22),
@@ -371,6 +634,14 @@ class _VBookingPageState extends State<VBookingPage> {
           }
           if (_pickupDateTime == null || _returnDateTime == null) {
             ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please select dates')));
+            return;
+          }
+          if (_pickupCoords == null) { 
+             ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please select a Pick-Up Location')));
+            return;
+          }
+          if (_destinationCoords == null) { 
+             ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please select a Destination')));
             return;
           }
           if (_purpose == null || _purpose!.trim().isEmpty) {
@@ -401,7 +672,14 @@ class _VBookingPageState extends State<VBookingPage> {
                   if (loc != null && loc is Map<String, dynamic>) {
                     setState(() {
                       controller.text = loc['address'] ?? '';
-                      if (_sameLocation) _returnLocationController.text = loc['address'] ?? '';
+                      final lat = loc['lat'] as double?;
+                      final lng = loc['lng'] as double?;
+                      
+                      if (controller == _pickupLocationController) {
+                         _pickupCoords = (lat != null && lng != null) ? LatLng(lat, lng) : null;
+                         if (_sameLocation) _returnLocationController.text = loc['address'] ?? '';
+                         _calculateDistance(); 
+                      } 
                     });
                   }
                 }
@@ -520,7 +798,7 @@ class _VBookingPageState extends State<VBookingPage> {
 }
 
 // =========================================================================
-// FIX APPLIED HERE: MapPickerPage with Stack
+// MAP PICKER PAGE (Included for completeness)
 // =========================================================================
 
 class MapPickerPage extends StatefulWidget {
@@ -541,7 +819,7 @@ class _MapPickerPageState extends State<MapPickerPage> {
 
   bool _isLoading = false;
   
-  static const LatLng _initialCenter = LatLng(3.1576, 101.7122); // KL Default
+  static const LatLng _initialCenter = LatLng(3.1576, 101.7122); 
 
   @override
   void initState() {
@@ -558,7 +836,6 @@ class _MapPickerPageState extends State<MapPickerPage> {
   }
 
   Future<void> _getCurrentLocationAndSetMarker() async {
-    // ... (Your existing location permission logic)
     bool serviceEnabled;
     LocationPermission permission;
 
@@ -579,7 +856,6 @@ class _MapPickerPageState extends State<MapPickerPage> {
       
       if (!mounted) return;
       
-      // Animate ONLY if map controller is ready
       _mapController?.animateCamera(CameraUpdate.newLatLngZoom(userLocation, 16.0));
       await _reverseGeocode(userLocation);
     } catch (e) {
@@ -595,13 +871,10 @@ class _MapPickerPageState extends State<MapPickerPage> {
     setState(() => _isLoading = true);
 
     try {
-      // 1. Prioritize results based on where the map is currently looking (or current user location)
       final biasLat = _selectedMarker?.position.latitude ?? _initialCenter.latitude;
       final biasLng = _selectedMarker?.position.longitude ?? _initialCenter.longitude;
-      final locationBias = 'circle:20000@$biasLat,$biasLng'; // 20km radius bias
+      final locationBias = 'circle:20000@$biasLat,$biasLng'; 
       
-      // 2. 'components=country:MY' restricts to Malaysia. Remove it if you want global search.
-      // 3. 'locationbias' ensures suggestions are sorted by distance from user.
       final url = Uri.parse(
           'https://maps.googleapis.com/maps/api/place/autocomplete/json?input=${Uri.encodeQueryComponent(input)}&key=$kGoogleMapsApiKey&sessiontoken=$_sessionToken&locationbias=${Uri.encodeQueryComponent(locationBias)}&components=country:MY');
       
@@ -632,11 +905,9 @@ class _MapPickerPageState extends State<MapPickerPage> {
     final placeId = pred['place_id'];
     if (placeId == null) return;
     
-    // Clear predictions immediately to hide the list and reveal the map
     setState(() {
       _predictions = [];
       _searchController.text = pred['description']!;
-      // Make keyboard disappear
       FocusScope.of(context).unfocus();
     });
 
@@ -655,7 +926,6 @@ class _MapPickerPageState extends State<MapPickerPage> {
         final lng = location['lng'];
         final pos = LatLng(lat, lng);
 
-        // NOW it is safe to animate, because the Map is underneath in the Stack
         _mapController?.animateCamera(CameraUpdate.newLatLngZoom(pos, 16));
         
         await _reverseGeocode(pos); 
@@ -677,7 +947,7 @@ class _MapPickerPageState extends State<MapPickerPage> {
           if (!mounted) return;
           setState(() {
             _selectedAddress = address;
-            _searchController.text = address; // Update text field
+            _searchController.text = address; 
             _selectedMarker = Marker(
               markerId: const MarkerId('selected'),
               position: pos,
@@ -701,7 +971,6 @@ class _MapPickerPageState extends State<MapPickerPage> {
       ),
       body: Column(
         children: [
-          // Search Bar
           Padding(
             padding: const EdgeInsets.all(12.0),
             child: TextField(
@@ -727,11 +996,9 @@ class _MapPickerPageState extends State<MapPickerPage> {
             ),
           ),
           
-          // MAIN CHANGE: Use Stack to keep Map alive
           Expanded(
             child: Stack(
               children: [
-                // Layer 1: The Map (Always built)
                 GoogleMap(
                   initialCameraPosition: const CameraPosition(target: _initialCenter, zoom: 12),
                   onMapCreated: (controller) {
@@ -742,17 +1009,15 @@ class _MapPickerPageState extends State<MapPickerPage> {
                   myLocationEnabled: true,
                   myLocationButtonEnabled: true,
                   onTap: (latlng) async {
-                     // Hide predictions if clicking on map
                      setState(() => _predictions = []);
                      _mapController?.animateCamera(CameraUpdate.newLatLng(latlng));
                      await _reverseGeocode(latlng);
                   },
                 ),
 
-                // Layer 2: Predictions List (Only shows when search has results)
                 if (_predictions.isNotEmpty)
                   Container(
-                    color: Colors.white.withOpacity(0.95), // Slight opacity
+                    color: Colors.white.withOpacity(0.95), 
                     child: ListView.separated(
                       itemCount: _predictions.length,
                       separatorBuilder: (_, __) => const Divider(),
@@ -767,14 +1032,12 @@ class _MapPickerPageState extends State<MapPickerPage> {
                     ),
                   ),
                   
-                 // Layer 3: Loading Indicator
                  if (_isLoading)
                    const Center(child: CircularProgressIndicator()),
               ],
             ),
           ),
           
-          // Bottom Selection Bar
           if (_selectedAddress != null)
             Container(
               padding: const EdgeInsets.all(16.0),

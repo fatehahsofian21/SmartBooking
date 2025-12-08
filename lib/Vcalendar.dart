@@ -44,7 +44,7 @@ class Booking {
   factory Booking.fromFirestore(Map<String, dynamic> data) {
     // --- FIX 1: Robust Date/Time Parsing Helper ---
     // Safely parse dynamic data (String, Timestamp, or null) into a DateTime
-    DateTime _parseDateTime(dynamic field) {
+    DateTime parseDateTime(dynamic field) {
       if (field is Timestamp) {
         return field.toDate();
       } else if (field is String) {
@@ -61,8 +61,8 @@ class Booking {
       vehicleModel: data['vehicleModel'] ?? 'N/A',
       vehicleType: data['vehicleType'] ?? 'N/A',
       // Use the robust helper for both date fields
-      pickupDateTime: _parseDateTime(data['pickupDateTime']), 
-      returnDateTime: _parseDateTime(data['returnDateTime']),
+      pickupDateTime: parseDateTime(data['pickupDateTime']), 
+      returnDateTime: parseDateTime(data['returnDateTime']),
       pickupLocation: data['pickupLocation'] ?? 'N/A',
       returnLocation: data['returnLocation'] ?? 'N/A',
       destination: data['destination'] ?? 'N/A',
@@ -476,7 +476,7 @@ class _VCalendarPageState extends State<VCalendarPage> {
                   ),
                 ),
               );
-            }).toList()
+            })
           else
             const Text('No bookings for this date', style: TextStyle(color: Colors.black54)),
         ],

@@ -169,8 +169,8 @@ class BookingDetailsPage extends StatelessWidget {
 
   // ADDED BACK: _showFeedbackDialog
   Future<void> _showFeedbackDialog(BuildContext context) async {
-    double _rating = 3.0;
-    final TextEditingController _feedbackController = TextEditingController();
+    double rating = 3.0;
+    final TextEditingController feedbackController = TextEditingController();
 
     return showDialog(
       context: context,
@@ -188,7 +188,7 @@ class BookingDetailsPage extends StatelessWidget {
                     const SizedBox(height: 10),
                     Center(
                       child: RatingBar.builder(
-                        initialRating: _rating,
+                        initialRating: rating,
                         minRating: 1,
                         direction: Axis.horizontal,
                         itemCount: 5,
@@ -196,14 +196,14 @@ class BookingDetailsPage extends StatelessWidget {
                         itemBuilder: (context, _) => const Icon(Icons.star, color: kPending),
                         onRatingUpdate: (rating) {
                           setState(() {
-                            _rating = rating;
+                            rating = rating;
                           });
                         },
                       ),
                     ),
                     const SizedBox(height: 20),
                     TextField(
-                      controller: _feedbackController,
+                      controller: feedbackController,
                       maxLines: 4,
                       decoration: const InputDecoration(
                         hintText: 'Add your comments here...',
@@ -223,10 +223,10 @@ class BookingDetailsPage extends StatelessWidget {
             ElevatedButton(
               style: ElevatedButton.styleFrom(backgroundColor: kPrimaryColor),
               onPressed: () {
-                final feedbackText = _feedbackController.text;
+                final feedbackText = feedbackController.text;
                 Navigator.of(context).pop();
                 ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text('Feedback submitted: $_rating stars. Comment: $feedbackText')),
+                  SnackBar(content: Text('Feedback submitted: $rating stars. Comment: $feedbackText')),
                 );
               },
               child: const Text('Submit', style: TextStyle(color: Colors.white)),
@@ -238,9 +238,9 @@ class BookingDetailsPage extends StatelessWidget {
   }
 
   Future<void> _showComplaintDialog(BuildContext context) async {
-    String? _selectedCategory;
-    double _severity = 1.0;
-    final TextEditingController _complaintController = TextEditingController();
+    String? selectedCategory;
+    double severity = 1.0;
+    final TextEditingController complaintController = TextEditingController();
     final List<String> categories = ['Driver Behavior', 'Vehicle Condition', 'Punctuality', 'Other'];
 
     return showDialog(
@@ -262,15 +262,15 @@ class BookingDetailsPage extends StatelessWidget {
                       children: categories.map((category) {
                         return ChoiceChip(
                           label: Text(category),
-                          selected: _selectedCategory == category,
+                          selected: selectedCategory == category,
                           onSelected: (selected) {
                             setState(() {
-                              _selectedCategory = selected ? category : null;
+                              selectedCategory = selected ? category : null;
                             });
                           },
                           selectedColor: kPrimaryColor,
                           labelStyle: TextStyle(
-                            color: _selectedCategory == category ? Colors.white : Colors.black,
+                            color: selectedCategory == category ? Colors.white : Colors.black,
                           ),
                         );
                       }).toList(),
@@ -278,21 +278,21 @@ class BookingDetailsPage extends StatelessWidget {
                     const SizedBox(height: 20),
                     const Text('Severity Level', style: TextStyle(fontWeight: FontWeight.bold)),
                     Slider(
-                      value: _severity,
+                      value: severity,
                       min: 0,
                       max: 2,
                       divisions: 2,
-                      label: _severity == 0 ? 'Minor' : (_severity == 1 ? 'Moderate' : 'Urgent'),
-                      activeColor: _severity == 2 ? kWarning : (_severity == 1 ? kPending : kComplete),
+                      label: severity == 0 ? 'Minor' : (severity == 1 ? 'Moderate' : 'Urgent'),
+                      activeColor: severity == 2 ? kWarning : (severity == 1 ? kPending : kComplete),
                       onChanged: (value) {
                         setState(() {
-                          _severity = value;
+                          severity = value;
                         });
                       },
                     ),
                     const SizedBox(height: 20),
                     TextField(
-                      controller: _complaintController,
+                      controller: complaintController,
                       maxLines: 4,
                       decoration: const InputDecoration(
                         hintText: 'Please describe the issue...',
@@ -312,16 +312,16 @@ class BookingDetailsPage extends StatelessWidget {
             ElevatedButton(
               style: ElevatedButton.styleFrom(backgroundColor: kWarning),
               onPressed: () {
-                if (_selectedCategory == null) {
+                if (selectedCategory == null) {
                   ScaffoldMessenger.of(context).showSnackBar(
                     const SnackBar(content: Text('Please select a complaint category.')),
                   );
                   return;
                 }
-                final complaintText = _complaintController.text;
+                final complaintText = complaintController.text;
                 Navigator.of(context).pop();
                 ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text('Complaint filed for $_selectedCategory. Details: $complaintText')),
+                  SnackBar(content: Text('Complaint filed for $selectedCategory. Details: $complaintText')),
                 );
               },
               child: const Text('Submit', style: TextStyle(color: Colors.white)),

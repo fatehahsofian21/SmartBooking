@@ -33,7 +33,7 @@ class _Dashboard2ScreenState extends State<Dashboard2Screen> {
     },
     {
       'model': 'Toyota Hiace',
-      'plateNumber': 'WWJ6735',
+      'plateNumber': 'WWJ6735', // This is the dummy unavailable van
       'image': 'assets/van1.jpg',
       'color': 'Solid White',
       'pax': '10 Seater',
@@ -55,7 +55,7 @@ class _Dashboard2ScreenState extends State<Dashboard2Screen> {
   ];
 
   // Function to show the vehicle details pop-up
-  void _showVehicleDetailsDialog(BuildContext context, Map<String, String> vehicle) {
+  void _showVehicleDetailsDialog(BuildContext context, Map<String, String> vehicle, bool isUnavailable) {
     showDialog(
       context: context,
       builder: (BuildContext context) {
@@ -72,16 +72,19 @@ class _Dashboard2ScreenState extends State<Dashboard2Screen> {
                     topLeft: Radius.circular(20.0),
                     topRight: Radius.circular(20.0),
                   ),
-                  child: Image.asset(
-                    vehicle['image']!,
-                    height: 180,
-                    fit: BoxFit.cover,
-                    errorBuilder: (context, error, stackTrace) {
-                      return const SizedBox(
-                        height: 180,
-                        child: Icon(Icons.directions_car_filled, size: 80, color: Colors.grey),
-                      );
-                    },
+                  child: Opacity( // MODIFIED: Use Opacity to fade the image
+                    opacity: isUnavailable ? 0.6 : 1.0,
+                    child: Image.asset(
+                      vehicle['image']!,
+                      height: 180,
+                      fit: BoxFit.cover,
+                      errorBuilder: (context, error, stackTrace) {
+                        return const SizedBox(
+                          height: 180,
+                          child: Icon(Icons.directions_car_filled, size: 80, color: Colors.grey),
+                        );
+                      },
+                    ),
                   ),
                 ),
                 Padding(
@@ -92,10 +95,10 @@ class _Dashboard2ScreenState extends State<Dashboard2Screen> {
                       // Title now shows the vehicle model
                       Text(
                         vehicle['model']!,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontWeight: FontWeight.bold,
                           fontSize: 22,
-                          color: Colors.black87,
+                          color: isUnavailable ? Colors.grey.shade700 : Colors.black87,
                         ),
                       ),
                       const SizedBox(height: 16),
@@ -105,6 +108,14 @@ class _Dashboard2ScreenState extends State<Dashboard2Screen> {
                       _buildDetailRow(Icons.color_lens, 'Color', vehicle['color']!),
                       const SizedBox(height: 10),
                       _buildDetailRow(Icons.people, 'Capacity', vehicle['pax']!),
+                      
+                      if (isUnavailable) ...[
+                        const SizedBox(height: 16),
+                        const Text(
+                          'This vehicle is temporarily unavailable for booking.',
+                          style: TextStyle(color: Color(0xFF555555), fontWeight: FontWeight.bold),
+                        ),
+                      ]
                     ],
                   ),
                 ),
@@ -112,9 +123,9 @@ class _Dashboard2ScreenState extends State<Dashboard2Screen> {
             ),
           ),
           actions: [
-            // REQUIRED CHANGE: ADD BOOK BUTTON TO DIALOG
+            // Conditionally disable or change the "Book" button
             TextButton(
-              onPressed: () {
+              onPressed: isUnavailable ? null : () {
                 Navigator.of(context).pop();
                 // NAVIGATE TO VBookingPage AND PASS SELECTION from dialog
                 Navigator.push(
@@ -126,7 +137,13 @@ class _Dashboard2ScreenState extends State<Dashboard2Screen> {
                   ),
                 );
               },
-              child: const Text('Book', style: TextStyle(color: kAccentColor, fontWeight: FontWeight.bold)),
+              child: Text(
+                'Book', 
+                style: TextStyle(
+                  color: isUnavailable ? Colors.grey : kAccentColor, 
+                  fontWeight: FontWeight.bold
+                )
+              ),
             ),
             TextButton(
               onPressed: () {
@@ -205,52 +222,88 @@ class _Dashboard2ScreenState extends State<Dashboard2Screen> {
         ),
         itemBuilder: (context, index) {
           final vehicle = vehicleData[index];
-          // REVERTED to original card design, only the dialog on tap has the book button
-          return GestureDetector(
-            onTap: () {
-              _showVehicleDetailsDialog(context, vehicle);
-            },
-            child: Card(
-              clipBehavior: Clip.antiAlias,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(16.0),
-              ),
-              elevation: 5,
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  // Background Image
-                  Image.asset(
-                    vehicle['image']!,
-                    fit: BoxFit.cover,
-                    errorBuilder: (context, error, stackTrace) {
-                      return const Center(
-                        child: Icon(Icons.directions_car_filled, size: 60, color: Colors.grey),
-                      );
-                    },
-                  ),
-                  // Plate Number Overlay
-                  Positioned(
-                    top: 12,
-                    left: 12,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withOpacity(0.65),
-                        borderRadius: BorderRadius.circular(8.0),
+          final bool isUnavailable = vehicle['plateNumber'] == 'WWJ6735'; // Check for the specific van
+
+          return AbsorbPointer( // Disable tap interaction if unavailable
+            absorbing: isUnavailable,
+            child: GestureDetector(
+              onTap: () {
+                _showVehicleDetailsDialog(context, vehicle, isUnavailable);
+              },
+              child: Card(
+                clipBehavior: Clip.antiAlias,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16.0),
+                  // Added a subtle grey border when unavailable
+                  side: isUnavailable ? BorderSide(color: Colors.grey.shade400, width: 2) : BorderSide.none,
+                ),
+                elevation: 5,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    // Background Image
+                    Opacity( // MODIFIED: Use Opacity to fade the image
+                      opacity: isUnavailable ? 0.6 : 1.0,
+                      child: Image.asset(
+                        vehicle['image']!,
+                        fit: BoxFit.cover,
+                        errorBuilder: (context, error, stackTrace) {
+                          return Center(
+                            child: Icon(Icons.directions_car_filled, size: 60, color: isUnavailable ? Colors.grey.shade400 : Colors.grey),
+                          );
+                        },
                       ),
-                      child: Text(
-                        vehicle['plateNumber']!,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 16,
-                          letterSpacing: 0.5,
+                    ),
+                    
+                    // Plate Number Overlay
+                    Positioned(
+                      top: 12,
+                      left: 12,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withOpacity(0.65),
+                          borderRadius: BorderRadius.circular(8.0),
+                        ),
+                        child: Text(
+                          vehicle['plateNumber']!,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 16,
+                            letterSpacing: 0.5,
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                ],
+                    
+                    // Unavailable Tag at Bottom Right (Dark Gray)
+                    if (isUnavailable)
+                      Positioned(
+                        bottom: 0,
+                        right: 0,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                          decoration: BoxDecoration(
+                            // Dark gray background
+                            color: Colors.grey.shade700, 
+                            borderRadius: const BorderRadius.only(
+                              topLeft: Radius.circular(10.0),
+                              bottomRight: Radius.circular(16.0),
+                            ),
+                          ),
+                          child: const Text(
+                            'UNAVAILABLE',
+                            style: TextStyle(
+                              color: Colors.white, 
+                              fontWeight: FontWeight.bold,
+                              fontSize: 14,
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
               ),
             ),
           );

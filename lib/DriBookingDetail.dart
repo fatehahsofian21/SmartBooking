@@ -68,7 +68,26 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
     }
   }
 
-  // --- UPDATED: Uses Document ID if Name is missing ---
+  // --- Helper to fix Timestamp error ---
+  String? _formatTimestamp(dynamic item) {
+    if (item == null) return null;
+    
+    // If it's already a String, return it
+    if (item is String) return item;
+    
+    // If it's a Firestore Timestamp, convert to String
+    if (item is Timestamp) {
+      DateTime date = item.toDate();
+      // Format: YYYY-MM-DD • HH:MM
+      String datePart = "${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}";
+      String timePart = "${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}";
+      return "$datePart • $timePart";
+    }
+
+    return item.toString();
+  }
+
+  // --- Uses Document ID if Name is missing ---
   Future<void> _fetchRequesterName() async {
     final userId = bookingData['userId'];
 
@@ -193,6 +212,11 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
     final bool showCallButton = (currentStatus == 'ASSIGNED' || currentStatus == 'APPROVED' || currentStatus == 'IN_PROGRESS'); 
     final bool showApprovalInfo = bookingData['approvedBy'] != null;
 
+    // Apply safe formatting to date fields
+    final String? pickupDateSafe = _formatTimestamp(bookingData['pickupDate']);
+    final String? returnDateSafe = _formatTimestamp(bookingData['returnDate']);
+    final String? approvalDateSafe = _formatTimestamp(bookingData['approvalDateTime']);
+
     return Scaffold(
       backgroundColor: kBackgroundColor,
       appBar: AppBar(
@@ -216,7 +240,7 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
               Center(
                 child: Padding(
                   padding: const EdgeInsets.only(bottom: 20.0),
-                  child: _buildDriverHeader(bookingData['pickupDate'], showCallButton),
+                  child: _buildDriverHeader(pickupDateSafe, showCallButton),
                 ),
               ),
               Container(
@@ -234,7 +258,7 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
                     if (showApprovalInfo) 
                       _buildApprovedByInfoRow(
                         bookingData['approvedBy'], 
-                        bookingData['approvalDateTime'],
+                        approvalDateSafe,
                       ),
                     
                     _buildInfoRow('Booking ID', bookingData['bookingId']),
@@ -243,8 +267,8 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
                     _buildInfoRow('Department', bookingData['department']),
                     _buildInfoRow('Vehicle Type', bookingData['model']),
                     _buildInfoRow('Plate Number', bookingData['plate']),
-                    _buildInfoRow('Pick-Up Date & Time', bookingData['pickupDate']),
-                    _buildInfoRow('Return Date & Time', bookingData['returnDate']),
+                    _buildInfoRow('Pick-Up Date & Time', pickupDateSafe),
+                    _buildInfoRow('Return Date & Time', returnDateSafe),
                     _buildInfoRow('Number of Pax', bookingData['pax']?.toString() ?? 'N/A'),
                     _buildInfoRow('Destination', bookingData['destination']),
                     _buildInfoRow('Pick-Up Location', bookingData['pickupLocation']),
@@ -267,7 +291,11 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
   }
   
   Widget _buildDriverHeader(String? pickupDate, bool showCallIcon) {
-    final dateParts = (pickupDate ?? 'N/A • N/A').split('•');
+    // If pickupDate was null, default to N/A
+    final String safeDate = pickupDate ?? 'N/A • N/A';
+    
+    // Split safely
+    final dateParts = safeDate.split('•');
     final date = dateParts[0].trim();
     final time = dateParts.length > 1 ? dateParts[1].trim() : '';
     
@@ -299,7 +327,7 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   if (showCallIcon) 
-                    _buildPhoneIconButton(bookingData['requesterPhone']),
+                    _buildPhoneIconButton(bookingData['requesterPhone']?.toString() ?? 'N/A'),
                 ],
               ),
             ],

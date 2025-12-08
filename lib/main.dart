@@ -206,53 +206,6 @@ class _LoginPageState extends State<LoginPage> {
     }
   }
 
-  // Password reset logic (sends a password reset email)
-  void _resetPassword() async {
-    final email = emailController.text.trim();
-
-    if (email.isEmpty) {
-      setState(() => errorMessage = "Please enter your email to reset the password.");
-      return;
-    }
-
-    setState(() {
-      _isLoading = true;
-      errorMessage = null;
-    });
-
-    try {
-      await FirebaseAuth.instance.sendPasswordResetEmail(email: email);
-      
-      if (!mounted) return;
-      showDialog(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text("Password Reset Sent"),
-          content: Text(
-              "A password reset link has been sent to $email. Please check your inbox."),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text("OK"),
-            ),
-          ],
-        ),
-      );
-
-    } on FirebaseAuthException catch (e) {
-      String msg = "Failed to send password reset email.";
-      if (e.code == 'user-not-found' || e.code == 'invalid-email') {
-        msg = "No user found with that email or the email format is invalid.";
-      }
-      setState(() => errorMessage = msg);
-    } catch (e) {
-      setState(() => errorMessage = "An unexpected error occurred during password reset.");
-    } finally {
-      setState(() => _isLoading = false);
-    }
-  }
-
-
   InputDecoration _fieldDecoration(String hint) {
     return InputDecoration(
       hintText: hint,
@@ -356,26 +309,13 @@ class _LoginPageState extends State<LoginPage> {
                         ),
                       ),
                     ),
-                    const SizedBox(height: 8),
-                    Align(
-                      alignment: Alignment.centerRight,
-                      child: TextButton(
-                        onPressed: _isLoading ? null : _resetPassword, 
-                        child: const Text(
-                          'Forgot password?',
-                          style: TextStyle(
-                            color: kPrimaryColor,
-                            decoration: TextDecoration.underline,
-                            fontWeight: FontWeight.w600,
-                            fontSize: 13.0,
-                          ),
-                        ),
-                      ),
-                    ),
+                    
+                    // --- REMOVED FORGOT PASSWORD BUTTON HERE ---
+                    
                     if (errorMessage != null)
                       Padding(
                         padding:
-                            const EdgeInsets.only(top: 6.0, bottom: 6.0),
+                            const EdgeInsets.only(top: 14.0, bottom: 6.0),
                         child: Text(errorMessage!,
                             textAlign: TextAlign.center,
                             style: const TextStyle(
@@ -383,7 +323,7 @@ class _LoginPageState extends State<LoginPage> {
                                 fontWeight: FontWeight.w600,
                                 fontSize: 13.0)),
                       ),
-                    const SizedBox(height: 18.0),
+                    const SizedBox(height: 24.0), // Increased slightly for spacing
                     GradientButton(
                       text: 'Login',
                       onPressed: _isLoading ? () {} : () => _handleLogin(context), 

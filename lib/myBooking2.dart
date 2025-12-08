@@ -21,6 +21,7 @@ class Booking {
   final String pickupLocation;
   final String returnLocation;
   final String destination;
+  final String? estimatedKm; // NEW: Estimated Distance
   final int pax;
   final bool requireDriver;
   final String purpose;
@@ -45,6 +46,7 @@ class Booking {
     required this.pickupLocation,
     required this.returnLocation,
     required this.destination,
+    this.estimatedKm, // NEW: Estimated Distance
     required this.pax,
     required this.requireDriver,
     required this.purpose,
@@ -58,7 +60,7 @@ class Booking {
   });
 
   factory Booking.fromFirestore(Map<String, dynamic> data) {
-    DateTime? _parseDateTime(dynamic field) {
+    DateTime? parseDateTime(dynamic field) {
       if (field is Timestamp) {
         return field.toDate();
       } else if (field is String && field.isNotEmpty) {
@@ -67,13 +69,13 @@ class Booking {
       return null;
     }
 
-    String? _parseString(dynamic field) {
+    String? parseString(dynamic field) {
       if (field is String && field.isNotEmpty) return field;
       return null;
     }
 
-    DateTime pickupDate = _parseDateTime(data['pickupDateTime']) ?? DateTime.now();
-    DateTime returnDate = _parseDateTime(data['returnDateTime']) ?? DateTime.now();
+    DateTime pickupDate = parseDateTime(data['pickupDateTime']) ?? DateTime.now();
+    DateTime returnDate = parseDateTime(data['returnDateTime']) ?? DateTime.now();
 
     return Booking(
       bookingId: data['bookingId'] ?? 'N/A',
@@ -86,16 +88,17 @@ class Booking {
       pickupLocation: data['pickupLocation'] ?? 'N/A',
       returnLocation: data['returnLocation'] ?? 'N/A',
       destination: data['destination'] ?? 'N/A',
+      estimatedKm: parseString(data['estimatedKm']), // NEW: Parse estimatedKm
       pax: (data['pax'] as num?)?.toInt() ?? 1,
       requireDriver: data['requireDriver'] ?? false,
       purpose: data['purpose'] ?? 'N/A',
       status: (data['status'] as String? ?? 'PENDING').toUpperCase(), 
-      uploadedDocument: _parseString(data['uploadedDocument']),
-      assignedDriver: _parseString(data['assignedDriver']),
-      approvalDateTime: _parseDateTime(data['approvalDateTime']), 
-      rejectionReason: _parseString(data['rejectionReason']),
-      rejectedBy: _parseString(data['rejectedBy']),
-      rejectionDateTime: _parseDateTime(data['rejectionDateTime']),
+      uploadedDocument: parseString(data['uploadedDocument']),
+      assignedDriver: parseString(data['assignedDriver']),
+      approvalDateTime: parseDateTime(data['approvalDateTime']), 
+      rejectionReason: parseString(data['rejectionReason']),
+      rejectedBy: parseString(data['rejectedBy']),
+      rejectionDateTime: parseDateTime(data['rejectionDateTime']),
     );
   }
 }
@@ -556,6 +559,9 @@ class BookingDetailsPage extends StatelessWidget {
     final String rejectedBy = booking['rejectedBy'] ?? 'N/A';
     final String rejectionDateTime = booking['rejectionDateTime'] ?? '';
 
+    // NEW: Get estimated distance
+    final String? estimatedKm = booking['estimatedKm']; 
+
     return Scaffold(
       backgroundColor: kBackgroundColor,
       appBar: AppBar(
@@ -622,6 +628,11 @@ class BookingDetailsPage extends StatelessWidget {
                     _buildInfoRow('Destination', booking['destination']),
                     _buildInfoRow('Pick-Up Location', booking['pickupLocation']),
                     _buildInfoRow('Return Location', booking['returnLocation']),
+                    
+                    // NEW: Display Estimated Distance (Only in Details Page)
+                    if (estimatedKm != null && estimatedKm.isNotEmpty)
+                      _buildInfoRow('Estimated Distance (Road)', estimatedKm),
+                      
                     _buildInfoRow('Purpose of Booking', booking['purpose']),
                     
                     _buildDownloadableInfoRow('Supported Document', booking['uploadedDocName']),
@@ -642,7 +653,7 @@ class BookingDetailsPage extends StatelessWidget {
 }
 
 // =========================================================================
-// 3. MY BOOKING 2 PAGE (UPDATED SUPER CALENDAR FILTER)
+// 3. MY BOOKING 2 PAGE (UPDATED SUPER CALENDAR FILTER - REMOVED ESTIMATE KM DISPLAY)
 // =========================================================================
 class MyBooking2Page extends StatefulWidget {
   const MyBooking2Page({super.key});
@@ -839,6 +850,7 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
         'destination': booking.destination,
         'pickupLocation': booking.pickupLocation,
         'returnLocation': booking.returnLocation,
+        'estimatedKm': booking.estimatedKm, // Pass estimatedKm
         'purpose': booking.purpose,
         'uploadedDocName': booking.uploadedDocument,
         'assignedDriver': booking.assignedDriver,
@@ -1064,16 +1076,16 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
         final bookingsForDay = bookingsByDay[day];
         final bool hasBookings = bookingsForDay != null && bookingsForDay.isNotEmpty;
         
-        String _getStatus(dynamic b) {
+        String getStatus(dynamic b) {
           if (isMyCalendar) return (b as Booking).status;
           return (b as SuperBooking).booking.status;
         }
 
-        final isHoliday = hasBookings && bookingsForDay!.any((b) => _getStatus(b) == 'HOLIDAY');
-        final isApproved = hasBookings && bookingsForDay!.any((b) => _getStatus(b) == 'APPROVED');
-        final isPending = hasBookings && bookingsForDay!.any((b) => _getStatus(b) == 'PENDING');
-        final isComplete = hasBookings && bookingsForDay!.any((b) => _getStatus(b) == 'COMPLETE');
-        final isRejected = hasBookings && bookingsForDay!.any((b) => _getStatus(b) == 'REJECTED');
+        final isHoliday = hasBookings && bookingsForDay.any((b) => getStatus(b) == 'HOLIDAY');
+        final isApproved = hasBookings && bookingsForDay.any((b) => getStatus(b) == 'APPROVED');
+        final isPending = hasBookings && bookingsForDay.any((b) => getStatus(b) == 'PENDING');
+        final isComplete = hasBookings && bookingsForDay.any((b) => getStatus(b) == 'COMPLETE');
+        final isRejected = hasBookings && bookingsForDay.any((b) => getStatus(b) == 'REJECTED');
 
         Color backgroundColor = Colors.transparent;
         Color borderColor = kBorder;
@@ -1195,7 +1207,7 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
                   ],
                 ),
               );
-            }).toList()
+            })
           else
             const Text('No bookings for this date', style: TextStyle(color: Colors.black54)),
         ],

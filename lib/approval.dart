@@ -291,36 +291,27 @@ class _BookingApprovalCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Extracting Data
+    final String docId = booking['docId'] ?? 'Unknown ID';
     final String plate = booking['vehiclePlate'] ?? 'No Plate';
     final String model = booking['vehicleModel'] ?? 'Unknown Model';
-    final String requesterId = booking['userId'] ?? 'Unknown User';
-
+    
     DateTime? startDate;
-    DateTime? endDate;
-
     try {
       if (booking['pickupDateTime'] != null) {
         startDate = DateTime.parse(booking['pickupDateTime']);
       } else if (booking['timestamp'] != null) {
         startDate = (booking['timestamp'] as Timestamp).toDate();
       }
-
-      if (booking['returnDateTime'] != null) {
-        endDate = DateTime.parse(booking['returnDateTime']);
-      }
     } catch (e) {
        // Parsing error ignored
     }
 
     final dateFormat = DateFormat('dd MMM yyyy');
-    final timeFormat = DateFormat('hh:mm a');
-
-    String dateRange = "N/A";
-    String timeRange = "N/A";
-
-    if (startDate != null && endDate != null) {
-      dateRange = "${dateFormat.format(startDate)} - ${dateFormat.format(endDate)}";
-      timeRange = "${timeFormat.format(startDate)} - ${timeFormat.format(endDate)}";
+    
+    String pickupDateText = "N/A";
+    if (startDate != null) {
+      pickupDateText = dateFormat.format(startDate);
     }
 
     return Padding(
@@ -340,36 +331,23 @@ class _BookingApprovalCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // --- TOP ROW: Vehicle ---
+            // --- TOP ROW: Booking ID ---
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(model,
-                          style: const TextStyle(
-                              fontWeight: FontWeight.bold, fontSize: 18, color: Colors.black87)),
-                      const SizedBox(height: 4),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: Colors.grey.shade200,
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: Text(
-                          plate,
-                          style: TextStyle(
-                            color: Colors.grey.shade800,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 12,
-                          ),
-                        ),
-                      ),
-                    ],
+                  child: Text(
+                    "Booking Id: $docId",
+                    style: const TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 16,
+                      color: Colors.black87
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
                 ),
+                const SizedBox(width: 8),
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                   decoration: BoxDecoration(
@@ -389,43 +367,40 @@ class _BookingApprovalCard extends StatelessWidget {
             const Divider(height: 1, color: Colors.black12),
             const SizedBox(height: 12),
 
-            // --- USER INFO ---
+            // --- TYPE OF CAR (PLATE) ---
             Row(
               children: [
-                CircleAvatar(
-                  radius: 12,
-                  backgroundColor: Colors.grey.shade200,
-                  child: const Icon(Icons.person, size: 16, color: Colors.grey),
-                ),
-                const SizedBox(width: 8),
+                const Icon(Icons.directions_car_filled, size: 20, color: Colors.grey),
+                const SizedBox(width: 10),
                 Expanded(
                   child: Text(
-                    requesterId, 
-                    style: const TextStyle(fontWeight: FontWeight.w600, color: Colors.black87),
+                    "$model ($plate)",
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w600, 
+                      fontSize: 15, 
+                      color: Colors.black87
+                    ),
                   ),
                 ),
               ],
             ),
 
-            const SizedBox(height: 12),
+            const SizedBox(height: 8),
 
-            // --- DATE & TIME ---
+            // --- DATE OF PICKUP ---
             Row(
               children: [
-                const Icon(Icons.calendar_today_rounded, size: 16, color: kPrimaryColor),
-                const SizedBox(width: 8),
+                const Icon(Icons.calendar_month_rounded, size: 20, color: Colors.grey),
+                const SizedBox(width: 10),
                 Expanded(
-                  child: Text(dateRange, style: const TextStyle(fontSize: 14, color: Colors.black87)),
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            Row(
-              children: [
-                const Icon(Icons.access_time_rounded, size: 16, color: kPrimaryColor),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(timeRange, style: const TextStyle(fontSize: 14, color: Colors.black87)),
+                  child: Text(
+                    pickupDateText,
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w600, 
+                      fontSize: 15, 
+                      color: Colors.black87
+                    ),
+                  ),
                 ),
               ],
             ),

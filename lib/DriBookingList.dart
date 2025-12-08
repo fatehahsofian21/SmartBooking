@@ -2,8 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:intl/intl.dart';
-import 'package:url_launcher/url_launcher.dart'; // REQUIRED for calling
+import 'package:url_launcher/url_launcher.dart'; 
 
+// Ensure these match your file structure
 import 'DriBookingDetail.dart'; 
 import 'DriDash.dart'; 
 import 'DriHistory.dart'; 
@@ -13,23 +14,16 @@ const Color kPrimaryColor = Color(0xFF007DC5);
 const Color kBackgroundColor = Color(0xFFF5F5F5); 
 const Color kAssignedColor = Color(0xFF007DC5); 
 const Color kCompletedColor = Color(0xFF28a745);
-// CONSTANT GREEN COLOR FOR CALL BUTTON
 const Color kPhoneCallColor = Color(0xFF28a745); 
 
-// Utility class for common driver actions
+// --- Utility: Driver Actions ---
 class DriverActions {
   static const String adminPhoneNumber = '03-22221111'; // Dummy Admin
   static const String dummyRequesterNumber = '012-3456789'; // Dummy Requester
 
-  // --- LOGIC TO OPEN PHONE DIALER ---
   static Future<void> callNumber(String phoneNumber) async {
-    // Remove spaces, dashes, parentheses to make it a valid TEL URI
     final String cleanNumber = phoneNumber.replaceAll(RegExp(r'[^0-9+]'), '');
-    
-    final Uri launchUri = Uri(
-      scheme: 'tel',
-      path: cleanNumber,
-    );
+    final Uri launchUri = Uri(scheme: 'tel', path: cleanNumber);
 
     try {
       if (await canLaunchUrl(launchUri)) {
@@ -43,17 +37,13 @@ class DriverActions {
   }
 
   static Future<void> callRequester(String phoneNumber) async {
-    // If phone is missing/N/A, use dummy
     String numberToCall = (phoneNumber == 'N/A' || phoneNumber.isEmpty) 
         ? dummyRequesterNumber 
         : phoneNumber;
-        
-    debugPrint('Calling Requester at $numberToCall');
     await callNumber(numberToCall);
   }
 
   static Future<void> callAdmin() async {
-    debugPrint('Calling Admin at $adminPhoneNumber');
     await callNumber(adminPhoneNumber);
   }
 }
@@ -89,7 +79,7 @@ class _DriBookingListPageState extends State<DriBookingListPage> {
 
     switch (index) {
       case 0: 
-        break;
+        break; // Current
       case 1: 
         Navigator.pushReplacement(context, MaterialPageRoute(builder: (context) => const DriDash()));
         break;
@@ -156,13 +146,15 @@ class _DriBookingListPageState extends State<DriBookingListPage> {
 
           final docs = snapshot.data?.docs ?? [];
           
+          // 1. Filter for Active Trips (Assigned/Approved)
           final activeTrips = docs.where((doc) {
             final data = doc.data() as Map<String, dynamic>;
             final status = (data['status'] ?? '').toString().toUpperCase();
             return status == 'ASSIGNED' || status == 'APPROVED';
           }).toList();
 
-          final List<Map<String, dynamic>> mappedTrips = activeTrips.map((doc) {
+          // 2. Map the data
+          final List<Map<String, dynamic>> allMappedTrips = activeTrips.map((doc) {
             final data = doc.data() as Map<String, dynamic>;
             
             String uid = data['userId'] ?? '';
@@ -178,7 +170,6 @@ class _DriBookingListPageState extends State<DriBookingListPage> {
               'bookingId': data['bookingId'] ?? 'N/A',
               'userId': uid,
               'requester': 'Loading...', 
-              'department': 'N/A',
               'model': data['vehicleModel'] ?? 'N/A',
               'plate': data['vehiclePlate'] ?? 'N/A',
               'pickupDate': _formatDateForDisplay(data['pickupDateTime']),
@@ -186,48 +177,61 @@ class _DriBookingListPageState extends State<DriBookingListPage> {
               'rawPickupDate': data['pickupDateTime'],
               'destination': data['destination'] ?? 'N/A',
               'pickupLocation': data['pickupLocation'] ?? 'N/A',
-              'returnLocation': data['returnLocation'] ?? 'N/A',
               'requesterPhone': data['requesterPhone'] ?? 'N/A',
-              'purpose': data['purpose'] ?? 'N/A',
               'status': status,
               'pax': data['pax'] ?? 0,
-              'uploadedDocName': data['uploadedDocName'] ?? 'N/A',
-              'approvedBy': data['approvedBy'],
-              'approvalDateTime': _formatDateForDisplay(data['approvalDateTime']),
               'driverName': data['driverName'] ?? 'Me',
+              // Keep original data for details page
+              ...data
             };
           }).toList();
 
-          final int todayCount = mappedTrips.where((t) => _isToday(t['rawPickupDate'])).length;
-          final int totalUpcoming = mappedTrips.length;
+          // 3. Stats Calculation
+          final int totalUpcoming = allMappedTrips.length;
+          
+          // 4. FILTER: Keep ONLY today's trips for the main list
+          final List<Map<String, dynamic>> todayTrips = allMappedTrips
+              .where((t) => _isToday(t['rawPickupDate']))
+              .toList();
+          
+          final int todayCount = todayTrips.length;
 
           return ListView(
             physics: const BouncingScrollPhysics(),
             children: [
+              // --- Stats Row ---
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
                 child: Row(
                   children: [
                     Expanded(child: _StatCard(count: todayCount, label: 'Trips Today', color: kAssignedColor)),
                     const SizedBox(width: 16),
-                    Expanded(child: _StatCard(count: totalUpcoming, label: 'Assigned Trips', color: Colors.orange.shade700)),
+                    Expanded(child: _StatCard(count: totalUpcoming, label: 'Total Assigned', color: Colors.orange.shade700)),
                   ],
                 ),
               ),
               
-              mappedTrips.isEmpty
+              // --- List of Cards (TODAY ONLY) ---
+              // If todayTrips is empty, show empty message (no cards).
+              todayTrips.isEmpty
                   ? Container(
                       padding: const EdgeInsets.all(32),
                       alignment: Alignment.center,
-                      child: const Text('No assigned trips found.', style: TextStyle(color: Colors.grey, fontSize: 16)),
+                      child: Column(
+                        children: [
+                          Icon(Icons.event_busy, size: 50, color: Colors.grey.shade300),
+                          const SizedBox(height: 10),
+                          const Text('No trips scheduled for today.', style: TextStyle(color: Colors.grey, fontSize: 16)),
+                        ],
+                      ),
                     )
                   : ListView.builder(
                       shrinkWrap: true,
                       physics: const NeverScrollableScrollPhysics(),
                       padding: const EdgeInsets.symmetric(vertical: 8.0),
-                      itemCount: mappedTrips.length,
+                      itemCount: todayTrips.length,
                       itemBuilder: (context, index) {
-                        return _TripAssignmentCard(trip: mappedTrips[index]);
+                        return _TripAssignmentCard(trip: todayTrips[index]);
                       },
                     ),
               const SizedBox(height: 16),
@@ -252,6 +256,7 @@ class _DriBookingListPageState extends State<DriBookingListPage> {
   }
 }
 
+// --- STAT CARD ---
 class _StatCard extends StatelessWidget {
   final int count;
   final String label;
@@ -281,6 +286,7 @@ class _StatCard extends StatelessWidget {
 
 enum CallOption { requester, admin }
 
+// --- TRIP CARD: Matches Approval Layout ---
 class _TripAssignmentCard extends StatelessWidget {
   final Map<String, dynamic> trip;
   const _TripAssignmentCard({required this.trip});
@@ -298,98 +304,126 @@ class _TripAssignmentCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Data Extraction
+    final String bookingId = trip['bookingId'] ?? 'N/A';
+    final String status = trip['status'] ?? 'ASSIGNED';
     final String plate = trip['plate'] ?? 'N/A';
     final String model = trip['model'] ?? 'N/A';
+    final String dateStr = trip['pickupDate'] ?? 'N/A';
     
-    // --- PHONE LOGIC ---
-    // If phone is missing, use dummy for display
+    // Phone Logic
     String rawPhone = trip['requesterPhone'] ?? '';
     final String displayPhone = (rawPhone == 'N/A' || rawPhone.isEmpty) 
         ? DriverActions.dummyRequesterNumber 
         : rawPhone;
 
-    final pickupDateParts = (trip['pickupDate'] as String).split('•');
-    final pickupDate = pickupDateParts.isNotEmpty ? pickupDateParts[0].trim() : 'N/A';
-    
-    String timeRange = 'N/A';
-    if (pickupDateParts.length > 1) {
-      String pTime = pickupDateParts[1].trim();
-      String rTime = 'N/A';
-      if (trip['returnDate'] != null) {
-         final returnParts = (trip['returnDate'] as String).split('•');
-         if (returnParts.length > 1) rTime = returnParts[1].trim();
-      }
-      timeRange = '$pTime - $rTime';
-    }
-    
-    final String destination = trip['destination'] ?? 'N/A';
-    final String pickupLocation = trip['pickupLocation'] ?? 'N/A';
-    
+    // Status Colors
+    Color statusColor = kAssignedColor;
+    Color statusBg = kAssignedColor.withOpacity(0.1);
+
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
       child: Container(
         decoration: BoxDecoration(
           color: Colors.white,
           borderRadius: BorderRadius.circular(14),
-          boxShadow: [BoxShadow(color: Colors.grey.withOpacity(0.08), blurRadius: 10, offset: const Offset(0, 4))],
+          boxShadow: [
+            BoxShadow(
+                color: Colors.grey.withOpacity(0.08),
+                blurRadius: 10,
+                offset: const Offset(0, 4))
+          ],
         ),
         padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            // --- TOP ROW: Booking ID + Status ---
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('$model ($plate)', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: kPrimaryColor)),
-                      const SizedBox(height: 8), 
-                      Row(
-                        children: [
-                          const Icon(Icons.calendar_today, size: 14, color: Colors.black54),
-                          const SizedBox(width: 6),
-                          Text(pickupDate, style: const TextStyle(color: Colors.black87, fontWeight: FontWeight.w500)),
-                        ],
-                      ),
-                      const SizedBox(height: 4),
-                      Row(
-                        children: [
-                          const Icon(Icons.access_time_filled, size: 14, color: Colors.black54),
-                          const SizedBox(width: 6),
-                          Text(timeRange, style: const TextStyle(color: Colors.black87)), 
-                        ],
-                      ),
-                      const SizedBox(height: 4),
-                       Row(
-                        children: [
-                          const Icon(Icons.location_on, size: 14, color: Colors.black54),
-                          const SizedBox(width: 6),
-                          Expanded(child: Text('Destination: $destination', style: const TextStyle(color: Colors.black87, fontWeight: FontWeight.w500), overflow: TextOverflow.ellipsis)),
-                        ],
-                      ),
-                      const SizedBox(height: 4),
-                       Row(
-                        children: [
-                          const Icon(Icons.outbound, size: 14, color: Colors.black54), 
-                          const SizedBox(width: 6),
-                          Expanded(child: Text('Pickup: $pickupLocation', style: const TextStyle(color: Colors.black87), overflow: TextOverflow.ellipsis)),
-                        ],
-                      ),
-                    ],
+                  child: Text(
+                    "Booking Id: $bookingId",
+                    style: const TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 16,
+                      color: Colors.black87
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: statusBg,
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: statusColor.withOpacity(0.3))
+                  ),
+                  child: Text(
+                    status,
+                    style: TextStyle(
+                      color: statusColor, 
+                      fontWeight: FontWeight.bold, 
+                      fontSize: 11
+                    ),
+                  ),
+                )
+              ],
+            ),
+            
+            const SizedBox(height: 12),
+            const Divider(height: 1, color: Colors.black12),
+            const SizedBox(height: 12),
+
+            // --- TYPE OF CAR (PLATE) ---
+            Row(
+              children: [
+                const Icon(Icons.directions_car_filled, size: 20, color: Colors.grey),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    "$model ($plate)",
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w600, 
+                      fontSize: 15, 
+                      color: Colors.black87
+                    ),
                   ),
                 ),
               ],
             ),
+
+            const SizedBox(height: 8),
+
+            // --- DATE OF PICKUP ---
+            Row(
+              children: [
+                const Icon(Icons.calendar_month_rounded, size: 20, color: Colors.grey),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    dateStr,
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w600, 
+                      fontSize: 15, 
+                      color: Colors.black87
+                    ),
+                  ),
+                ),
+              ],
+            ),
+
             const SizedBox(height: 16),
+            
+            // --- ACTION BUTTONS (Detail + Call) ---
             Row(
               crossAxisAlignment: CrossAxisAlignment.center, 
               children: [
                 Expanded(
-                  child: ElevatedButton.icon(
-                    icon: const Icon(Icons.info_outline),
-                    label: const Text('View Details', style: TextStyle(fontSize: 14)), 
+                  child: ElevatedButton(
                     onPressed: () {
                       Navigator.push(
                         context,
@@ -403,19 +437,25 @@ class _TripAssignmentCard extends StatelessWidget {
                     style: ElevatedButton.styleFrom(
                       backgroundColor: kPrimaryColor,
                       foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(vertical: 14), 
+                      padding: const EdgeInsets.symmetric(vertical: 12),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                      elevation: 0,
+                    ),
+                    child: const Text(
+                      'View Details',
+                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
                     ),
                   ),
                 ),
                 const SizedBox(width: 12),
+                
+                // Call Popup Button
                 SizedBox(
-                  width: 56, 
-                  height: 56,
+                  width: 48, 
+                  height: 48,
                   child: PopupMenuButton<CallOption>(
                     onSelected: (result) => _onCallOptionSelected(context, result, displayPhone),
                     itemBuilder: (BuildContext context) => <PopupMenuEntry<CallOption>>[
-                      // 1. Call Requester (Always shown, uses dummy if missing)
                       PopupMenuItem<CallOption>(
                         value: CallOption.requester,
                         child: ListTile(
@@ -426,7 +466,6 @@ class _TripAssignmentCard extends StatelessWidget {
                           dense: true,
                         ),
                       ),
-                      // 2. Call Admin (Always shown)
                       const PopupMenuItem<CallOption>(
                         value: CallOption.admin,
                         child: ListTile(
@@ -443,14 +482,15 @@ class _TripAssignmentCard extends StatelessWidget {
                     elevation: 8,
                     child: Container(
                       decoration: BoxDecoration(
-                        color: kPhoneCallColor, // ALWAYS GREEN
-                        shape: BoxShape.circle, 
-                        boxShadow: [BoxShadow(color: kPhoneCallColor.withOpacity(0.4), blurRadius: 8)],
+                        color: kPhoneCallColor.withOpacity(0.1),
+                        shape: BoxShape.rectangle,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: kPhoneCallColor),
                       ),
                       child: const Center(
                         child: Icon(
                           Icons.phone,
-                          color: Colors.white,
+                          color: kPhoneCallColor,
                           size: 24, 
                         ),
                       ),

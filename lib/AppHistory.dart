@@ -1,17 +1,18 @@
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:intl/intl.dart'; 
-import 'AppBookingDetail.dart'; // Ensure this import points to your detail page file
-import 'AppDash.dart'; // Ensure this points to your dashboard
-import 'approval.dart'; // Ensure this points to your approval page
+// Ensure these imports match your actual file structure
+import 'package:smartbooking/AppBookingDetail.dart'; 
+import 'package:smartbooking/AppDash.dart'; 
+import 'package:smartbooking/approval.dart'; 
 
 // --- Brand Guideline Colors ---
 const Color kPrimaryColor = Color(0xFF007DC5);
 const Color kBackgroundColor = Color(0xFFF5F5F5);
-const Color kApproved = Color(0xFF007DC5);
-const Color kPending = Color(0xFFF39F21);
-const Color kWarning = Color(0xFFA82525); // For Rejected
-const Color kComplete = Color(0xFF17a2b8); // For Completed
+const Color kApproveColor = Color(0xFF28a745); // Green for Approved
+const Color kPendingColor = Color(0xFFF39F21); // Orange for Pending
+const Color kRejectColor = Color(0xFFdc3545);  // Red for Rejected
+const Color kCompleteColor = Color(0xFF17a2b8); // Teal for Completed
 
 // =========================================================================
 // 1. UPDATED BOOKING MODEL
@@ -19,13 +20,14 @@ const Color kComplete = Color(0xFF17a2b8); // For Completed
 class Booking {
   // IDs
   final String bookingId;
-  final String userId; // Crucial for Detail Page updates
+  final String userId; 
 
   // Vehicle Info
   final String plate;
   final String model;
   
-  // Date Info (Keep raw for passing to detail, formatted for displaying in list)
+  // Date Info
+  final DateTime? createdAt; 
   final dynamic rawPickupDate; 
   final dynamic rawReturnDate;
   
@@ -46,13 +48,14 @@ class Booking {
   final String? rejectedBy;
   final String? uploadedDocName;
   final String? approvedBy;
-  final dynamic approvalDateTime;
+  final dynamic approvalDateTime; 
 
   Booking({
     required this.bookingId, 
     required this.userId,
     required this.plate,
     required this.model,
+    this.createdAt,
     required this.rawPickupDate,
     required this.rawReturnDate,
     required this.destination,
@@ -70,24 +73,45 @@ class Booking {
     this.approvalDateTime,
   });
 
+  // --- Helper: Parse Dynamic Dates ---
+  DateTime? _parseDate(dynamic input) {
+    if (input == null) return null;
+    if (input is Timestamp) return input.toDate();
+    if (input is String) return DateTime.tryParse(input);
+    return null;
+  }
+
   // --- Display Helper: Date ---
   String get displayDate {
-    if (rawPickupDate == null) return 'N/A';
-    DateTime? dt;
-    if (rawPickupDate is Timestamp) dt = rawPickupDate.toDate();
-    if (rawPickupDate is String) dt = DateTime.tryParse(rawPickupDate);
-    
+    final dt = _parseDate(rawPickupDate);
     if (dt != null) {
       return DateFormat('dd MMM yyyy').format(dt);
     }
-    return rawPickupDate.toString();
+    return 'N/A';
+  }
+
+  // --- SORTING LOGIC: Determine "Recent Activity" ---
+  DateTime get lastActivityDate {
+    // 1. If Approved or Rejected, use the Approval/Decision Time
+    if (status == 'APPROVED' || status == 'REJECTED') {
+      final decisionTime = _parseDate(approvalDateTime);
+      if (decisionTime != null) return decisionTime;
+    }
+    
+    // 2. If Completed, use the Return Date (recently finished)
+    if (status == 'COMPLETED') {
+      final returnTime = _parseDate(rawReturnDate);
+      if (returnTime != null) return returnTime;
+    }
+
+    // 3. Default / Pending: Use the Creation Timestamp
+    return createdAt ?? DateTime(1970);
   }
 
   // --- Factory: From Firestore Document ---
   factory Booking.fromSnapshot(DocumentSnapshot doc) {
     final data = doc.data() as Map<String, dynamic>;
     
-    // 1. Get User ID: Try data first, fallback to parent path (Best for collectionGroup)
     String uid = data['userId'] ?? '';
     if (uid.isEmpty && doc.reference.parent.parent != null) {
       uid = doc.reference.parent.parent!.id;
@@ -96,28 +120,23 @@ class Booking {
     return Booking(
       bookingId: data['bookingId'] ?? doc.id, 
       userId: uid,
-      
       plate: data['vehiclePlate'] ?? data['plate'] ?? 'N/A',
       model: data['vehicleModel'] ?? data['model'] ?? 'N/A',
-      
-      // Keep raw values to pass to Detail Page (it handles parsing internally)
+      createdAt: (data['timestamp'] is Timestamp) 
+          ? (data['timestamp'] as Timestamp).toDate() 
+          : DateTime.tryParse(data['timestamp'].toString()),
       rawPickupDate: data['pickupDateTime'] ?? data['timestamp'],
       rawReturnDate: data['returnDateTime'],
-      
       destination: data['destination'] ?? 'N/A',
       pickupLocation: data['pickupLocation'] ?? 'N/A',
       returnLocation: data['returnLocation'] ?? 'N/A',
       pax: (data['pax'] is int) ? data['pax'] : int.tryParse(data['pax']?.toString() ?? '0') ?? 0,
       purpose: data['purpose'] ?? 'N/A',
-      
       status: (data['status'] as String? ?? 'PENDING').toUpperCase(),
-      
       requireDriver: data['requireDriver'] ?? false,
       driverName: data['assignedDriver'] ?? data['driverName'],
-      
       rejectionReason: data['rejectionReason'],
       rejectedBy: data['rejectedBy'],
-      
       uploadedDocName: data['uploadedDocName'] ?? data['uploadedDocument'],
       approvedBy: data['approvedBy'],
       approvalDateTime: data['approvalDateTime'],
@@ -125,29 +144,24 @@ class Booking {
   }
 
   // --- To Map: For Passing to Detail Page ---
-  // This constructs the exact Map structure AppBookingDetailPage expects
   Map<String, dynamic> toDetailMap() {
     return {
       'docId': bookingId, 
       'bookingId': bookingId,
-      'userId': userId, // IMPORTANT: Needed for update paths
-      
+      'userId': userId, 
       'vehiclePlate': plate,
       'vehicleModel': model,
-      
       'pickupDateTime': rawPickupDate,
       'returnDateTime': rawReturnDate,
-      
+      'timestamp': createdAt,
       'destination': destination,
       'pickupLocation': pickupLocation,
       'returnLocation': returnLocation,
       'pax': pax,
       'purpose': purpose,
-      
       'status': status,
       'requireDriver': requireDriver,
       'assignedDriver': driverName,
-      
       'rejectionReason': rejectionReason,
       'rejectedBy': rejectedBy,
       'uploadedDocName': uploadedDocName,
@@ -168,7 +182,7 @@ class AppHistoryPage extends StatefulWidget {
 }
 
 class _AppHistoryPageState extends State<AppHistoryPage> with SingleTickerProviderStateMixin {
-  int _bottomNavIndex = 2;
+  final int _bottomNavIndex = 2;
   late TabController _tabController;
 
   final List<String> _filterCategories = ['All', 'PENDING', 'APPROVED', 'COMPLETED', 'REJECTED'];
@@ -202,6 +216,7 @@ class _AppHistoryPageState extends State<AppHistoryPage> with SingleTickerProvid
         title: const Text('Booking History', style: TextStyle(fontWeight: FontWeight.bold)),
         backgroundColor: kPrimaryColor,
         foregroundColor: Colors.white,
+        elevation: 0,
         leading: IconButton(
           icon: const Icon(Icons.arrow_back_ios_new_rounded, color: Colors.white),
           onPressed: () {
@@ -218,12 +233,8 @@ class _AppHistoryPageState extends State<AppHistoryPage> with SingleTickerProvid
           tabs: _filterCategories.map((category) => Tab(text: category)).toList(),
         ),
       ),
-      // --- Fetch Data from Firestore ---
       body: StreamBuilder<QuerySnapshot>(
-        // Use collectionGroup to get bookings from ALL users
-        stream: FirebaseFirestore.instance.collectionGroup('bookings')
-        //.orderBy('pickupDateTime', descending: true)
-        .snapshots(),
+        stream: FirebaseFirestore.instance.collectionGroup('bookings').snapshots(),
         builder: (context, snapshot) {
           if (snapshot.hasError) {
             return Center(child: Text('Error: ${snapshot.error}'));
@@ -233,21 +244,26 @@ class _AppHistoryPageState extends State<AppHistoryPage> with SingleTickerProvid
           }
 
           final docs = snapshot.data?.docs ?? [];
-          
-          // Convert Docs to Booking Objects
           final List<Booking> allBookings = docs.map((doc) => Booking.fromSnapshot(doc)).toList();
 
           return TabBarView(
             controller: _tabController,
             children: _filterCategories.map((status) {
               
-              // Filter Logic
+              // 1. Filter
               List<Booking> filteredList;
               if (status == 'All') {
                 filteredList = allBookings;
               } else {
                 filteredList = allBookings.where((b) => b.status == status).toList();
               }
+
+              // 2. Sort (Recent Activity)
+              filteredList.sort((a, b) {
+                DateTime dateA = a.lastActivityDate;
+                DateTime dateB = b.lastActivityDate;
+                return dateB.compareTo(dateA);
+              });
 
               return _BookingList(bookings: filteredList);
             }).toList(),
@@ -295,7 +311,7 @@ class _BookingList extends StatelessWidget {
     }
 
     return ListView.builder(
-      padding: const EdgeInsets.all(16.0),
+      padding: const EdgeInsets.symmetric(vertical: 8.0),
       itemCount: bookings.length,
       itemBuilder: (context, index) {
         return _HistoryCard(booking: bookings[index]);
@@ -304,138 +320,167 @@ class _BookingList extends StatelessWidget {
   }
 }
 
+// --- HISTORY CARD: EXACT LAYOUT AS APPROVAL.DART ---
 class _HistoryCard extends StatelessWidget {
   final Booking booking;
   const _HistoryCard({required this.booking});
 
+  // Helper for Status Colors
   Color _getStatusColor(String status) {
     switch (status) {
-      case 'PENDING': return kPending;
-      case 'APPROVED': return kApproved;
-      case 'COMPLETED': return kComplete;
-      case 'REJECTED': return kWarning;
-      case 'ASSIGNED': return kApproved; // Treat assigned as approved green
+      case 'APPROVED': return kApproveColor;
+      case 'PENDING': return kPendingColor;
+      case 'REJECTED': return kRejectColor;
+      case 'COMPLETED': return kCompleteColor;
       default: return Colors.grey;
+    }
+  }
+
+  // Helper for Status Background Colors
+  Color _getStatusBgColor(String status) {
+    switch (status) {
+      case 'APPROVED': return kApproveColor.withOpacity(0.1);
+      case 'PENDING': return kPendingColor.withOpacity(0.1);
+      case 'REJECTED': return kRejectColor.withOpacity(0.1);
+      case 'COMPLETED': return kCompleteColor.withOpacity(0.1);
+      default: return Colors.grey.withOpacity(0.1);
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(14),
-        boxShadow: [
-          BoxShadow(color: Colors.black.withOpacity(0.05), blurRadius: 8, offset: const Offset(0, 3))
-        ],
-      ),
-      child: Material(
-        color: Colors.transparent,
-        borderRadius: BorderRadius.circular(14),
-        child: InkWell(
+    final statusColor = _getStatusColor(booking.status);
+    final statusBg = _getStatusBgColor(booking.status);
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
+      child: Container(
+        decoration: BoxDecoration(
+          color: Colors.white,
           borderRadius: BorderRadius.circular(14),
-          onTap: () {
-            // --- ACTION: Navigate to Detail Page ---
-            Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (context) => AppBookingDetailPage(
-                  bookingDetails: booking.toDetailMap(), // Pass the mapped data
-                  sourcePage: 'history',
-                ),
-              ),
-            );
-          },
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Padding(
-                padding: const EdgeInsets.all(16.0),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // Header: Vehicle Name & Status Badge
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Expanded(
-                          child: Text(
-                            '${booking.model} (${booking.plate})', 
-                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Color(0xFF2E3A59)), 
-                            overflow: TextOverflow.ellipsis
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                          decoration: BoxDecoration(
-                            color: _getStatusColor(booking.status).withOpacity(0.1), 
-                            borderRadius: BorderRadius.circular(8)
-                          ),
-                          child: Text(
-                            booking.status, 
-                            style: TextStyle(color: _getStatusColor(booking.status), fontWeight: FontWeight.bold, fontSize: 11)
-                          ),
-                        ),
-                      ],
-                    ),
-                    const Divider(height: 20, thickness: 1),
-                    
-                    // Info Row 1: Date
-                    _InfoRow(icon: Icons.calendar_today_rounded, text: booking.displayDate),
-                    const SizedBox(height: 8),
-                    
-                    // Info Row 2: Destination
-                    _InfoRow(icon: Icons.location_on_outlined, text: booking.destination),
-                  ],
-                ),
-              ),
-              // Footer: "See More"
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.symmetric(vertical: 10),
-                decoration: BoxDecoration(
-                  color: Colors.grey.withOpacity(0.05),
-                  borderRadius: const BorderRadius.only(bottomLeft: Radius.circular(14), bottomRight: Radius.circular(14)),
-                ),
-                child: const Center(
+          boxShadow: [
+            BoxShadow(
+                color: Colors.grey.withOpacity(0.08),
+                blurRadius: 10,
+                offset: const Offset(0, 4))
+          ],
+        ),
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // --- TOP ROW: Booking ID ---
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Expanded(
                   child: Text(
-                    'See More Details', 
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: kPrimaryColor)
+                    "Booking Id: ${booking.bookingId}",
+                    style: const TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 16,
+                      color: Colors.black87
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
                 ),
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: statusBg,
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: statusColor.withOpacity(0.3))
+                  ),
+                  child: Text(
+                    booking.status, // e.g. "PENDING", "APPROVED"
+                    style: TextStyle(
+                      color: statusColor, 
+                      fontWeight: FontWeight.bold, 
+                      fontSize: 11
+                    ),
+                  ),
+                )
+              ],
+            ),
+            
+            const SizedBox(height: 12),
+            const Divider(height: 1, color: Colors.black12),
+            const SizedBox(height: 12),
+
+            // --- TYPE OF CAR (PLATE) ---
+            Row(
+              children: [
+                const Icon(Icons.directions_car_filled, size: 20, color: Colors.grey),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    "${booking.model} (${booking.plate})",
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w600, 
+                      fontSize: 15, 
+                      color: Colors.black87
+                    ),
+                  ),
+                ),
+              ],
+            ),
+
+            const SizedBox(height: 8),
+
+            // --- DATE OF PICKUP ---
+            Row(
+              children: [
+                const Icon(Icons.calendar_month_rounded, size: 20, color: Colors.grey),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    booking.displayDate,
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w600, 
+                      fontSize: 15, 
+                      color: Colors.black87
+                    ),
+                  ),
+                ),
+              ],
+            ),
+
+            const SizedBox(height: 16),
+            
+            // --- ACTION BUTTON ---
+            SizedBox(
+              width: double.infinity, 
+              child: ElevatedButton(
+                onPressed: () {
+                   Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (context) => AppBookingDetailPage(
+                        bookingDetails: booking.toDetailMap(), 
+                        sourcePage: 'history',
+                      ),
+                    ),
+                  );
+                },
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: kPrimaryColor,
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8)),
+                  elevation: 0,
+                ),
+                child: const Text(
+                  'View Details',
+                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                ),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
-    );
-  }
-}
-
-class _InfoRow extends StatelessWidget {
-  final IconData icon;
-  final String text;
-
-  const _InfoRow({required this.icon, required this.text});
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      children: [
-        Icon(icon, size: 16, color: Colors.grey[600]),
-        const SizedBox(width: 8),
-        Expanded(
-          child: Text(
-            text,
-            style: const TextStyle(color: Colors.black87, fontSize: 14, fontWeight: FontWeight.w400),
-            overflow: TextOverflow.ellipsis,
-            maxLines: 1,
-          ),
-        ),
-      ],
     );
   }
 }
