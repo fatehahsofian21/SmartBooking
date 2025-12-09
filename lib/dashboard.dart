@@ -1,15 +1,17 @@
-// dashboard.dart (CORRECTED COLORS FOR LIGHT BACKGROUND)
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 // Original import is no longer needed for this button's primary navigation
 // import 'package:ibooking/Vcalendar'; 
 import 'dashboard2.dart'; // NEW: Import for Dashboard2Screen
 import 'main.dart';
+import 'profile.dart'; // NEW: Import the actual ProfileScreen
 
 // --- Brand Guideline Colors ---
 const Color kPrimaryColor = Color(0xFF007DC5);
 const Color kBackgroundColor = Color(0xFFF5F5F5); // The standard light gray background
+
+// REMOVED: Temporary ProfileScreen Stub (Now imported from 'profile.dart')
+
 
 class DashboardScreen extends StatelessWidget {
   const DashboardScreen({super.key});
@@ -102,7 +104,7 @@ class DashboardScreen extends StatelessWidget {
                           _DashboardButton(
                             iconData: Icons.directions_car,
                             label: 'Vehicle',
-                            // --- MODIFIED: The onTap navigation is changed here ---
+                            // --- The onTap navigation remains the same ---
                             onTap: () {
                               Navigator.push(
                                 context,
@@ -156,14 +158,46 @@ class DashboardScreen extends StatelessWidget {
                 ),
               ),
 
-              // Layer 4: Logout Button (Unchanged)
+              // Layer 4: Menu Button (Unchanged from previous modification)
               Positioned(
                 top: 40,
                 right: 16,
-                child: IconButton(
-                  icon: const Icon(Icons.power_settings_new, color: Colors.white, size: 28),
-                  tooltip: 'Log out',
-                  onPressed: () => _confirmLogout(context),
+                child: PopupMenuButton<String>(
+                  onSelected: (String result) {
+                    if (result == 'profile') {
+                      // **FIXED NAVIGATION:** Uses the imported ProfileScreen
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(builder: (context) => const ProfileScreen()),
+                      );
+                    } else if (result == 'logout') {
+                      _confirmLogout(context);
+                    }
+                  },
+                  icon: const Icon(Icons.more_vert, color: Colors.white, size: 28),
+                  tooltip: 'Menu',
+                  itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
+                    const PopupMenuItem<String>(
+                      value: 'profile',
+                      child: Row(
+                        children: [
+                          Icon(Icons.person, color: kPrimaryColor),
+                          SizedBox(width: 8),
+                          Text('Profile'),
+                        ],
+                      ),
+                    ),
+                    PopupMenuItem<String>(
+                      value: 'logout',
+                      child: Row(
+                        children: [
+                          const Icon(Icons.power_settings_new, color: Colors.red),
+                          const SizedBox(width: 8),
+                          const Text('Logout', style: TextStyle(color: Colors.red)), // Logout text in red
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ],
@@ -189,7 +223,7 @@ class _DashboardButton extends StatelessWidget {
   final IconData? iconData;
   final String label;
   final VoidCallback onTap;
-  const _DashboardButton({this.iconData, required this.label, required this.onTap});
+  const _DashboardButton({this.iconData, required final this.label, required final this.onTap});
 
   @override
   Widget build(BuildContext context) {

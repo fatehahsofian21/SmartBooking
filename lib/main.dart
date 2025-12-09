@@ -8,6 +8,8 @@ import 'dashboard.dart';
 import 'myBooking.dart';
 import 'AppDash.dart';
 import 'DriDash.dart';
+// FIX: Import the missing dashboard2.dart file
+import 'dashboard2.dart'; 
 
 // ⭐️ MANUAL CONFIGURATION: DEFINE YOUR FIREBASE OPTIONS HERE ⭐️
 // 🛑 CRITICAL: YOU MUST REPLACE THE PLACEHOLDERS BELOW WITH YOUR ACTUAL KEYS 🛑
@@ -79,6 +81,8 @@ class IBookingApp extends StatelessWidget {
         '/myBookingPage': (context) => MyBookingPage(),
         '/appdash': (context) => const AppDash(),
         '/dridash': (context) => const DriDash(),
+        // FIX: Add the missing '/dashboard2' route definition
+        '/dashboard2': (context) => const Dashboard2Screen(), 
       },
     );
   }
@@ -182,6 +186,7 @@ class _LoginPageState extends State<LoginPage> {
           Navigator.of(context).pushNamedAndRemoveUntil('/dridash', (route) => false);
         } else if (userEmail.startsWith("approver@")) {
           // Changed to pushNamedAndRemoveUntil for proper navigation flow after login
+          // Assuming /appdash is the approver's main dashboard
           Navigator.of(context).pushNamedAndRemoveUntil('/appdash', (route) => false);
         } else {
           // Changed to pushNamedAndRemoveUntil for proper navigation flow after login

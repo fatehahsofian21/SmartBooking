@@ -6,13 +6,16 @@ import 'package:smartbooking/AppBookingDetail.dart';
 import 'package:smartbooking/AppDash.dart'; 
 import 'package:smartbooking/approval.dart'; 
 
-// --- Brand Guideline Colors ---
+// --- Brand Guideline Colors (Standardized) ---
 const Color kPrimaryColor = Color(0xFF007DC5);
 const Color kBackgroundColor = Color(0xFFF5F5F5);
-const Color kApproveColor = Color(0xFF28a745); // Green for Approved
-const Color kPendingColor = Color(0xFFF39F21); // Orange for Pending
-const Color kRejectColor = Color(0xFFdc3545);  // Red for Rejected
-const Color kCompleteColor = Color(0xFF17a2b8); // Teal for Completed
+
+// *** Standardized Status Colors ***
+const Color kApproveColor = Color(0xFF28a745);    // Green
+const Color kPendingColor = Color(0xFFF39F21);    // Orange
+const Color kRejectColor = Color(0xFFdc3545);     // Red
+const Color kCompleteColor = Color(0xFF17a2b8);   // Teal/Cyan
+const Color kWarningColor = Color(0xFFFFC107);    // Amber/Warning for HOLIDAY/Warning status
 
 // =========================================================================
 // 1. UPDATED BOOKING MODEL
@@ -202,9 +205,9 @@ class _AppHistoryPageState extends State<AppHistoryPage> with SingleTickerProvid
   void _onBottomNavTapped(int index) {
     if (index == _bottomNavIndex) return;
     if (index == 0) {
-      Navigator.pushReplacement(context, MaterialPageRoute(builder: (context) => const ApprovalPage()));
-    } else if (index == 1) {
       Navigator.pushReplacement(context, MaterialPageRoute(builder: (context) => const AppDash()));
+    } else if (index == 1) {
+      Navigator.pushReplacement(context, MaterialPageRoute(builder: (context) => const ApprovalPage()));
     }
   }
 
@@ -278,8 +281,8 @@ class _AppHistoryPageState extends State<AppHistoryPage> with SingleTickerProvid
         unselectedItemColor: Colors.white70,
         type: BottomNavigationBarType.fixed,
         items: const [
-          BottomNavigationBarItem(icon: Icon(Icons.list_alt_rounded), label: 'List Booking'),
           BottomNavigationBarItem(icon: Icon(Icons.home_rounded), label: 'Home'),
+          BottomNavigationBarItem(icon: Icon(Icons.list_alt_rounded), label: 'List Booking'),
           BottomNavigationBarItem(icon: Icon(Icons.history_rounded), label: 'History'),
         ],
       ),
@@ -325,27 +328,26 @@ class _HistoryCard extends StatelessWidget {
   final Booking booking;
   const _HistoryCard({required this.booking});
 
-  // Helper for Status Colors
+  // *** STANDARDIZED STATUS COLOR LOGIC ***
+  // Helper for Status Foreground Colors (Text Color)
   Color _getStatusColor(String status) {
     switch (status) {
-      case 'APPROVED': return kApproveColor;
-      case 'PENDING': return kPendingColor;
-      case 'REJECTED': return kRejectColor;
-      case 'COMPLETED': return kCompleteColor;
-      default: return Colors.grey;
+      case 'PENDING': return kPendingColor; // Orange
+      case 'APPROVED': return kPrimaryColor; // Blue (Requested Standard)
+      case 'COMPLETED': return kCompleteColor; // Teal/Cyan
+      case 'REJECTED': return kRejectColor; // Red
+      case 'ASSIGNED': return kApproveColor; // Green (Assigned/Driver flow)
+      case 'HOLIDAY': return kWarningColor; // Amber
+      default: return Colors.grey.shade700;
     }
   }
 
   // Helper for Status Background Colors
   Color _getStatusBgColor(String status) {
-    switch (status) {
-      case 'APPROVED': return kApproveColor.withOpacity(0.1);
-      case 'PENDING': return kPendingColor.withOpacity(0.1);
-      case 'REJECTED': return kRejectColor.withOpacity(0.1);
-      case 'COMPLETED': return kCompleteColor.withOpacity(0.1);
-      default: return Colors.grey.withOpacity(0.1);
-    }
+    // Use the foreground color and apply 10% opacity
+    return _getStatusColor(status).withOpacity(0.1);
   }
+  // *** END STANDARDIZED STATUS COLOR LOGIC ***
 
   @override
   Widget build(BuildContext context) {

@@ -14,6 +14,9 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:intl/intl.dart'; 
 
+// Fix Note: We need to import the target screen to navigate directly.
+import 'dashboard2.dart'; 
+
 // --- Brand Guideline Colors ---
 const Color kPrimaryColor = Color(0xFF007DC5);
 const Color kBackgroundColor = Color(0xFFF5F5F5);
@@ -304,7 +307,7 @@ class _VBookingPageState extends State<VBookingPage> {
   }
 
   // =========================================================================
-  // Booking Submission
+  // Booking Submission - FIX APPLIED HERE
   // =========================================================================
   Future<String> _generateBookingId(DateTime bookingDate) async {
     final String yearShort = DateFormat('yy').format(bookingDate);
@@ -332,6 +335,7 @@ class _VBookingPageState extends State<VBookingPage> {
   Future<void> _onBookingSubmitted() async {
     final String currentUserId = FirebaseAuth.instance.currentUser?.uid ?? 'guest_user_id'; 
     
+    // Show loading dialog
     showDialog(
       context: context,
       barrierDismissible: false,
@@ -347,7 +351,7 @@ class _VBookingPageState extends State<VBookingPage> {
 
       final bookingData = {
         'bookingId': bookingId,
-        'userId': currentUserId,
+        'userId': currentUserId, 
         'vehiclePlate': _selectedVehicleType,
         'vehicleModel': vehicle['model'],
         'vehicleType': vehicle['type'],
@@ -374,7 +378,7 @@ class _VBookingPageState extends State<VBookingPage> {
           .set(bookingData);
 
       if (!mounted) return;
-      Navigator.of(context).pop(); 
+      Navigator.of(context).pop(); // Pop the loading dialog successfully
 
       showDialog(
         context: context,
@@ -385,8 +389,15 @@ class _VBookingPageState extends State<VBookingPage> {
           actions: [
             TextButton(
               onPressed: () {
+                // FIX: Navigate using MaterialPageRoute to bypass missing routes table definition.
+                // 1. Pop the success dialog (ctx)
                 Navigator.of(ctx).pop(); 
-                Navigator.of(context).pushNamedAndRemoveUntil('/dashboard', (route) => false); 
+                
+                // 2. Navigate to Dashboard2Screen and clear the entire navigation stack (context)
+                Navigator.of(context).pushAndRemoveUntil(
+                  MaterialPageRoute(builder: (_) => const Dashboard2Screen()), 
+                  (route) => false,
+                );
               },
               child: const Text('OK', style: TextStyle(color: Colors.green, fontWeight: FontWeight.bold)),
             ),
@@ -395,7 +406,7 @@ class _VBookingPageState extends State<VBookingPage> {
       );
     } catch (e) {
         if (!mounted) return;
-        Navigator.of(context).pop();
+        Navigator.of(context).pop(); // Pop the loading dialog on error
         
         String errorMessage = e.toString();
         if (errorMessage.contains('maximum size')) {

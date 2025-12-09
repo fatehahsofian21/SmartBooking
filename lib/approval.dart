@@ -22,21 +22,25 @@ class ApprovalPage extends StatefulWidget {
 }
 
 class _ApprovalPageState extends State<ApprovalPage> {
-  int _currentIndex = 0;
+  // *** CHANGED: Current index set to 1 for 'List Booking' ***
+  int _currentIndex = 1;
 
   // Navigation Logic
   void _onTabTapped(int index) {
     if (index == _currentIndex) return;
-    setState(() {
-      _currentIndex = index;
-    });
+    
+    // NOTE: We don't change _currentIndex here because we use pushReplacement
+    // and the new screen will set its own index.
 
     switch (index) {
-      case 1:
+      case 0: // NEW INDEX: Home
         Navigator.pushReplacement(
             context, MaterialPageRoute(builder: (context) => const AppDash()));
         break;
-      case 2:
+      case 1:
+        // Current Page: List Booking (No action needed)
+        break;
+      case 2: // INDEX: History
         Navigator.pushReplacement(context,
             MaterialPageRoute(builder: (context) => const AppHistoryPage()));
         break;
@@ -157,10 +161,12 @@ class _ApprovalPageState extends State<ApprovalPage> {
         unselectedItemColor: Colors.white70,
         type: BottomNavigationBarType.fixed,
         items: const [
+          // *** SWAPPED: Home is now index 0 ***
+          BottomNavigationBarItem(
+              icon: Icon(Icons.home_rounded), label: 'Home'), 
+          // *** SWAPPED: List Booking is now index 1 (Current) ***
           BottomNavigationBarItem(
               icon: Icon(Icons.list_alt_rounded), label: 'List Booking'),
-          BottomNavigationBarItem(
-              icon: Icon(Icons.home_rounded), label: 'Home'),
           BottomNavigationBarItem(
               icon: Icon(Icons.history_rounded), label: 'History'),
         ],
@@ -299,8 +305,13 @@ class _BookingApprovalCard extends StatelessWidget {
     DateTime? startDate;
     try {
       if (booking['pickupDateTime'] != null) {
-        startDate = DateTime.parse(booking['pickupDateTime']);
-      } else if (booking['timestamp'] != null) {
+        // Assuming pickupDateTime is a String or Timestamp for parsing
+        if (booking['pickupDateTime'] is String) {
+          startDate = DateTime.tryParse(booking['pickupDateTime']);
+        } else if (booking['pickupDateTime'] is Timestamp) {
+          startDate = (booking['pickupDateTime'] as Timestamp).toDate();
+        }
+      } else if (booking['timestamp'] != null && booking['timestamp'] is Timestamp) {
         startDate = (booking['timestamp'] as Timestamp).toDate();
       }
     } catch (e) {

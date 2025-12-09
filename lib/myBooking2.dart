@@ -9,6 +9,7 @@ import 'package:url_launcher/url_launcher.dart';
 // Ensure you have your own imports for Vbooking.dart and dashboard2.dart
 import 'Vbooking.dart'; 
 import 'dashboard2.dart'; 
+import 'dashboard.dart'; // NEW: Import for DashboardScreen
 
 // =========================================================
 // 1. BOOKING DATA MODEL
@@ -909,6 +910,28 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
     );
   }
 
+  // MODIFIED: Navigation logic for 4 items
+  void _onItemTapped(int index) {
+    if (index == 3) return; // Do nothing if tapping the current screen (My Booking is now index 3)
+
+    if (index == 0) { // Home (Index 0)
+      Navigator.of(context).pushAndRemoveUntil(
+        MaterialPageRoute(builder: (_) => const DashboardScreen()), // Navigate to dashboard.dart
+        (Route<dynamic> route) => false, // Clear all routes below DashboardScreen
+      );
+    } else if (index == 1) { // Vehicle (Index 1)
+      Navigator.pushReplacement(
+        context,
+        MaterialPageRoute(builder: (_) => const Dashboard2Screen()),
+      );
+    } else if (index == 2) { // Book Vehicle (Index 2)
+      Navigator.push(
+        context,
+        MaterialPageRoute(builder: (_) => const VBookingPage()),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -980,23 +1003,22 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
           ),
         ),
       ),
+      // MODIFIED: Bottom Navigation Bar
       bottomNavigationBar: BottomNavigationBar(
-        currentIndex: 2, 
-        onTap: (i) {
-          if (i == 2) return; 
-          if (i == 0) {
-            Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const Dashboard2Screen()));
-          } else if (i == 1) {
-            Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const VBookingPage()));
-          }
-        },
+        currentIndex: 3, // Set to 3 for 'My Booking'
+        onTap: _onItemTapped,
         type: BottomNavigationBarType.fixed,
         backgroundColor: kPrimaryColor,
         selectedItemColor: Colors.white,
         unselectedItemColor: Colors.white70,
         items: const [
-          BottomNavigationBarItem(icon: Icon(Icons.grid_view_outlined), label: 'Vehicle List'),
+          // NEW: Home Item (Index 0)
+          BottomNavigationBarItem(icon: Icon(Icons.home_filled), label: 'Home'),
+          // MODIFIED: Vehicle Item (Index 1)
+          BottomNavigationBarItem(icon: Icon(Icons.directions_car), label: 'Vehicle'),
+          // Book Vehicle Item (Index 2)
           BottomNavigationBarItem(icon: Icon(Icons.add), label: 'Book Vehicle'),
+          // My Booking Item (Index 3)
           BottomNavigationBarItem(icon: Icon(Icons.calendar_today_outlined), label: 'My Bookings'),
         ],
       ),

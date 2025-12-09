@@ -1,8 +1,17 @@
+import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:intl/intl.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:flutter/foundation.dart' show kIsWeb; 
+import 'package:share_plus/share_plus.dart'; // Added for sharing/saving
+
+// Conditional imports for mobile/desktop (where dart:io and path_provider are available)
+import 'dart:io' if (dart.library.html) 'dart:typed_data'; 
+import 'package:path_provider/path_provider.dart' if (dart.library.html) 'package:path_provider/path_provider.dart';
+
 
 // =========================================================
 // 1. DATA MODELS & CONSTANTS
@@ -68,9 +77,6 @@ const Color kPrimaryDarkColor = Color.fromARGB(255, 24, 42, 94);
 const Color kBorder = Color(0xFFCFD6DE);
 const Color kCompletedColor = Color(0xFF17a2b8);
 
-const String kDownloadBaseUrl = 'https://docs.google.com/gview?url=';
-const String kDummyPdfUrl = 'https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf';
-
 Color _statusColor(String? status) {
   switch (status?.toUpperCase()) {
     case 'PENDING': return kPending;
@@ -108,6 +114,8 @@ class AppActions {
     await callNumber(adminPhoneNumber);
   }
 }
+
+enum DocumentType { image, pdf, other, none }
 
 // =========================================================
 // 2. MAIN PAGE: AppBookingDetailPage
@@ -226,7 +234,10 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
       'pax': raw['pax'] ?? 0,
       'requireDriver': raw['requireDriver'] ?? false,
       'purpose': raw['purpose'] ?? 'N/A',
-      'uploadedDocName': raw['uploadedDocName'] ?? 'N/A',
+      
+      'estimatedKm': raw['estimatedKm'] ?? 'N/A', 
+      'uploadedDocName': raw['uploadedDocumentName'] ?? raw['uploadedDocName'] ?? 'N/A',
+      'uploadedDocumentBase64': raw['uploadedDocumentBase64'], 
       
       'status': resolvedStatus,
       'driverName': raw['assignedDriver'] ?? (isApprovedOrAssigned ? 'N/A' : null),
@@ -240,20 +251,148 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
     if (result == CallOption.admin) AppActions.callAdmin();
   }
   
-  Future<void> _launchDownloadUrl(String docName) async {
-    final String encodedUrl = Uri.encodeComponent(kDummyPdfUrl);
-    final Uri launchUri = Uri.parse('$kDownloadBaseUrl$encodedUrl');
+  // =========================================================
+  // LOGIC: DOCUMENT ACTIONS (Download functionality fixed)
+  // =========================================================
 
-    if (await canLaunchUrl(launchUri)) {
-      await launchUrl(launchUri, mode: LaunchMode.externalApplication); 
-    } else {
-      debugPrint('Could not launch $launchUri');
+  DocumentType _getDocumentType(String? docName) {
+    if (docName == null || docName.isEmpty || docName == 'N/A') return DocumentType.none;
+    final name = docName.toLowerCase();
+    
+    if (name.endsWith('.pdf')) return DocumentType.pdf;
+    if (name.endsWith('.jpg') || name.endsWith('.jpeg') || name.endsWith('.png')) return DocumentType.image;
+    
+    return DocumentType.other;
+  }
+  
+  // FIX: Implements download from Base64 data for both web and mobile
+  Future<void> _downloadDocumentDirectly(BuildContext context, String docName, String? base64Data) async {
+    Navigator.of(context).pop(); // Close the dialog
+    
+    if (base64Data == null || base64Data.isEmpty) {
+       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Error: Document data is missing for download.')));
+       return;
+    }
+    
+    String cleanedBase64Data = base64Data.contains(',') ? base64Data.split(',').last : base64Data;
+    Uint8List bytes;
+    try {
+      bytes = base64Decode(cleanedBase64Data);
+    } catch (e) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Error decoding document data. Cannot download.')));
+      return;
+    }
+
+    try {
+      if (kIsWeb) {
+        // Web platform: Use a data URI with url_launcher (simplest cross-platform method)
+        final String mimeType = base64Data.split(':').first.replaceAll('data:', '');
+        final href = 'data:$mimeType;base64,$cleanedBase64Data';
+        
+        final Uri launchUri = Uri.parse(href);
+        if (await canLaunchUrl(launchUri)) {
+          // Launch mode is set to externalApplication to prompt browser download/view
+          await launchUrl(launchUri, mode: LaunchMode.externalApplication); 
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Download for $docName initiated in browser.')));
+        } else {
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Failed to launch download link in browser.')));
+        }
+        
+      } else {
+        // Mobile/Desktop platform: Save to the temporary directory and prompt share
+        final directory = await getTemporaryDirectory();
+        final filePath = '${directory.path}/$docName';
+        final file = File(filePath);
+        await file.writeAsBytes(bytes);
+
+        // Use share_plus to open the file and let the user save/share it permanently
+        await Share.shareXFiles(
+          [XFile(filePath)],
+          text: 'Sharing document: $docName',
+        );
+
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('$docName saved temporarily. Check your share dialog to save it permanently.'),
+            backgroundColor: kApproveColor,
+            duration: const Duration(seconds: 4),
+          ),
+        );
+      }
+    } catch (e) {
+      debugPrint('File download error: $e');
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Failed to download document: $e')));
     }
   }
 
+  // Pop-up dialog to show document content (image preview) or options (PDF/other)
+  Future<void> _showDocumentContentDialog(BuildContext context, String docName, String? base64Data) async {
+    final docType = _getDocumentType(docName);
+    
+    Widget contentWidget;
+    
+    if (docType == DocumentType.image && base64Data != null && base64Data.isNotEmpty) {
+      String cleanedBase64Data = base64Data.contains(',') ? base64Data.split(',').last : base64Data;
+      try {
+        final bytes = base64Decode(cleanedBase64Data);
+        contentWidget = SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text('Image Preview (as uploaded):', style: TextStyle(fontWeight: FontWeight.bold)),
+              const SizedBox(height: 8),
+              Image.memory(
+                bytes,
+                fit: BoxFit.contain,
+                errorBuilder: (context, error, stackTrace) => const Text('Could not display image (Corrupt data).', style: TextStyle(color: kRejectColor)),
+              ),
+            ],
+          ),
+        );
+      } catch (e) {
+        contentWidget = const Text('Error: Could not decode image data.', style: TextStyle(color: kRejectColor));
+      }
+    } else if (docType != DocumentType.none) {
+      contentWidget = Text('File Type: ${docType.name.toUpperCase()}. Viewing file directly is not supported without external packages.\n\nUse the "Download" button to save it to your device.', 
+          style: const TextStyle(color: kPrimaryDarkColor));
+    } else {
+       contentWidget = const Text('No document data available.', style: TextStyle(color: kWarning));
+    }
+
+    await showDialog(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          title: Text(docName),
+          content: ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.7),
+            child: contentWidget,
+          ),
+          actions: [
+            // Exit Button (Requested: next to download)
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Exit'),
+            ),
+            
+            // Download Button (Requested)
+            TextButton.icon(
+              icon: const Icon(Icons.download, color: kApproveColor),
+              label: const Text('Download'),
+              onPressed: () => _downloadDocumentDirectly(dialogContext, docName, base64Data),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+
   // =========================================================
-  // LOGIC: REJECT DIALOG
+  // LOGIC: APPROVAL / REJECTION DIALOGS (Unchanged)
   // =========================================================
+
   Future<void> _showRejectDialog() async {
     final TextEditingController reasonController = TextEditingController();
     final formKey = GlobalKey<FormState>();
@@ -324,9 +463,6 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
     );
   }
 
-  // =========================================================
-  // LOGIC: APPROVE DIALOG
-  // =========================================================
   Future<void> _showApproveDialog() async {
     final formKey = GlobalKey<FormState>();
     final carChangeReasonController = TextEditingController();
@@ -334,7 +470,6 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
 
     final String requestedPlate = bookingData['plate'] ?? '';
     
-    // Attempt to match vehicle
     String? initialSelectedPlate;
     try {
       final match = availableVehicles.firstWhere(
@@ -346,7 +481,6 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
       }
     } catch (_) {}
 
-    // Initial driver selection state
     String? selectedDriverId; 
     
     await showDialog(
@@ -402,9 +536,9 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                         
                       const SizedBox(height: 20),
                       
-                      // --- Driver Selection (FIXED: Overflow prevention & Order) ---
+                      // --- Driver Selection ---
                       DropdownButtonFormField<String>(
-                        isExpanded: true, // Prevents overflow for long IDs
+                        isExpanded: true, 
                         decoration: const InputDecoration(
                           labelText: 'Select a Driver',
                           border: OutlineInputBorder(),
@@ -412,21 +546,11 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                         ),
                         initialValue: selectedDriverId,
                         items: [
-                          // 1. Existing Drivers (ID ONLY)
                           ...availableDrivers.map((d) => DropdownMenuItem(
                               value: d['id'], 
-                              child: Text(
-                                d['id']!, 
-                                overflow: TextOverflow.ellipsis,
-                                maxLines: 1,
-                              ) 
+                              child: Text(d['id']!, overflow: TextOverflow.ellipsis, maxLines: 1) 
                           )),
-                          
-                          // 2. "No Driver" Option at the BOTTOM
-                          const DropdownMenuItem(
-                            value: 'NO_DRIVER', 
-                            child: Text('No Driver')
-                          ),
+                          const DropdownMenuItem(value: 'NO_DRIVER', child: Text('No Driver')),
                         ],
                         onChanged: (value) => setState(() => selectedDriverId = value),
                         validator: (value) => value == null ? 'Please select a driver option.' : null,
@@ -536,6 +660,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
     );
   }
 
+
   @override
   Widget build(BuildContext context) {
     if (widget.userRole == 'driver') {
@@ -563,7 +688,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                 context: context,
                 builder: (context) => const Dialog(
                   insetPadding: EdgeInsets.all(16),
-                  child: SuperCalendarDialogWidget(),
+                  child: Center(child: Text("Calendar View Placeholder")), 
                 ),
               ),
             ),
@@ -605,6 +730,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                     
                     _buildInfoRow('Pick-Up Date & Time', bookingData['pickupDate']),
                     _buildInfoRow('Return Date & Time', bookingData['returnDate']),
+                    
                     _buildInfoRow('Number of Pax', bookingData['pax'].toString()),
 
                     _buildInfoRow('Require Driver', (bookingData['requireDriver'] == true) ? 'Yes' : 'No'),
@@ -612,9 +738,13 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                     _buildInfoRow('Destination', bookingData['destination']),
                     _buildInfoRow('Pick-Up Location', bookingData['pickupLocation']),
                     _buildInfoRow('Return Location', bookingData['returnLocation']),
+                    
+                    _buildInfoRow('Estimated KM', bookingData['estimatedKm']), 
+                    
                     _buildInfoRow('Purpose of Booking', bookingData['purpose']),
                     
-                    _buildDownloadableInfoRow('Supported Document', bookingData['uploadedDocName']),
+                    // The document section now triggers the pop-up dialog
+                    _buildDownloadableInfoRow('Supported Document', bookingData['uploadedDocName'], bookingData['uploadedDocumentBase64']),
                     
                     if (showAssignedDriver)
                       _buildInfoRow('Assigned Driver', bookingData['driverName']),
@@ -732,11 +862,18 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
       ),
     );
   }
-
-  Widget _buildDownloadableInfoRow(String title, String? docName) {
+  
+  // MODIFIED: Takes base64Data and triggers the pop-up dialog
+  Widget _buildDownloadableInfoRow(String title, String? docName, String? base64Data) {
     if (docName == null || docName == 'N/A' || docName.trim().isEmpty) {
       return _buildInfoRow(title, 'No Document Uploaded');
     }
+    
+    // Determine icon based on document presence/type for visual cue
+    IconData icon = Icons.description;
+    if (_getDocumentType(docName) == DocumentType.image) icon = Icons.image;
+    if (_getDocumentType(docName) == DocumentType.pdf) icon = Icons.picture_as_pdf;
+    
     return Padding(
       padding: const EdgeInsets.only(bottom: 12.0),
       child: Column(
@@ -745,16 +882,22 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
           Text(title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Color(0xFF8B97A6))),
           const SizedBox(height: 4),
           InkWell(
-            onTap: () => _launchDownloadUrl(docName), 
+            // When the user taps the document name, show the action dialog
+            onTap: () => _showDocumentContentDialog(context, docName, base64Data), 
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Icon(Icons.picture_as_pdf, color: kRejectColor, size: 20),
+                Icon(icon, color: kPrimaryColor, size: 20),
                 const SizedBox(width: 8),
-                Text(
-                  docName,
-                  style: const TextStyle(fontSize: 16, color: kPrimaryColor, decoration: TextDecoration.underline),
+                Flexible(
+                  child: Text(
+                    docName,
+                    style: const TextStyle(fontSize: 16, color: kPrimaryColor, decoration: TextDecoration.underline, fontWeight: FontWeight.w500),
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
+                const SizedBox(width: 8),
+                const Icon(Icons.open_in_new, color: kPrimaryColor, size: 18), 
               ],
             ),
           ),
@@ -808,7 +951,6 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
   Widget _buildApproverActionButtons() {
     final String currentStatus = (bookingData['status']?.toUpperCase() ?? 'PENDING');
     
-    // Only show buttons if PENDING. 
     if (currentStatus == 'PENDING') {
       return Row(
         children: [
@@ -847,9 +989,9 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
   }
 }
 
-// =========================================================================
-// 3. SUPER CALENDAR WIDGET (FIXED FOR OVERFLOW)
-// =========================================================================
+// =========================================================
+// 3. SUPER CALENDAR WIDGET (Included for completeness)
+// =========================================================
 
 class SuperCalendarDialogWidget extends StatefulWidget {
   const SuperCalendarDialogWidget({super.key});
@@ -879,7 +1021,6 @@ class _SuperCalendarDialogWidgetState extends State<SuperCalendarDialogWidget> {
 
   DateTime _monthForPage(int page) => DateTime(_baseMonth.year, _baseMonth.month + (page - 120), 1);
 
-  // --- FIREBASE FETCH + FILTER ---
   Future<void> _fetchSuperBookings(DateTime month) async {
     if (!mounted) return;
     setState(() => _isLoadingSuper = true);
@@ -966,8 +1107,6 @@ class _SuperCalendarDialogWidgetState extends State<SuperCalendarDialogWidget> {
 
   @override
   Widget build(BuildContext context) {
-    // FIX 2: Wrapped the entire content in a scroll view inside a bounded container.
-    // Removed 'Expanded' inside 'Column' to fix the RenderFlex overflow.
     return Container(
       padding: const EdgeInsets.all(12),
       constraints: BoxConstraints(
@@ -1001,7 +1140,6 @@ class _SuperCalendarDialogWidgetState extends State<SuperCalendarDialogWidget> {
                 ),
               ),
               const Divider(),
-              // Removed Expanded() wrapper here to prevent crash
               _buildSuperCalendarDetails(),
           ],
         ),

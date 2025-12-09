@@ -2,8 +2,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '/AppBookingDetail.dart';
 import 'approval.dart';
-import 'dashboard2.dart';
-import 'main.dart';
+// import 'dashboard.dart'; // No longer needed for Approver dashboard flow
+import 'dashboard2.dart'; // Import for Vehicle Navigation
+import 'main.dart'; // Import for LoginPage
+// import 'Vbooking.dart'; // Removed: Only used for bottom navigation
+// import 'myBooking2.dart'; // Removed: Only used for bottom navigation
+import 'profile.dart'; // Still used for profile menu item
 
 // --- Brand Guideline Colors ---
 const Color kPrimaryColor = Color(0xFF007DC5);
@@ -17,8 +21,10 @@ class AppDash extends StatefulWidget {
 }
 
 class _AppDashState extends State<AppDash> with SingleTickerProviderStateMixin {
+  
+  // Removed: int _selectedIndex = 0; // State for Bottom Navigation
+  
   // ======================= REFINED DUMMY DATA =======================
-  // Added 'uploadedDocName' to ensure the detail page has complete information.
   final List<Map<String, dynamic>> pendingApprovals = const [
     {
       'icon': Icons.directions_car,
@@ -37,7 +43,7 @@ class _AppDashState extends State<AppDash> with SingleTickerProviderStateMixin {
       'pax': 4,
       'requireDriver': true,
       'status': 'PENDING',
-      'uploadedDocName': 'Client_Meeting_Agenda.pdf', // ADDED THIS FIELD
+      'uploadedDocName': 'Client_Meeting_Agenda.pdf', 
     },
     {
       'icon': Icons.directions_bus,
@@ -56,7 +62,7 @@ class _AppDashState extends State<AppDash> with SingleTickerProviderStateMixin {
       'pax': 25,
       'requireDriver': true,
       'status': 'PENDING',
-      'uploadedDocName': null, // Example with no document
+      'uploadedDocName': null, 
     },
     {
       'icon': Icons.local_taxi,
@@ -75,7 +81,7 @@ class _AppDashState extends State<AppDash> with SingleTickerProviderStateMixin {
       'pax': 2,
       'requireDriver': false,
       'status': 'PENDING',
-      'uploadedDocName': 'Product_Demo_Slides.pdf', // ADDED THIS FIELD
+      'uploadedDocName': 'Product_Demo_Slides.pdf', 
     },
   ];
   // ====================================================================
@@ -106,6 +112,8 @@ class _AppDashState extends State<AppDash> with SingleTickerProviderStateMixin {
     );
   }
 
+  // Removed: Bottom Navigation Bar Logic _onItemTapped
+
   @override
   Widget build(BuildContext context) {
     const double cardHeight = 88.0;
@@ -117,6 +125,7 @@ class _AppDashState extends State<AppDash> with SingleTickerProviderStateMixin {
 
     return Scaffold(
       backgroundColor: kBackgroundColor,
+      // Removed: bottomNavigationBar property entirely
       body: CustomScrollView(
         physics: const BouncingScrollPhysics(),
         slivers: [
@@ -126,17 +135,48 @@ class _AppDashState extends State<AppDash> with SingleTickerProviderStateMixin {
             pinned: true,
             stretch: true,
             systemOverlayStyle: SystemUiOverlayStyle.light,
-            // ============== MODIFICATION START ==============
-            // This line removes the back arrow that Flutter automatically adds.
             automaticallyImplyLeading: false,
-            // ============== MODIFICATION END ==============
+            // ============== MODIFICATION: Replaced Actions with Menu Button ==============
             actions: [
-              IconButton(
-                icon: const Icon(Icons.power_settings_new, color: Colors.white, size: 28),
-                tooltip: 'Log out',
-                onPressed: () => _confirmLogout(context),
+              PopupMenuButton<String>(
+                onSelected: (String result) {
+                  if (result == 'profile') {
+                    // Navigate to ProfileScreen
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (context) => const ProfileScreen()),
+                    );
+                  } else if (result == 'logout') {
+                    _confirmLogout(context);
+                  }
+                },
+                icon: const Icon(Icons.more_vert, color: Colors.white, size: 28),
+                tooltip: 'Menu',
+                itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
+                  const PopupMenuItem<String>(
+                    value: 'profile',
+                    child: Row(
+                      children: [
+                        Icon(Icons.person, color: kPrimaryColor),
+                        SizedBox(width: 8),
+                        Text('Profile'),
+                      ],
+                    ),
+                  ),
+                  PopupMenuItem<String>(
+                    value: 'logout',
+                    child: Row(
+                      children: [
+                        const Icon(Icons.power_settings_new, color: Colors.red),
+                        const SizedBox(width: 8),
+                        const Text('Logout', style: TextStyle(color: Colors.red)), // Logout text in red
+                      ],
+                    ),
+                  ),
+                ],
               ),
             ],
+            // ============================================================================
             flexibleSpace: FlexibleSpaceBar(
               stretchModes: const [StretchMode.zoomBackground, StretchMode.fadeTitle],
               background: Image.asset('assets/bangunan.jpg', fit: BoxFit.cover),
@@ -145,13 +185,10 @@ class _AppDashState extends State<AppDash> with SingleTickerProviderStateMixin {
               preferredSize: const Size.fromHeight(60),
               child: Container(
                 transform: Matrix4.translationValues(0.0, 30.0, 0.0),
-                child: CircleAvatar(
+                child: const CircleAvatar( // Removed inner CircleAvatar to fix redundancy
                   radius: 50,
                   backgroundColor: Colors.white,
-                  child: CircleAvatar(
-                    radius: 46,
-                    backgroundImage: const AssetImage('assets/profile.png'),
-                  ),
+                  backgroundImage: AssetImage('assets/profile.png'),
                 ),
               ),
             ),
