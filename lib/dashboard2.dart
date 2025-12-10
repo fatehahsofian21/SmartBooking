@@ -2,7 +2,8 @@ import 'package:flutter/material.dart';
 import 'Vbooking.dart';
 import 'myBooking2.dart';
 import 'dashboard.dart'; 
-import 'AppDash.dart'; // Import AppDash for role-based navigation
+import 'AppDash.dart'; // Import AppDash for Approver role
+import 'DriDash.dart'; // NEW: Import DriDash for Driver role
 import 'package:firebase_auth/firebase_auth.dart'; // Import for role checking
 
 // --- COLORS UPDATED TO FOLLOW GUIDELINES ---
@@ -199,8 +200,11 @@ class _Dashboard2ScreenState extends State<Dashboard2Screen> {
       
       // Determine the correct Home dashboard based on the logged-in user's role
       if (currentUserEmail.startsWith("approver@")) {
-        // FIX 2: Navigate to AppDash (Approver's Dashboard)
+        // Approver role
         targetScreen = const AppDash();
+      } else if (currentUserEmail.startsWith("driver@")) {
+        // FIX: Driver role now goes to dedicated DriDash
+        targetScreen = const DriDash(); 
       } else {
         // Default to the regular user dashboard for others
         targetScreen = const DashboardScreen();
@@ -219,7 +223,7 @@ class _Dashboard2ScreenState extends State<Dashboard2Screen> {
         MaterialPageRoute(builder: (_) => const VBookingPage()),
       );
     } else if (index == 3) { // My Booking (Index 3)
-      // Navigates to the approver's booking list (MyBooking2Page)
+      // Navigates to the approver/driver's booking list
       Navigator.push(
         context,
         MaterialPageRoute(builder: (_) => const MyBooking2Page()),

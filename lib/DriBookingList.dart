@@ -18,33 +18,44 @@ const Color kPhoneCallColor = Color(0xFF28a745);
 
 // --- Utility: Driver Actions ---
 class DriverActions {
-  static const String adminPhoneNumber = '03-22221111'; // Dummy Admin
-  static const String dummyRequesterNumber = '012-3456789'; // Dummy Requester
+  static const String adminPhoneNumber = '03-22221111'; // Dummy Admin (Hardcoded)
+  static const String dummyRequesterNumber = '012-3456789'; // Dummy Requester fallback
 
-  static Future<void> callNumber(String phoneNumber) async {
+  static Future<void> callNumber(BuildContext context, String phoneNumber, String targetName) async {
     final String cleanNumber = phoneNumber.replaceAll(RegExp(r'[^0-9+]'), '');
     final Uri launchUri = Uri(scheme: 'tel', path: cleanNumber);
 
+    // Placeholder for "navigate to phone call log"
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Calling $targetName at $cleanNumber... (Navigating to log is placeholder)'),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+    debugPrint('Simulating call to $targetName: $cleanNumber');
+
     try {
-      if (await canLaunchUrl(launchUri)) {
-        await launchUrl(launchUri);
+      if (await launchUrl(launchUri)) {
+        // Successful launch (user is now in dialer)
       } else {
         debugPrint('Could not launch dialer for $cleanNumber');
+        // Optionally show an error
       }
     } catch (e) {
       debugPrint('Error launching phone call: $e');
     }
   }
 
-  static Future<void> callRequester(String phoneNumber) async {
+  static Future<void> callRequester(BuildContext context, String phoneNumber) async {
+    // FIX: If the fetched phone number is not available, use the dummy fallback.
     String numberToCall = (phoneNumber == 'N/A' || phoneNumber.isEmpty) 
         ? dummyRequesterNumber 
         : phoneNumber;
-    await callNumber(numberToCall);
+    await callNumber(context, numberToCall, 'Requester');
   }
 
-  static Future<void> callAdmin() async {
-    await callNumber(adminPhoneNumber);
+  static Future<void> callAdmin(BuildContext context) async {
+    await callNumber(context, adminPhoneNumber, 'Admin');
   }
 }
 
@@ -56,7 +67,8 @@ class DriBookingListPage extends StatefulWidget {
 }
 
 class _DriBookingListPageState extends State<DriBookingListPage> {
-  final int _currentIndex = 0;
+  // Current page is Assigned Trip (index 1 in the new, swapped order)
+  final int _currentIndex = 1; 
   String? currentDriverId;
 
   @override
@@ -79,16 +91,16 @@ class _DriBookingListPageState extends State<DriBookingListPage> {
 
     switch (index) {
       case 0: 
-        break; // Current
-      case 1: 
         Navigator.pushReplacement(context, MaterialPageRoute(builder: (context) => const DriDash()));
-        break;
+        break; // Home
+      case 1: 
+        break; // Current page (Assigned Trip)
       case 2: 
         Navigator.pushReplacement(
             context, 
             MaterialPageRoute(builder: (context) => const DriHistoryPage())
         );
-        break;
+        break; // History
     }
   }
 
@@ -116,6 +128,74 @@ class _DriBookingListPageState extends State<DriBookingListPage> {
     }
     return false;
   }
+  
+  // START FIX: Helper to fetch user data and enrich trip list
+  Future<List<Map<String, dynamic>>> _fetchTripsWithUserDetails(List<QueryDocumentSnapshot> activeDocs) async {
+    // Extract unique user IDs from active documents
+    final userIds = activeDocs.map((doc) => (doc.data() as Map<String, dynamic>)['userId'] as String?).where((id) => id != null && id.isNotEmpty).toSet().toList();
+    
+    Map<String, Map<String, dynamic>> userDetailsMap = {};
+
+    // Batch fetch user data (optimized for multiple IDs using 'whereIn')
+    if (userIds.isNotEmpty) {
+      const int chunkSize = 10;
+      for (var i = 0; i < userIds.length; i += chunkSize) {
+        final subList = userIds.sublist(i, i + chunkSize > userIds.length ? userIds.length : i + chunkSize);
+        
+        final userSnap = await FirebaseFirestore.instance
+            .collection('user')
+            .where(FieldPath.documentId, whereIn: subList)
+            .get();
+
+        for (var uDoc in userSnap.docs) {
+          userDetailsMap[uDoc.id] = uDoc.data() as Map<String, dynamic>;
+        }
+      }
+    }
+
+    // Map booking data and merge with fetched user details
+    final List<Map<String, dynamic>> allMappedTrips = activeDocs.map((doc) {
+      final data = doc.data() as Map<String, dynamic>;
+      
+      String userId = data['userId'] ?? '';
+      if (userId.isEmpty && doc.reference.parent.parent != null) {
+        userId = doc.reference.parent.parent!.id;
+      }
+      
+      final userData = userDetailsMap[userId];
+      
+      String status = (data['status'] ?? 'ASSIGNED').toString().toUpperCase();
+      if (status == 'APPROVED') status = 'ASSIGNED'; 
+
+      // Use fetched user data for name and phone number
+      final requesterName = userData?['name'] ?? 'N/A';
+      // FIX: Get phone number from user document, fallback to 'N/A'
+      final requesterPhone = userData?['phoneNumber'] ?? 'N/A'; 
+      
+      return {
+        'docId': doc.id,
+        'bookingId': data['bookingId'] ?? 'N/A',
+        'userId': userId,
+        'requester': requesterName, 
+        'requesterPhone': requesterPhone, // <-- FIXED PHONE NUMBER SOURCE
+        'model': data['vehicleModel'] ?? 'N/A',
+        'plate': data['vehiclePlate'] ?? 'N/A',
+        'pickupDate': _formatDateForDisplay(data['pickupDateTime']),
+        'returnDate': _formatDateForDisplay(data['returnDateTime']),
+        'rawPickupDate': data['pickupDateTime'],
+        'destination': data['destination'] ?? 'N/A',
+        'pickupLocation': data['pickupLocation'] ?? 'N/A',
+        'status': status,
+        'pax': data['pax'] ?? 0,
+        'driverName': data['driverName'] ?? 'Me',
+        // Keep original data for details page
+        ...data
+      };
+    }).toList();
+    
+    return allMappedTrips;
+  }
+  // END FIX
 
   @override
   Widget build(BuildContext context) {
@@ -147,95 +227,78 @@ class _DriBookingListPageState extends State<DriBookingListPage> {
           final docs = snapshot.data?.docs ?? [];
           
           // 1. Filter for Active Trips (Assigned/Approved)
-          final activeTrips = docs.where((doc) {
+          final activeDocs = docs.where((doc) {
             final data = doc.data() as Map<String, dynamic>;
             final status = (data['status'] ?? '').toString().toUpperCase();
             return status == 'ASSIGNED' || status == 'APPROVED';
           }).toList();
 
-          // 2. Map the data
-          final List<Map<String, dynamic>> allMappedTrips = activeTrips.map((doc) {
-            final data = doc.data() as Map<String, dynamic>;
-            
-            String uid = data['userId'] ?? '';
-            if (uid.isEmpty && doc.reference.parent.parent != null) {
-              uid = doc.reference.parent.parent!.id;
-            }
-
-            String status = (data['status'] ?? 'ASSIGNED').toString().toUpperCase();
-            if (status == 'APPROVED') status = 'ASSIGNED'; 
-
-            return {
-              'docId': doc.id,
-              'bookingId': data['bookingId'] ?? 'N/A',
-              'userId': uid,
-              'requester': 'Loading...', 
-              'model': data['vehicleModel'] ?? 'N/A',
-              'plate': data['vehiclePlate'] ?? 'N/A',
-              'pickupDate': _formatDateForDisplay(data['pickupDateTime']),
-              'returnDate': _formatDateForDisplay(data['returnDateTime']),
-              'rawPickupDate': data['pickupDateTime'],
-              'destination': data['destination'] ?? 'N/A',
-              'pickupLocation': data['pickupLocation'] ?? 'N/A',
-              'requesterPhone': data['requesterPhone'] ?? 'N/A',
-              'status': status,
-              'pax': data['pax'] ?? 0,
-              'driverName': data['driverName'] ?? 'Me',
-              // Keep original data for details page
-              ...data
-            };
-          }).toList();
-
-          // 3. Stats Calculation
-          final int totalUpcoming = allMappedTrips.length;
-          
-          // 4. FILTER: Keep ONLY today's trips for the main list
-          final List<Map<String, dynamic>> todayTrips = allMappedTrips
-              .where((t) => _isToday(t['rawPickupDate']))
-              .toList();
-          
-          final int todayCount = todayTrips.length;
-
-          return ListView(
-            physics: const BouncingScrollPhysics(),
-            children: [
-              // --- Stats Row ---
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-                child: Row(
-                  children: [
-                    Expanded(child: _StatCard(count: todayCount, label: 'Trips Today', color: kAssignedColor)),
-                    const SizedBox(width: 16),
-                    Expanded(child: _StatCard(count: totalUpcoming, label: 'Total Assigned', color: Colors.orange.shade700)),
-                  ],
-                ),
-              ),
+          // 2. Use FutureBuilder to wait for the enriched trip list
+          return FutureBuilder<List<Map<String, dynamic>>>(
+            // FIX: Call the new helper function to fetch user details
+            future: _fetchTripsWithUserDetails(activeDocs), 
+            builder: (context, userDetailsSnapshot) {
+              if (userDetailsSnapshot.connectionState == ConnectionState.waiting) {
+                // Show loading while fetching user details
+                return const Center(child: CircularProgressIndicator()); 
+              }
+              if (userDetailsSnapshot.hasError) {
+                return Center(child: Text('Error loading user details: ${userDetailsSnapshot.error}'));
+              }
               
-              // --- List of Cards (TODAY ONLY) ---
-              // If todayTrips is empty, show empty message (no cards).
-              todayTrips.isEmpty
-                  ? Container(
-                      padding: const EdgeInsets.all(32),
-                      alignment: Alignment.center,
-                      child: Column(
-                        children: [
-                          Icon(Icons.event_busy, size: 50, color: Colors.grey.shade300),
-                          const SizedBox(height: 10),
-                          const Text('No trips scheduled for today.', style: TextStyle(color: Colors.grey, fontSize: 16)),
-                        ],
-                      ),
-                    )
-                  : ListView.builder(
-                      shrinkWrap: true,
-                      physics: const NeverScrollableScrollPhysics(),
-                      padding: const EdgeInsets.symmetric(vertical: 8.0),
-                      itemCount: todayTrips.length,
-                      itemBuilder: (context, index) {
-                        return _TripAssignmentCard(trip: todayTrips[index]);
-                      },
+              final allMappedTrips = userDetailsSnapshot.data ?? [];
+
+              // 3. Stats Calculation
+              final int totalUpcoming = allMappedTrips.length;
+              
+              // 4. FILTER: Keep ONLY today's trips for the main list
+              final List<Map<String, dynamic>> todayTrips = allMappedTrips
+                  .where((t) => _isToday(t['rawPickupDate']))
+                  .toList();
+              
+              final int todayCount = todayTrips.length;
+
+              return ListView(
+                physics: const BouncingScrollPhysics(),
+                children: [
+                  // --- Stats Row ---
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+                    child: Row(
+                      children: [
+                        Expanded(child: _StatCard(count: todayCount, label: 'Trips Today', color: kAssignedColor)),
+                        const SizedBox(width: 16),
+                        Expanded(child: _StatCard(count: totalUpcoming, label: 'Total Assigned', color: Colors.orange.shade700)),
+                      ],
                     ),
-              const SizedBox(height: 16),
-            ],
+                  ),
+                  
+                  // --- List of Cards (TODAY ONLY) ---
+                  todayTrips.isEmpty
+                      ? Container(
+                          padding: const EdgeInsets.all(32),
+                          alignment: Alignment.center,
+                          child: Column(
+                            children: [
+                              Icon(Icons.event_busy, size: 50, color: Colors.grey.shade300),
+                              const SizedBox(height: 10),
+                              const Text('No trips scheduled for today.', style: TextStyle(color: Colors.grey, fontSize: 16)),
+                            ],
+                          ),
+                        )
+                      : ListView.builder(
+                          shrinkWrap: true,
+                          physics: const NeverScrollableScrollPhysics(),
+                          padding: const EdgeInsets.symmetric(vertical: 8.0),
+                          itemCount: todayTrips.length,
+                          itemBuilder: (context, index) {
+                            return _TripAssignmentCard(trip: todayTrips[index]);
+                          },
+                        ),
+                  const SizedBox(height: 16),
+                ],
+              );
+            },
           );
         },
       ),
@@ -247,16 +310,16 @@ class _DriBookingListPageState extends State<DriBookingListPage> {
         unselectedItemColor: Colors.white70,
         type: BottomNavigationBarType.fixed,
         items: const [
-          BottomNavigationBarItem(icon: Icon(Icons.navigation_rounded), label: 'Assigned Trip'),
-          BottomNavigationBarItem(icon: Icon(Icons.home_rounded), label: 'Home'),
-          BottomNavigationBarItem(icon: Icon(Icons.history_rounded), label: 'History'),
+          BottomNavigationBarItem(icon: Icon(Icons.home_rounded), label: 'Home'), // Index 0
+          BottomNavigationBarItem(icon: Icon(Icons.navigation_rounded), label: 'Assigned Trip'), // Index 1
+          BottomNavigationBarItem(icon: Icon(Icons.history_rounded), label: 'History'), // Index 2
         ],
       ),
     );
   }
 }
 
-// --- STAT CARD ---
+// --- STAT CARD (UNCHANGED) ---
 class _StatCard extends StatelessWidget {
   final int count;
   final String label;
@@ -294,10 +357,11 @@ class _TripAssignmentCard extends StatelessWidget {
   void _onCallOptionSelected(BuildContext context, CallOption result, String requesterPhone) {
     switch (result) {
       case CallOption.requester:
-        DriverActions.callRequester(requesterPhone); 
+        // FIX: Now uses the correctly fetched/mapped requesterPhone
+        DriverActions.callRequester(context, requesterPhone); 
         break;
       case CallOption.admin:
-        DriverActions.callAdmin(); 
+        DriverActions.callAdmin(context); 
         break;
     }
   }
@@ -311,11 +375,12 @@ class _TripAssignmentCard extends StatelessWidget {
     final String model = trip['model'] ?? 'N/A';
     final String dateStr = trip['pickupDate'] ?? 'N/A';
     
-    // Phone Logic
+    // Phone Logic (Uses requesterPhone fetched from user profile)
     String rawPhone = trip['requesterPhone'] ?? '';
-    final String displayPhone = (rawPhone == 'N/A' || rawPhone.isEmpty) 
-        ? DriverActions.dummyRequesterNumber 
-        : rawPhone;
+    final bool hasRequesterNumber = rawPhone != 'N/A' && rawPhone.isNotEmpty;
+    final String displayPhone = hasRequesterNumber 
+        ? rawPhone 
+        : DriverActions.dummyRequesterNumber; // Fallback for display
 
     // Status Colors
     Color statusColor = kAssignedColor;
@@ -454,14 +519,16 @@ class _TripAssignmentCard extends StatelessWidget {
                   width: 48, 
                   height: 48,
                   child: PopupMenuButton<CallOption>(
-                    onSelected: (result) => _onCallOptionSelected(context, result, displayPhone),
+                    // Pass the actual rawPhone number to the handler
+                    onSelected: (result) => _onCallOptionSelected(context, result, rawPhone), 
                     itemBuilder: (BuildContext context) => <PopupMenuEntry<CallOption>>[
                       PopupMenuItem<CallOption>(
                         value: CallOption.requester,
                         child: ListTile(
                           leading: const Icon(Icons.phone, color: kPhoneCallColor),
                           title: const Text('Call Requester'),
-                          subtitle: Text(displayPhone),
+                          // Display the appropriate number/fallback for the menu item
+                          subtitle: Text(hasRequesterNumber ? rawPhone : 'N/A (Using Fallback)'),
                           contentPadding: EdgeInsets.zero,
                           dense: true,
                         ),

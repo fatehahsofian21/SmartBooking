@@ -6,6 +6,7 @@ import 'AppBookingDetail.dart'; // To navigate to details
 import 'dashboard2.dart'; // IMPORT THIS
 import 'main.dart'; // Needed for LoginPage navigation
 import 'DriBookingList.dart'; // <--- NEW IMPORT
+import 'profile.dart'; // <--- ADDED IMPORT for ProfileScreen
 
 // --- Brand Guideline Colors (Consistent with AppDash) ---
 const Color kPrimaryColor = Color(0xFF007DC5);
@@ -91,13 +92,47 @@ class _DriDashState extends State<DriDash> {
             stretch: true,
             automaticallyImplyLeading: false,
             systemOverlayStyle: SystemUiOverlayStyle.light,
+            // START MODIFICATION: Replace IconButton with PopupMenuButton
             actions: [
-              IconButton(
-                icon: const Icon(Icons.power_settings_new, color: Colors.white, size: 28),
-                tooltip: 'Log out',
-                onPressed: () => _confirmLogout(context),
+              PopupMenuButton<String>(
+                onSelected: (String result) {
+                  if (result == 'profile') {
+                    // Navigate to ProfileScreen
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (context) => const ProfileScreen()),
+                    );
+                  } else if (result == 'logout') {
+                    _confirmLogout(context);
+                  }
+                },
+                icon: const Icon(Icons.more_vert, color: Colors.white, size: 28),
+                tooltip: 'Menu',
+                itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
+                  const PopupMenuItem<String>(
+                    value: 'profile',
+                    child: Row(
+                      children: [
+                        Icon(Icons.person, color: kPrimaryColor),
+                        SizedBox(width: 8),
+                        Text('Profile'),
+                      ],
+                    ),
+                  ),
+                  PopupMenuItem<String>(
+                    value: 'logout',
+                    child: Row(
+                      children: [
+                        const Icon(Icons.power_settings_new, color: Colors.red),
+                        const SizedBox(width: 8),
+                        const Text('Logout', style: TextStyle(color: Colors.red)), // Logout text in red
+                      ],
+                    ),
+                  ),
+                ],
               ),
             ],
+            // END MODIFICATION
             flexibleSpace: FlexibleSpaceBar(
               stretchModes: const [StretchMode.zoomBackground, StretchMode.fadeTitle],
               background: Image.asset('assets/bangunan.jpg', fit: BoxFit.cover),

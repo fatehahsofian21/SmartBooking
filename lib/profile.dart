@@ -1,3 +1,5 @@
+// profile.dart
+
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -38,10 +40,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
     _fetchUserData();
   }
 
-  /**
-   * Helper function to convert an email address (e.g., john.doe@example.com) 
-   * into a display name (e.g., John Doe).
-   */
+  /// Helper function to convert an email address (e.g., john.doe@example.com) 
+  /// into a display name (e.g., John Doe).
   String _displayNameFromEmail(String email) {
     if (email.isEmpty || !email.contains('@')) {
       return 'User';

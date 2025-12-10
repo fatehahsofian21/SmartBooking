@@ -10,6 +10,8 @@ import 'package:url_launcher/url_launcher.dart';
 import 'Vbooking.dart'; 
 import 'dashboard2.dart'; 
 import 'dashboard.dart'; // NEW: Import for DashboardScreen
+import 'AppDash.dart'; // Import AppDash for Approver role
+import 'DriDash.dart'; // NEW: Import DriDash for Driver role
 
 // =========================================================
 // 1. BOOKING DATA MODEL
@@ -910,21 +912,39 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
     );
   }
 
-  // MODIFIED: Navigation logic for 4 items
+  // FIX APPLIED HERE: Logic gate for different accounts on 'Home' tap (index 0)
   void _onItemTapped(int index) {
     if (index == 3) return; // Do nothing if tapping the current screen (My Booking is now index 3)
 
     if (index == 0) { // Home (Index 0)
+      final currentUserEmail = FirebaseAuth.instance.currentUser?.email ?? '';
+      Widget targetScreen;
+      
+      // Determine the correct Home dashboard based on the logged-in user's role
+      if (currentUserEmail.startsWith("approver@")) {
+        // Approver role
+        targetScreen = const AppDash();
+      } else if (currentUserEmail.startsWith("driver@")) {
+        // FIX: Driver role now goes to dedicated DriDash
+        targetScreen = const DriDash(); 
+      } else {
+        // Default to the regular user dashboard for others
+        targetScreen = const DashboardScreen();
+      }
+      
+      // Navigate to the correct home screen and clear the navigation stack
       Navigator.of(context).pushAndRemoveUntil(
-        MaterialPageRoute(builder: (_) => const DashboardScreen()), // Navigate to dashboard.dart
-        (Route<dynamic> route) => false, // Clear all routes below DashboardScreen
+        MaterialPageRoute(builder: (_) => targetScreen), 
+        (Route<dynamic> route) => false, // Clear all routes below targetScreen
       );
     } else if (index == 1) { // Vehicle (Index 1)
+      // Navigating to another major screen, use pushReplacement to maintain the correct back stack
       Navigator.pushReplacement(
         context,
         MaterialPageRoute(builder: (_) => const Dashboard2Screen()),
       );
     } else if (index == 2) { // Book Vehicle (Index 2)
+      // Pushing a new screen over the top
       Navigator.push(
         context,
         MaterialPageRoute(builder: (_) => const VBookingPage()),
@@ -1025,7 +1045,6 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
     );
   }
 
-  // ... (Remainder of MyBooking2Page helper widgets: _buildCalendarToggle, _monthHeader, _weekHeader, _buildCalendarGrid, _monthGridSuper, _monthGridMy, _buildSuperCalendarDetails, _buildMyCalendarDetails, _calendarHeightForPage - THESE REMAIN UNCHANGED)
   Widget _buildCalendarToggle() {
     return Container(
       margin: const EdgeInsets.fromLTRB(12, 12, 12, 0),

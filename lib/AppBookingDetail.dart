@@ -6,11 +6,11 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:intl/intl.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:flutter/foundation.dart' show kIsWeb; 
-import 'package:share_plus/share_plus.dart'; // Added for sharing/saving
+import 'package:share_plus/share_plus.dart'; 
 
-// Conditional imports for mobile/desktop (where dart:io and path_provider are available)
+// Conditional imports for mobile/desktop
 import 'dart:io' if (dart.library.html) 'dart:typed_data'; 
-import 'package:path_provider/path_provider.dart' if (dart.library.html) 'package:path_provider/path_provider.dart';
+import 'package:path_provider/path_provider.dart' if (dart.library.html) 'package:path_provider.path_provider.dart';
 
 
 // =========================================================
@@ -73,7 +73,7 @@ const Color kApproveColor = Color(0xFF28a745);
 const Color kRejectColor = Color(0xFFdc3545);
 const Color kPending = Color(0xFFF39F21);
 const Color kWarning = Color(0xFFA82525);
-const Color kPrimaryDarkColor = Color.fromARGB(255, 24, 42, 94);
+const Color kPrimaryDarkColor = Color.fromARGB(255, 24, 42, 94); 
 const Color kBorder = Color(0xFFCFD6DE);
 const Color kCompletedColor = Color(0xFF17a2b8);
 
@@ -94,15 +94,17 @@ String _formatTimeFromObject(DateTime? dt) {
   return DateFormat('hh:mm a').format(dt);
 }
 
-enum CallOption { admin }
+enum CallOption { admin, requester } 
 
 class AppActions {
   static const String adminPhoneNumber = '0322221111';
 
   static Future<void> callNumber(String phoneNumber) async {
-    final String cleanNumber = phoneNumber.replaceAll(RegExp(r'[^0-9+]'), '');
+    // Ensures only digits and '+' are kept, handling common formats
+    final String cleanNumber = phoneNumber.replaceAll(RegExp(r'[^0-9+]'), ''); 
     final Uri launchUri = Uri(scheme: 'tel', path: cleanNumber);
     
+    // The tel scheme navigates to the phone log and pastes the number
     if (await canLaunchUrl(launchUri)) {
       await launchUrl(launchUri);
     } else {
@@ -142,6 +144,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
   
   String _requesterDisplayName = 'Loading...';
   String _requesterDepartment = 'Loading...';
+  String? _requesterPhoneNumber; 
 
   final List<Map<String, String>> availableVehicles = [
     {'plate': 'BNM7729', 'type': 'Car', 'model': 'Toyota Alphard'}, 
@@ -151,16 +154,55 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
     {'plate': 'ABC4567', 'type': 'Bus', 'model': 'Hino S\'elega'},  
   ];
 
-  final List<Map<String, String>> availableDrivers = [
-    {'id': 'p8esfUAUUoNdBko3DNGdm9uAPzu2'},
-  ];
+  
+  // ADDED dynamic driver list and loading state
+  List<Map<String, String>> _availableDrivers = [];
+  bool _isLoadingDrivers = true;
 
   @override
   void initState() {
     super.initState();
     _parseBookingData();
     _fetchRequesterDetails();
+    _fetchAvailableDrivers(); // ADDED: Fetch drivers
   }
+
+  // ADDED: Method to fetch drivers from Firestore
+  Future<void> _fetchAvailableDrivers() async {
+    if (!mounted) return;
+    try {
+      final QuerySnapshot driverSnapshot = await FirebaseFirestore.instance
+          .collection('user')
+          // Query for users with role 'driver' or 'driver_a'
+          .where('role', whereIn: ['driver', 'driver_a']) 
+          .get();
+
+      final List<Map<String, String>> drivers = [];
+      for (var doc in driverSnapshot.docs) {
+        final data = doc.data() as Map<String, dynamic>;
+        drivers.add({
+          'id': doc.id,
+          // Use 'name' field for display, fall back to a shortened ID
+          'name': data['name'] ?? 'Driver ${doc.id.substring(0, 6)}', 
+        });
+      }
+
+      if (mounted) {
+        setState(() {
+          _availableDrivers = drivers;
+          _isLoadingDrivers = false;
+        });
+      }
+    } catch (e) {
+      debugPrint("Error fetching available drivers: $e");
+      if (mounted) {
+        setState(() {
+          _isLoadingDrivers = false;
+        });
+      }
+    }
+  }
+
 
   Future<void> _fetchRequesterDetails() async {
     final String userId = bookingData['userId'] ?? '';
@@ -169,6 +211,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
       setState(() {
         _requesterDisplayName = 'Unknown User';
         _requesterDepartment = 'N/A';
+        _requesterPhoneNumber = null; 
       });
       return;
     }
@@ -184,11 +227,13 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
         setState(() {
           _requesterDisplayName = data['name'] ?? userId; 
           _requesterDepartment = data['department'] ?? 'N/A'; 
+          _requesterPhoneNumber = data['phoneNumber']; 
         });
       } else {
         setState(() {
           _requesterDisplayName = 'User Not Found ($userId)'; 
           _requesterDepartment = 'N/A';
+          _requesterPhoneNumber = null; 
         });
       }
     } catch (e) {
@@ -196,6 +241,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
       setState(() {
         _requesterDisplayName = userId;
         _requesterDepartment = 'Error loading';
+        _requesterPhoneNumber = null; 
       });
     }
   }
@@ -248,7 +294,20 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
   }
 
   void _onCallOptionSelected(BuildContext context, CallOption result) {
-    if (result == CallOption.admin) AppActions.callAdmin();
+    if (result == CallOption.admin) {
+      AppActions.callAdmin();
+    } else if (result == CallOption.requester) {
+      final String? number = _requesterPhoneNumber;
+      if (number != null && number.isNotEmpty) {
+        AppActions.callNumber(number);
+      } else {
+        // Show an error message if the number is not available
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Requester did not insert a phone number yet.'),
+          backgroundColor: kWarning,
+        ));
+      }
+    }
   }
   
   // =========================================================
@@ -390,7 +449,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
 
 
   // =========================================================
-  // LOGIC: APPROVAL / REJECTION DIALOGS (Unchanged)
+  // LOGIC: APPROVAL / REJECTION DIALOGS
   // =========================================================
 
   Future<void> _showRejectDialog() async {
@@ -464,6 +523,11 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
   }
 
   Future<void> _showApproveDialog() async {
+    if (_isLoadingDrivers) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Drivers are still loading... Please wait.')));
+      return;
+    }
+    
     final formKey = GlobalKey<FormState>();
     final carChangeReasonController = TextEditingController();
     final noDriverReasonController = TextEditingController();
@@ -536,7 +600,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                         
                       const SizedBox(height: 20),
                       
-                      // --- Driver Selection ---
+                      // --- Driver Selection (Updated to use _availableDrivers) ---
                       DropdownButtonFormField<String>(
                         isExpanded: true, 
                         decoration: const InputDecoration(
@@ -546,9 +610,9 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                         ),
                         initialValue: selectedDriverId,
                         items: [
-                          ...availableDrivers.map((d) => DropdownMenuItem(
+                          ..._availableDrivers.map((d) => DropdownMenuItem(
                               value: d['id'], 
-                              child: Text(d['id']!, overflow: TextOverflow.ellipsis, maxLines: 1) 
+                              child: Text('${d['name']} (${d['id']!.substring(0, 6)}...)', overflow: TextOverflow.ellipsis, maxLines: 1) // Display name and short ID
                           )),
                           const DropdownMenuItem(value: 'NO_DRIVER', child: Text('No Driver')),
                         ],
@@ -590,9 +654,16 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                         String userId = bookingData['userId'];
 
                         if (userId.isEmpty) throw "User ID missing";
+                        
+                        // Determine if a driver is assigned
+                        final bool isDriverAssigned = selectedDriverId != null && selectedDriverId != 'NO_DRIVER';
+                        
+                        // FIX: Always set the main booking status to 'APPROVED'
+                        const String finalStatus = 'APPROVED';
+
 
                         Map<String, dynamic> updateData = {
-                          'status': 'APPROVED',
+                          'status': finalStatus, // FIXED: Now always 'APPROVED'
                           'vehiclePlate': vehicleObj['plate'],
                           'vehicleModel': vehicleObj['model'],
                           'approvedBy': FirebaseAuth.instance.currentUser?.uid ?? 'Admin',
@@ -607,15 +678,44 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                         if (selectedDriverId == 'NO_DRIVER') {
                             updateData['noDriverReason'] = noDriverReasonController.text;
                         } else {
+                             // This is correct for the .update() on the original booking.
                              updateData['noDriverReason'] = FieldValue.delete();
                         }
 
+                        // 1. Update the original user booking
                         await FirebaseFirestore.instance
                             .collection('user')
                             .doc(userId)
                             .collection('bookings')
                             .doc(bookingId)
                             .update(updateData);
+
+                        // 2. Create document in the driver's assigned_trip subcollection (Status ASSIGNED for driver)
+                        if (isDriverAssigned) {
+                            // 2a. Create a base map from the original details
+                            Map<String, dynamic> assignedTripData = Map.from(widget.bookingDetails);
+                            
+                            // 2b. Apply the approval/assignment updates, but filter out FieldValue.delete()
+                            // This prevents the "FieldValue.delete() can only be used with update()" error on .set()
+                            Map<String, dynamic> updatesForDriver = Map.from(updateData);
+                            updatesForDriver.removeWhere((key, value) => value == FieldValue.delete());
+
+                            // 2c. Merge the filtered updates
+                            assignedTripData.addAll(updatesForDriver);
+                            
+                            // 2d. Ensure the status for the driver is explicitly ASSIGNED
+                            assignedTripData['status'] = 'ASSIGNED'; 
+                            assignedTripData['bookingId'] = bookingId; 
+                            
+                            await FirebaseFirestore.instance
+                                .collection('user')
+                                .doc(selectedDriverId!) 
+                                .collection('assigned_trip')
+                                .doc(bookingId) 
+                                .set(assignedTripData); 
+                        }
+                        // END OF LOGIC
+
 
                         if (mounted) {
                           Navigator.pop(dialogContext);
@@ -682,13 +782,15 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
         ),
         title: const Text('Booking Details', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
         actions: [
+            // RESTORED: Calendar icon now opens the SuperCalendarDialogWidget
             IconButton(
               icon: const Icon(Icons.calendar_month_outlined, color: Colors.white),
               onPressed: () => showDialog(
                 context: context,
                 builder: (context) => const Dialog(
                   insetPadding: EdgeInsets.all(16),
-                  child: Center(child: Text("Calendar View Placeholder")), 
+                  // Using the SuperCalendarDialogWidget here
+                  child: SuperCalendarDialogWidget(), 
                 ),
               ),
             ),
@@ -813,10 +915,37 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
     );
   }
 
+  // FIXED: Phone icon color is kPrimaryColor and fixed null safety issue.
   Widget _buildPhoneIconButton() {
+    final String? phoneNumber = _requesterPhoneNumber;
+    final bool hasRequesterNumber = phoneNumber != null && phoneNumber.trim().isNotEmpty;
+    // FIX APPLIED HERE: Use the local non-nullable variable 'phoneNumber' for the true branch
+    final String requesterNumberDisplay = hasRequesterNumber ? phoneNumber : 'N/A (Not set)';
+    
     return PopupMenuButton<CallOption>(
       onSelected: (result) => _onCallOptionSelected(context, result),
       itemBuilder: (BuildContext context) => <PopupMenuEntry<CallOption>>[
+        // Requester's Phone Number
+        PopupMenuItem<CallOption>(
+          value: CallOption.requester,
+          child: ListTile(
+            leading: const Icon(Icons.person),
+            title: const Text('Call Requester'),
+            // Display number or N/A with appropriate color
+            subtitle: Text(
+              requesterNumberDisplay, 
+              style: TextStyle(color: hasRequesterNumber ? kPrimaryColor : kRejectColor)
+            ),
+            // Add a call icon on the right if number is present
+            trailing: hasRequesterNumber ? const Icon(Icons.call, color: kApproveColor) : null,
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+          ),
+        ),
+        
+        const PopupMenuDivider(), 
+
+        // Admin Phone Number (Existing)
         PopupMenuItem<CallOption>(
           value: CallOption.admin,
           child: ListTile(
@@ -831,7 +960,8 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
       offset: const Offset(-20, 50), 
       child: Container(
         padding: const EdgeInsets.all(8),
-        child: Icon(Icons.phone_rounded, color: Colors.grey.shade400, size: 24),
+        // Icon color is always kPrimaryColor as an admin number is always available
+        child: const Icon(Icons.phone_rounded, color: kPrimaryColor, size: 24),
       ),
     );
   }
@@ -958,7 +1088,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
             child: ElevatedButton.icon(
               icon: const Icon(Icons.check_circle, size: 18),
               label: const Text('Approve'),
-              onPressed: _showApproveDialog,
+              onPressed: _isLoadingDrivers ? null : _showApproveDialog, // Disable if drivers are loading
               style: ElevatedButton.styleFrom(
                 backgroundColor: kApproveColor,
                 foregroundColor: Colors.white,
@@ -1021,11 +1151,13 @@ class _SuperCalendarDialogWidgetState extends State<SuperCalendarDialogWidget> {
 
   DateTime _monthForPage(int page) => DateTime(_baseMonth.year, _baseMonth.month + (page - 120), 1);
 
+  // MODIFIED: Filtered to only show 'APPROVED' or 'ASSIGNED' bookings
   Future<void> _fetchSuperBookings(DateTime month) async {
     if (!mounted) return;
     setState(() => _isLoadingSuper = true);
 
     try {
+      // Fetch all bookings across all users for the calendar view
       final snapshot = await FirebaseFirestore.instance
           .collectionGroup('bookings')
           .get(); 
@@ -1044,7 +1176,9 @@ class _SuperCalendarDialogWidgetState extends State<SuperCalendarDialogWidget> {
         if (dt == null || dt.month != month.month || dt.year != month.year) continue;
 
         final status = (data['status'] as String? ?? 'PENDING').toUpperCase();
-        if (status == 'REJECTED' || status == 'CANCELED') continue;
+        
+        // Filter to include only 'APPROVED' or 'ASSIGNED' bookings
+        if (status != 'APPROVED' && status != 'ASSIGNED') continue;
 
         validDocs.add(doc);
         final uid = data['userId'] as String?;
@@ -1053,6 +1187,7 @@ class _SuperCalendarDialogWidgetState extends State<SuperCalendarDialogWidget> {
 
       Map<String, dynamic> userDetails = {};
       if (userIds.isNotEmpty) {
+        // Firestore 'in' query supports up to 10 items, so chunking is necessary
         final chunks = userIds.toList();
         for (var i = 0; i < chunks.length; i += 10) {
            final end = (i + 10 < chunks.length) ? i + 10 : chunks.length;
@@ -1190,16 +1325,9 @@ class _SuperCalendarDialogWidgetState extends State<SuperCalendarDialogWidget> {
         double borderWidth = 1.0;
 
         if (hasBookings) {
-            final isPending = bookings.any((b) => b.booking.status == 'PENDING');
-            final isApproved = bookings.any((b) => b.booking.status == 'APPROVED' || b.booking.status == 'ASSIGNED');
-            
-            if (isPending) {
-                borderColor = kPending;
-                borderWidth = 2.0;
-            } else if (isApproved) {
-                borderColor = kPrimaryColor;
-                borderWidth = 2.0;
-            }
+            // Since we only fetch APPROVED or ASSIGNED bookings, the day will always be marked with a blue border.
+            borderColor = kPrimaryColor;
+            borderWidth = 2.0;
         }
         if (isSelected) {
             borderColor = kPrimaryColor;

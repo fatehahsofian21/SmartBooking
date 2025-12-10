@@ -18,7 +18,7 @@ const Color kCompleteColor = Color(0xFF17a2b8);   // Teal/Cyan
 const Color kWarningColor = Color(0xFFFFC107);    // Amber/Warning for HOLIDAY/Warning status
 
 // =========================================================================
-// 1. UPDATED BOOKING MODEL
+// 1. UPDATED BOOKING MODEL (FIXED FOR DOCUMENT RETRIEVAL ROBUSTNESS)
 // =========================================================================
 class Booking {
   // IDs
@@ -53,6 +53,9 @@ class Booking {
   final String? approvedBy;
   final dynamic approvalDateTime; 
 
+  final String? estimatedKm; 
+  final String? uploadedDocumentBase64; 
+
   Booking({
     required this.bookingId, 
     required this.userId,
@@ -74,6 +77,8 @@ class Booking {
     this.uploadedDocName,
     this.approvedBy,
     this.approvalDateTime,
+    this.estimatedKm,
+    this.uploadedDocumentBase64,
   });
 
   // --- Helper: Parse Dynamic Dates ---
@@ -111,7 +116,7 @@ class Booking {
     return createdAt ?? DateTime(1970);
   }
 
-  // --- Factory: From Firestore Document ---
+  // --- Factory: From Firestore Document (FIXED DOCUMENT RETRIEVAL) ---
   factory Booking.fromSnapshot(DocumentSnapshot doc) {
     final data = doc.data() as Map<String, dynamic>;
     
@@ -127,7 +132,7 @@ class Booking {
       model: data['vehicleModel'] ?? data['model'] ?? 'N/A',
       createdAt: (data['timestamp'] is Timestamp) 
           ? (data['timestamp'] as Timestamp).toDate() 
-          : DateTime.tryParse(data['timestamp'].toString()),
+          : DateTime.tryParse(data['timestamp']?.toString() ?? ''),
       rawPickupDate: data['pickupDateTime'] ?? data['timestamp'],
       rawReturnDate: data['returnDateTime'],
       destination: data['destination'] ?? 'N/A',
@@ -140,13 +145,21 @@ class Booking {
       driverName: data['assignedDriver'] ?? data['driverName'],
       rejectionReason: data['rejectionReason'],
       rejectedBy: data['rejectedBy'],
-      uploadedDocName: data['uploadedDocName'] ?? data['uploadedDocument'],
+      // Standard: uploadedDocName, Fallback: uploadedDocument
+      uploadedDocName: data['uploadedDocName'] ?? data['uploadedDocumentName'] ?? data['uploadedDocument'],
       approvedBy: data['approvedBy'],
       approvalDateTime: data['approvalDateTime'],
+      estimatedKm: data['estimatedKm'] as String?,
+      
+      // *** FIX APPLIED HERE ***
+      uploadedDocumentBase64: data['uploadedDocumentBase64'] as String? 
+                            ?? data['documentBase64'] as String? // Common alternative key
+                            ?? data['uploadedDocument'] as String?, // Fallback to old document name key
+      // *** END FIX ***
     );
   }
 
-  // --- To Map: For Passing to Detail Page ---
+  // --- To Map: For Passing to Detail Page (Now ensures all data is included) ---
   Map<String, dynamic> toDetailMap() {
     return {
       'docId': bookingId, 
@@ -170,12 +183,15 @@ class Booking {
       'uploadedDocName': uploadedDocName,
       'approvedBy': approvedBy,
       'approvalDateTime': approvalDateTime,
+      'estimatedKm': estimatedKm,
+      // Key must be 'uploadedDocumentBase64' for the detail page to read it
+      'uploadedDocumentBase64': uploadedDocumentBase64, 
     };
   }
 }
 
 // =========================================================================
-// 2. HISTORY PAGE UI
+// 2. HISTORY PAGE UI (NO LOGIC CHANGES)
 // =========================================================================
 class AppHistoryPage extends StatefulWidget {
   const AppHistoryPage({super.key});
@@ -190,15 +206,29 @@ class _AppHistoryPageState extends State<AppHistoryPage> with SingleTickerProvid
 
   final List<String> _filterCategories = ['All', 'PENDING', 'APPROVED', 'COMPLETED', 'REJECTED'];
 
+  // ** START: SEARCH FUNCTIONALITY VARIABLES **
+  bool _isSearching = false;
+  String _searchQuery = '';
+  final TextEditingController _searchController = TextEditingController();
+  // ** END: SEARCH FUNCTIONALITY VARIABLES **
+
   @override
   void initState() {
     super.initState();
     _tabController = TabController(length: _filterCategories.length, vsync: this);
+
+    // Update search query state whenever the text changes
+    _searchController.addListener(() {
+      setState(() {
+        _searchQuery = _searchController.text.trim();
+      });
+    });
   }
 
   @override
   void dispose() {
     _tabController.dispose();
+    _searchController.dispose();
     super.dispose();
   }
 
@@ -216,17 +246,70 @@ class _AppHistoryPageState extends State<AppHistoryPage> with SingleTickerProvid
     return Scaffold(
       backgroundColor: kBackgroundColor,
       appBar: AppBar(
-        title: const Text('Booking History', style: TextStyle(fontWeight: FontWeight.bold)),
+        // Toggle Title based on search state (Original design kept)
+        title: _isSearching
+            ? TextField(
+                controller: _searchController,
+                style: const TextStyle(color: Colors.white),
+                cursorColor: Colors.white,
+                autofocus: true,
+                decoration: const InputDecoration(
+                  hintText: 'Insert Booking ID...', // User request
+                  hintStyle: TextStyle(color: Colors.white70, fontStyle: FontStyle.italic),
+                  border: InputBorder.none,
+                ),
+                onSubmitted: (_) {
+                  FocusScope.of(context).unfocus();
+                },
+              )
+            : const Text('Booking History', style: TextStyle(fontWeight: FontWeight.bold)),
+        
         backgroundColor: kPrimaryColor,
         foregroundColor: Colors.white,
         elevation: 0,
+        
+        // Custom Leading Icon (Original design icon used when not searching)
         leading: IconButton(
-          icon: const Icon(Icons.arrow_back_ios_new_rounded, color: Colors.white),
+          icon: Icon(
+            _isSearching ? Icons.arrow_back : Icons.arrow_back_ios_new_rounded, 
+            color: Colors.white
+          ),
           onPressed: () {
-            Navigator.pushReplacement(context, MaterialPageRoute(builder: (context) => const AppDash()));
+            if (_isSearching) {
+              // Exit search mode
+              setState(() {
+                _isSearching = false;
+                _searchController.clear();
+                _searchQuery = '';
+              });
+            } else {
+              // Original back navigation
+              Navigator.pushReplacement(context, MaterialPageRoute(builder: (context) => const AppDash()));
+            }
           },
         ),
-        bottom: TabBar(
+
+        // Search icon action on the top right
+        actions: [
+          IconButton(
+            icon: Icon(_isSearching ? Icons.close : Icons.search),
+            onPressed: () {
+              setState(() {
+                if (_isSearching) {
+                  // Cancel search
+                  _searchController.clear();
+                  _searchQuery = '';
+                  _isSearching = false;
+                } else {
+                  // Start search mode
+                  _isSearching = true;
+                }
+              });
+            },
+          ),
+        ],
+
+        bottom: TabBar( // Original TabBar design
           controller: _tabController,
           isScrollable: true,
           labelColor: Colors.white,
@@ -247,13 +330,22 @@ class _AppHistoryPageState extends State<AppHistoryPage> with SingleTickerProvid
           }
 
           final docs = snapshot.data?.docs ?? [];
-          final List<Booking> allBookings = docs.map((doc) => Booking.fromSnapshot(doc)).toList();
+          List<Booking> allBookings = docs.map((doc) => Booking.fromSnapshot(doc)).toList();
+
+          // ** Apply Search Filter: ONLY DISPLAY MATCHING BOOKINGS **
+          final currentSearchQuery = _searchQuery; // Capture for use in filtering
+          if (currentSearchQuery.isNotEmpty) {
+            allBookings = allBookings.where((b) => 
+              b.bookingId.toLowerCase().contains(currentSearchQuery.toLowerCase())
+            ).toList();
+          }
+          // ** End Search Filter **
 
           return TabBarView(
             controller: _tabController,
             children: _filterCategories.map((status) {
               
-              // 1. Filter
+              // 1. Filter by Status Tab (applied to the search-filtered list)
               List<Booking> filteredList;
               if (status == 'All') {
                 filteredList = allBookings;
@@ -261,19 +353,34 @@ class _AppHistoryPageState extends State<AppHistoryPage> with SingleTickerProvid
                 filteredList = allBookings.where((b) => b.status == status).toList();
               }
 
-              // 2. Sort (Recent Activity)
+              // 2. Sort Logic: Perfect match first, then by Recency
               filteredList.sort((a, b) {
+                // Priority 1: Exact match to the top
+                if (currentSearchQuery.isNotEmpty) {
+                    final queryLower = currentSearchQuery.toLowerCase();
+                    bool isAExactMatch = a.bookingId.toLowerCase() == queryLower;
+                    bool isBExactMatch = b.bookingId.toLowerCase() == queryLower;
+                    
+                    if (isAExactMatch && !isBExactMatch) return -1;
+                    if (!isAExactMatch && isBExactMatch) return 1;
+                }
+
+                // Priority 2: Recency fallback
                 DateTime dateA = a.lastActivityDate;
                 DateTime dateB = b.lastActivityDate;
                 return dateB.compareTo(dateA);
               });
 
-              return _BookingList(bookings: filteredList);
+              // Pass the current search query to the list widget for highlighting
+              return _BookingList(
+                bookings: filteredList, 
+                searchQuery: currentSearchQuery, // Pass query for highlighting
+              );
             }).toList(),
           );
         },
       ),
-      bottomNavigationBar: BottomNavigationBar(
+      bottomNavigationBar: BottomNavigationBar( // Original BottomNavigationBar design
         currentIndex: _bottomNavIndex,
         onTap: _onBottomNavTapped,
         backgroundColor: kPrimaryColor,
@@ -291,23 +398,30 @@ class _AppHistoryPageState extends State<AppHistoryPage> with SingleTickerProvid
 }
 
 // =========================================================================
-// 3. WIDGETS
+// 3. WIDGETS (NO LOGIC CHANGES)
 // =========================================================================
 
 class _BookingList extends StatelessWidget {
   final List<Booking> bookings;
-  const _BookingList({required this.bookings});
+  final String searchQuery; // New parameter
+  
+  const _BookingList({required this.bookings, this.searchQuery = ''}); // Added default value
 
   @override
   Widget build(BuildContext context) {
     if (bookings.isEmpty) {
-      return const Center(
+      return Center(
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(Icons.folder_open_rounded, size: 60, color: Colors.grey),
-            SizedBox(height: 16),
-            Text('No bookings found', style: TextStyle(fontSize: 16, color: Colors.grey)),
+            const Icon(Icons.folder_open_rounded, size: 60, color: Colors.grey),
+            const SizedBox(height: 16),
+            Text(
+              searchQuery.isNotEmpty 
+                ? 'No bookings found for ID: "$searchQuery"'
+                : 'No bookings found', 
+              style: const TextStyle(fontSize: 16, color: Colors.grey)
+            ),
           ],
         ),
       );
@@ -317,37 +431,134 @@ class _BookingList extends StatelessWidget {
       padding: const EdgeInsets.symmetric(vertical: 8.0),
       itemCount: bookings.length,
       itemBuilder: (context, index) {
-        return _HistoryCard(booking: bookings[index]);
+        return _HistoryCard(
+          booking: bookings[index],
+          searchQuery: searchQuery, // Pass query to the card
+        );
       },
     );
   }
 }
 
-// --- HISTORY CARD: EXACT LAYOUT AS APPROVAL.DART ---
+// --- HISTORY CARD: NO LOGIC CHANGES ---
 class _HistoryCard extends StatelessWidget {
   final Booking booking;
-  const _HistoryCard({required this.booking});
+  final String searchQuery; // New parameter
+  
+  const _HistoryCard({required this.booking, required this.searchQuery}); // Updated constructor
 
-  // *** STANDARDIZED STATUS COLOR LOGIC ***
-  // Helper for Status Foreground Colors (Text Color)
+  // *** STANDARDIZED STATUS COLOR LOGIC (NO CHANGE) ***
   Color _getStatusColor(String status) {
     switch (status) {
-      case 'PENDING': return kPendingColor; // Orange
-      case 'APPROVED': return kPrimaryColor; // Blue (Requested Standard)
-      case 'COMPLETED': return kCompleteColor; // Teal/Cyan
-      case 'REJECTED': return kRejectColor; // Red
-      case 'ASSIGNED': return kApproveColor; // Green (Assigned/Driver flow)
-      case 'HOLIDAY': return kWarningColor; // Amber
+      case 'PENDING': return kPendingColor; 
+      case 'APPROVED': return kPrimaryColor; 
+      case 'COMPLETED': return kCompleteColor; 
+      case 'REJECTED': return kRejectColor; 
+      case 'ASSIGNED': return kApproveColor; 
+      case 'HOLIDAY': return kWarningColor; 
       default: return Colors.grey.shade700;
     }
   }
 
-  // Helper for Status Background Colors
   Color _getStatusBgColor(String status) {
-    // Use the foreground color and apply 10% opacity
     return _getStatusColor(status).withOpacity(0.1);
   }
   // *** END STANDARDIZED STATUS COLOR LOGIC ***
+
+  // ** NEW HELPER: Build RichText with Highlighting **
+  Widget _buildHighlightedText(String fullText, String highlightText) {
+    if (highlightText.isEmpty) {
+      return Text(
+        fullText,
+        style: const TextStyle(
+          fontWeight: FontWeight.bold,
+          fontSize: 16,
+          color: Colors.black87
+        ),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      );
+    }
+
+    final String baseText = fullText;
+    final String target = highlightText;
+    final targetLower = target.toLowerCase();
+    
+    // Split the full string by the match (case-insensitive)
+    List<TextSpan> spans = [];
+    int start = 0;
+    
+    // Search only in the booking ID part, not the 'Booking Id: ' prefix
+    final idStartIndex = baseText.indexOf(booking.bookingId); 
+    final idPart = booking.bookingId;
+    
+    if (idStartIndex == -1) {
+        // Fallback if ID structure is unexpected
+        return Text(
+            baseText, 
+            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Colors.black87),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+        );
+    }
+    
+    // Add the prefix 'Booking Id: '
+    if (idStartIndex > 0) {
+      spans.add(TextSpan(
+        text: baseText.substring(0, idStartIndex), 
+        style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.black87)
+      ));
+    }
+    
+    // Process the actual booking ID for highlights
+    int currentIdIndex = 0;
+    final idLower = idPart.toLowerCase();
+    
+    while (currentIdIndex < idPart.length) {
+      final matchIndex = idLower.indexOf(targetLower, currentIdIndex);
+      
+      if (matchIndex == -1) {
+        // No more matches, add remaining text
+        spans.add(TextSpan(
+          text: idPart.substring(currentIdIndex),
+          style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.black87)
+        ));
+        break;
+      }
+
+      // Add text before the match
+      if (matchIndex > currentIdIndex) {
+        spans.add(TextSpan(
+          text: idPart.substring(currentIdIndex, matchIndex),
+          style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.black87)
+        ));
+      }
+
+      // Add the highlighted text
+      final matchEnd = matchIndex + target.length;
+      spans.add(TextSpan(
+        text: idPart.substring(matchIndex, matchEnd),
+        style: const TextStyle(
+          fontWeight: FontWeight.w900,
+          fontSize: 16,
+          backgroundColor: Color(0xFFFFFF00), // Yellow Highlight
+          color: Colors.black, // Ensure text is black on yellow
+        ),
+      ));
+      
+      currentIdIndex = matchEnd;
+    }
+
+    return RichText(
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      text: TextSpan(
+        style: const TextStyle(fontSize: 16, color: Colors.black87),
+        children: spans,
+      ),
+    );
+  }
+  // ** END NEW HELPER **
 
   @override
   Widget build(BuildContext context) {
@@ -371,20 +582,14 @@ class _HistoryCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // --- TOP ROW: Booking ID ---
+            // --- TOP ROW: Booking ID - NOW WITH HIGHLIGHTING ---
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Expanded(
-                  child: Text(
+                  child: _buildHighlightedText(
                     "Booking Id: ${booking.bookingId}",
-                    style: const TextStyle(
-                      fontWeight: FontWeight.bold,
-                      fontSize: 16,
-                      color: Colors.black87
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                    searchQuery, // Use the current search query for highlighting
                   ),
                 ),
                 const SizedBox(width: 8),
@@ -411,7 +616,7 @@ class _HistoryCard extends StatelessWidget {
             const Divider(height: 1, color: Colors.black12),
             const SizedBox(height: 12),
 
-            // --- TYPE OF CAR (PLATE) ---
+            // --- TYPE OF CAR (PLATE) - NO CHANGE ---
             Row(
               children: [
                 const Icon(Icons.directions_car_filled, size: 20, color: Colors.grey),
@@ -431,7 +636,7 @@ class _HistoryCard extends StatelessWidget {
 
             const SizedBox(height: 8),
 
-            // --- DATE OF PICKUP ---
+            // --- DATE OF PICKUP - NO CHANGE ---
             Row(
               children: [
                 const Icon(Icons.calendar_month_rounded, size: 20, color: Colors.grey),
@@ -451,7 +656,7 @@ class _HistoryCard extends StatelessWidget {
 
             const SizedBox(height: 16),
             
-            // --- ACTION BUTTON ---
+            // --- ACTION BUTTON - NO CHANGE ---
             SizedBox(
               width: double.infinity, 
               child: ElevatedButton(

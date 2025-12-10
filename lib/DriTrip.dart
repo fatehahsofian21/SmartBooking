@@ -2,6 +2,8 @@
 
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart'; 
+// NEW: For fetching user details from Firebase
+import 'package:cloud_firestore/cloud_firestore.dart'; 
 // Assume these packages are added to your pubspec.yaml
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'dart:io' show Platform; // For platform-specific map URL
@@ -67,6 +69,9 @@ class _DriTripPageState extends State<DriTripPage> {
   // [MODIFIED] Start the trip at the 'arrivedAtPickup' stage
   TripStage _currentTripStage = TripStage.arrivedAtPickup; 
 
+  // NEW: State for dynamically fetched requester name
+  String _requesterName = 'Loading...';
+
   // RESTORED: LatLng Coordinates
   // --- DUMMY COORDINATES (Replace with actual geocoding of pickup/destination strings) ---
   final LatLng _initialPosition = const LatLng(3.1419, 101.6938); // Start/Driver's Location
@@ -77,6 +82,7 @@ class _DriTripPageState extends State<DriTripPage> {
   void initState() {
     super.initState();
     // [MODIFIED] Initial state is now set to 'arrivedAtPickup' 
+    _fetchRequesterName(); // NEW: Fetch requester name on load
   }
 
   @override
@@ -85,6 +91,37 @@ class _DriTripPageState extends State<DriTripPage> {
     _mapController?.dispose();
     super.dispose();
   }
+  
+  // NEW: Fetch requester name from Firebase User ID
+  Future<void> _fetchRequesterName() async {
+    final userId = widget.tripDetails['userId'];
+
+    if (userId == null || userId.toString().isEmpty) {
+      // Fallback to the requester field if userId is missing
+      if (mounted) setState(() => _requesterName = widget.tripDetails['requester'] ?? 'N/A');
+      return;
+    }
+
+    try {
+      final doc = await FirebaseFirestore.instance.collection('user').doc(userId).get();
+      
+      if (doc.exists && mounted) {
+        final data = doc.data();
+        setState(() {
+          // Prioritize 'name', then 'username', then fallback to the user document ID
+          _requesterName = data?['name'] ?? data?['username'] ?? doc.id;
+        });
+      } else if (mounted) {
+         // Fallback to original requester field if user doc is missing
+         setState(() => _requesterName = widget.tripDetails['requester'] ?? userId); 
+      }
+    } catch (e) {
+      // ignore: avoid_print
+      print('Error fetching requester name in DriTripPage: $e');
+      if (mounted) setState(() => _requesterName = widget.tripDetails['requester'] ?? 'N/A');
+    }
+  }
+
 
   // RESTORED: Utility to launch WhatsApp
   Future<void> _launchWhatsApp(String phoneNumber, String message) async {
@@ -114,22 +151,43 @@ class _DriTripPageState extends State<DriTripPage> {
     );
   }
 
-  // RESTORED: Function to launch external Google Maps for navigation
-  Future<void> _launchGoogleMapsNavigation(LatLng target) async {
+  // =========================================================
+  // NEW/MODIFIED: NAVIGATION LAUNCHERS
+  // =========================================================
+
+  // Helper to launch Waze for navigation
+  Future<void> _launchWaze(LatLng target) async {
+    final String lat = target.latitude.toString();
+    final String lng = target.longitude.toString();
+    // Use the ll parameter for coordinates and navigate=yes to start immediately
+    final String wazeUrl = 'waze://?ll=$lat,$lng&navigate=yes';
+    final Uri wazeUri = Uri.parse(wazeUrl);
+
+    if (await canLaunchUrl(wazeUri)) {
+      await launchUrl(wazeUri, mode: LaunchMode.externalApplication);
+    } else {
+      // Fallback for when Waze is not installed
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Waze app not found. Please select Google Maps or install Waze.')),
+      );
+    }
+  }
+
+  // Helper to launch Google Maps (or Apple Maps on iOS) for navigation
+  Future<void> _launchGoogleMaps_PlatformSpecific(LatLng target) async {
     final String lat = target.latitude.toString();
     final String lng = target.longitude.toString();
     
-    // Google Maps URL scheme for navigation
     String url = '';
     if (Platform.isAndroid) {
-      // Use Google Maps app on Android
-      url = 'google.navigation:q=$lat,$lng&mode=d'; // 'd' for driving mode
+      // Google Maps navigation deep link: d for driving
+      url = 'google.navigation:q=$lat,$lng&mode=d'; 
     } else if (Platform.isIOS) {
-      // Use Maps app on iOS
-      url = 'maps://?daddr=$lat,$lng&dirflg=d';
+      // iOS Apple Maps navigation deep link: dirflg=d for driving
+      url = 'maps://?daddr=$lat,$lng&dirflg=d'; 
     } else {
-      // Fallback for web/desktop
-      url = 'https://www.google.com/maps/dir/?api=1&destination=$lat,$lng';
+      // Web Fallback
+      url = 'https://www.google.com/maps/dir/?api=1&destination=$lat,$lng&travelmode=driving';
     }
 
     final Uri launchUri = Uri.parse(url);
@@ -138,15 +196,66 @@ class _DriTripPageState extends State<DriTripPage> {
       await launchUrl(launchUri, mode: LaunchMode.externalApplication);
     } else {
       // ignore: avoid_print
-      print('Could not launch map app for navigation to $lat,$lng. URL: $url');
+      print('Could not launch map app for navigation.');
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not start navigation. URL: $url')),
+        const SnackBar(content: Text('Could not start navigation. Please ensure a map app is installed.')),
       );
     }
   }
 
+  // Modal to let the driver choose the navigation app
+  void _showNavigationOptions(LatLng target, String destinationName) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (BuildContext context) {
+        return Padding(
+          padding: const EdgeInsets.all(20.0),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              const Text('Choose Navigation App', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: kPrimaryColor)),
+              const SizedBox(height: 8),
+              Text('Destination: $destinationName', style: const TextStyle(fontSize: 16, color: Colors.black87)),
+              const Divider(),
+              
+              // Waze Option
+              ListTile(
+                leading: const Icon(Icons.near_me_rounded, color: Colors.blue),
+                title: const Text('Waze', style: TextStyle(fontWeight: FontWeight.w600)),
+                subtitle: const Text('Start turn-by-turn navigation in Waze.'),
+                onTap: () {
+                  Navigator.pop(context);
+                  _launchWaze(target);
+                },
+              ),
+              
+              // Google Maps Option
+              ListTile(
+                leading: const Icon(Icons.map_rounded, color: Colors.green),
+                title: const Text('Google Maps / Apple Maps', style: TextStyle(fontWeight: FontWeight.w600)),
+                subtitle: Text('Start navigation in ${Platform.isIOS ? 'Apple Maps' : 'Google Maps'}.'),
+                onTap: () {
+                  Navigator.pop(context);
+                  _launchGoogleMaps_PlatformSpecific(target);
+                },
+              ),
+              
+              const SizedBox(height: 20),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  // =========================================================
+
   // [MODIFIED] Main button logic handler
   void _handleMainAction() {
+    final String destination = widget.tripDetails['destination'] ?? 'N/A';
+    
     setState(() {
       switch (_currentTripStage) {
         
@@ -159,9 +268,12 @@ class _DriTripPageState extends State<DriTripPage> {
           _currentTripStage = TripStage.enRouteToDestination;
           break;
         case TripStage.enRouteToDestination:
-          // Action: Start navigation to final destination (Uses LatLng target now)
-          _launchGoogleMapsNavigation(_destinationCoords);
-          // Next state: Arrived at final destination
+          // Action: Show navigation options to final destination
+          // MODIFIED: Call modal sheet here
+          _showNavigationOptions(_destinationCoords, destination); 
+          // After the driver selects, they will be taken to the map app.
+          // The state transition happens logically *after* they confirm they are navigating.
+          // For simplicity/UX, we transition the state right after launching the chooser.
           _currentTripStage = TripStage.arrivedAtDestination;
           break;
         case TripStage.arrivedAtDestination:
@@ -190,9 +302,9 @@ class _DriTripPageState extends State<DriTripPage> {
       case TripStage.arrivedAtPickup: // New effective starting state
         return {'text': 'ARRIVED AT PICKUP', 'color': Colors.blueGrey};
       case TripStage.enRouteToDestination:
-        return {'text': 'START NAVIGATION TO DESTINATION', 'color': kApproveColor};
+        return {'text': 'LAUNCH NAVIGATION TO DESTINATION', 'color': kApproveColor};
       case TripStage.arrivedAtDestination:
-        return {'text': 'COMPLETE TRIP', 'color': kCompletedColor};
+        return {'text': 'ARRIVED AT DESTINATION / COMPLETE TRIP', 'color': kCompletedColor};
       case TripStage.completed:
         return {'text': 'TRIP COMPLETED', 'color': Colors.grey};
     }
@@ -202,7 +314,8 @@ class _DriTripPageState extends State<DriTripPage> {
   @override
   Widget build(BuildContext context) {
     final String destination = widget.tripDetails['destination'] ?? 'N/A';
-    final String requester = widget.tripDetails['requester'] ?? 'N/A';
+    // MODIFIED: Use the state variable for the requester name
+    final String requester = _requesterName; 
     final String pickupLocation = widget.tripDetails['pickupLocation'] ?? 'N/A';
     // final String returnLocation = widget.tripDetails['returnLocation'] ?? 'N/A'; // No longer needed for display
     final String requesterPhone = widget.tripDetails['requesterPhone'] ?? 'N/A';
@@ -434,7 +547,10 @@ class _DriTripPageState extends State<DriTripPage> {
           Expanded(
             child: Text(
               value,
-              style: const TextStyle(color: Colors.black54),
+              style: TextStyle(
+                color: value == 'Loading...' ? Colors.grey : Colors.black54,
+                fontStyle: value == 'Loading...' ? FontStyle.italic : FontStyle.normal,
+              ),
               overflow: TextOverflow.ellipsis,
             ),
           ),
