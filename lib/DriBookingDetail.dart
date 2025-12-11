@@ -23,6 +23,26 @@ const Color kPrimaryDarkColor = Color.fromARGB(255, 24, 42, 94);
 const Color kBorder = Color(0xFFCFD6DE);
 const Color kCompletedColor = Color(0xFF17a2b8); 
 
+// Centralized helper function to determine status color
+Color _statusColor(String status) {
+  switch (status.toUpperCase()) {
+    case 'ASSIGNED':
+      return kPrimaryColor; // Assigned status typically uses primary color
+    case 'APPROVED':
+      return kApproveColor; 
+    case 'COMPLETED':
+      return kCompletedColor; 
+    case 'REJECTED':
+      return kRejectColor; 
+    case 'PENDING':
+      return kPending; 
+    case 'IN_PROGRESS':
+      return kWarning; // Use a warning color for ongoing trip
+    default:
+      return Colors.grey;
+  }
+}
+
 enum CallOption { requester, admin }
 enum DocumentType { image, pdf, other, none }
 
@@ -71,6 +91,7 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
   String _estimatedKm = 'N/A';
   String? _uploadedDocName;
   String? _uploadedDocumentBase64;
+  String? _requesterPhoneNumber; 
 
 
   @override
@@ -86,30 +107,166 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
         bookingData['requester'] != 'Loading...' && 
         bookingData['requester'] != '') {
       _displayRequesterName = bookingData['requester'];
+      _requesterPhoneNumber = bookingData['requesterPhone'];
     } else {
-      _fetchRequesterName();
+      _fetchRequesterDetails(); 
     }
   }
 
-  // --- Helper to fix Timestamp error ---
+  // --- Helper to fix Timestamp error and format date/time ---
   String? _formatTimestamp(dynamic item) {
     if (item == null) return null;
     
-    if (item is String) return item;
-    
+    DateTime? date;
+
     if (item is Timestamp) {
-      DateTime date = item.toDate();
-      // Format: YYYY-MM-DD • HH:MM
-      String datePart = "${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}";
-      String timePart = "${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}";
-      return "$datePart • $timePart";
+      date = item.toDate();
+    } else if (item is String) {
+      // FIX: Try to parse the string (like ISO 8601) into a DateTime object
+      date = DateTime.tryParse(item);
+    } 
+
+    if (date != null) {
+      // Format: D MMM yyyy (E) • hh:mm a matches the image: 26 Nov 2025 (Wed) • 12:00 PM
+      String day = date.day.toString(); // Non-padded day number
+      String month = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][date.month - 1];
+      String year = date.year.toString();
+      // Dart's weekday starts at 1 (Mon), so index 0 is Mon.
+      String weekday = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'][date.weekday - 1];
+      
+      String timeStr = _formatTime(date); 
+      
+      return "$day $month $year ($weekday) • $timeStr";
     }
 
+    // Fallback for unhandled types or unparseable strings
     return item.toString();
   }
+  
+  // Reusable time formatter for consistency
+  String _formatTime(DateTime dt) {
+    final hour = dt.hour % 12 == 0 ? 12 : dt.hour % 12;
+    final minute = dt.minute.toString().padLeft(2, "0");
+    final ampm = dt.hour >= 12 ? 'PM' : 'AM';
+    return '$hour:$minute $ampm';
+  }
 
-  // --- Uses Document ID if Name is missing ---
-  Future<void> _fetchRequesterName() async {
+  // =========================================================
+  // LOGIC FOR START TRIP BUTTON CONTROL
+  // =========================================================
+  
+  // Helper to safely get DateTime from dynamic input for comparison
+  DateTime? _getPickupDateTime() {
+    final item = bookingData['pickupDate'];
+    if (item == null) return null;
+
+    if (item is Timestamp) {
+      return item.toDate();
+    } else if (item is String) {
+      // Try to parse the string (like ISO 8601) into a DateTime object
+      return DateTime.tryParse(item);
+    }
+    return null;
+  }
+
+  // Logic to check if the trip is available to start (Today's date and not past time)
+  bool _canStartTrip() {
+    final currentStatus = (bookingData['status']?.toUpperCase() ?? 'N/A');
+    if (currentStatus != 'ASSIGNED' && currentStatus != 'APPROVED') {
+      return false;
+    }
+
+    final pickupDateTime = _getPickupDateTime();
+    if (pickupDateTime == null) return false;
+
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final pickupDateOnly = DateTime(pickupDateTime.year, pickupDateTime.month, pickupDateTime.day);
+
+    // 1. Check if the booking date is TODAY
+    if (pickupDateOnly != today) {
+      return false;
+    }
+    
+    // 2. Check if the booking time has passed (past time on today's date)
+    // Using a small buffer (e.g., 5 minutes) to consider it "passed" 
+    const Duration timeBuffer = Duration(minutes: 5); 
+    if (pickupDateTime.add(timeBuffer).isBefore(now)) {
+        return false;
+    }
+
+    return true;
+  }
+
+  // Helper to get the specific reason for not starting (for the error message)
+  String _getStartTripErrorReason() {
+    final currentStatus = (bookingData['status']?.toUpperCase() ?? 'N/A');
+    if (currentStatus != 'ASSIGNED' && currentStatus != 'APPROVED') {
+      return 'Status is $currentStatus. Trip must be ASSIGNED or APPROVED.';
+    }
+
+    final pickupDateTime = _getPickupDateTime();
+    if (pickupDateTime == null) return 'Error: Missing or invalid pickup date/time.';
+
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final pickupDateOnly = DateTime(pickupDateTime.year, pickupDateTime.month, pickupDateTime.day);
+    
+    if (pickupDateOnly != today) {
+      final formattedDate = '${pickupDateOnly.day}/${pickupDateOnly.month}/${pickupDateOnly.year}';
+      return 'Trip is scheduled for $formattedDate, not today.';
+    }
+
+    const Duration timeBuffer = Duration(minutes: 5); 
+    if (pickupDateTime.add(timeBuffer).isBefore(now)) {
+      final formattedTime = _formatTime(pickupDateTime); 
+      return 'Scheduled time ($formattedTime) has already passed. Call admin for more.';
+    }
+    
+    return 'Not Ready: Unknown Reason.'; 
+  }
+
+  // NEW METHOD: Show a modern AlertDialog for the error message
+  void _showStartTripErrorDialog(String reason) {
+    showDialog(
+      context: context,
+      builder: (BuildContext dialogContext) {
+        return AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15)),
+          title: Row(
+            children: [
+              const Icon(Icons.warning_rounded, color: kRejectColor),
+              const SizedBox(width: 8),
+              const Text('Cannot Start Trip', style: TextStyle(fontWeight: FontWeight.bold)),
+            ],
+          ),
+          content: Text(
+            'Reason: $reason\n\nPlease check the scheduled date/time. If this seems incorrect, kindly contact the admin.',
+            style: const TextStyle(fontSize: 15),
+          ),
+          actions: <Widget>[
+            TextButton(
+              child: const Text('Call Admin', style: TextStyle(color: kPrimaryColor, fontWeight: FontWeight.bold)),
+              onPressed: () {
+                Navigator.of(dialogContext).pop();
+                DriverActions.callAdmin();
+              },
+            ),
+            TextButton(
+              child: const Text('OK', style: TextStyle(color: kRejectColor)),
+              onPressed: () {
+                Navigator.of(dialogContext).pop();
+              },
+            ),
+          ],
+        );
+      },
+    );
+  }
+  // =========================================================
+
+  // --- Fetches User Details (Name and Phone) ---
+  Future<void> _fetchRequesterDetails() async {
     final userId = bookingData['userId'];
 
     if (userId == null || userId.toString().isEmpty) {
@@ -124,20 +281,34 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
         final data = doc.data();
         setState(() {
           _displayRequesterName = data?['name'] ?? data?['username'] ?? doc.id;
+          _requesterPhoneNumber = data?['phoneNumber']; 
         });
       } else if (mounted) {
-         setState(() => _displayRequesterName = userId);
+         setState(() {
+            _displayRequesterName = userId;
+            _requesterPhoneNumber = null;
+         });
       }
     } catch (e) {
-      debugPrint('Error fetching requester name: $e');
-      if (mounted) setState(() => _displayRequesterName = userId);
+      debugPrint('Error fetching requester details: $e');
+      if (mounted) {
+         setState(() {
+            _displayRequesterName = userId;
+            _requesterPhoneNumber = null;
+         });
+      }
     }
   }
 
   void _onCallOptionSelected(BuildContext context, CallOption result, String requesterPhone) {
     switch (result) {
       case CallOption.requester:
-        DriverActions.callRequester(requesterPhone);
+        // Check if phone number is available before attempting to call
+        if (requesterPhone.isNotEmpty && requesterPhone != 'N/A') {
+            DriverActions.callRequester(requesterPhone);
+        } else {
+            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Requester phone number is not available.')));
+        }
         break;
       case CallOption.admin:
         DriverActions.callAdmin();
@@ -146,7 +317,7 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
   }
   
   // =========================================================
-  // LOGIC: DOCUMENT ACTIONS
+  // LOGIC: DOCUMENT ACTIONS (Unchanged)
   // =========================================================
 
   DocumentType _getDocumentType(String? docName) {
@@ -276,31 +447,45 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
 
   // =========================================================
 
-  Widget _buildPhoneIconButton(String requesterPhone) {
+  Widget _buildPhoneIconButton() {
+    final String? requesterPhone = _requesterPhoneNumber;
     final String status = bookingData['status']?.toUpperCase() ?? 'N/A';
-    final bool canCallRequester = (status == 'ASSIGNED' || status == 'APPROVED' || status == 'IN_PROGRESS') && requesterPhone != 'N/A';
-    final Color iconColor = canCallRequester ? Colors.green.shade600 : Colors.grey.shade400;
+    // Only allow calling requester if they have a number AND the trip is active
+    final bool canCallRequester = (status == 'ASSIGNED' || status == 'APPROVED' || status == 'IN_PROGRESS') && (requesterPhone != null && requesterPhone.trim().isNotEmpty);
+    
+    final String requesterNumberDisplay = requesterPhone ?? 'N/A (Not set)';
+    final Color requesterColor = canCallRequester ? kPrimaryColor : Colors.grey.shade400; // BLUE for active, GRAY for inactive
 
     return PopupMenuButton<CallOption>(
-      onSelected: (result) => _onCallOptionSelected(context, result, requesterPhone),
+      onSelected: (result) => _onCallOptionSelected(context, result, requesterPhone ?? 'N/A'),
       itemBuilder: (BuildContext context) => <PopupMenuEntry<CallOption>>[
-        if (canCallRequester) 
-          PopupMenuItem<CallOption>(
-            value: CallOption.requester,
-            child: ListTile(
-              leading: const Icon(Icons.phone, color: kPrimaryColor),
-              title: const Text('Call Requester'),
-              subtitle: Text(requesterPhone),
-              contentPadding: EdgeInsets.zero,
-              dense: true,
+        // Requester's Phone Number
+        PopupMenuItem<CallOption>(
+          value: CallOption.requester,
+          enabled: canCallRequester,
+          child: ListTile(
+            leading: Icon(Icons.person, color: canCallRequester ? kPrimaryColor : Colors.grey),
+            title: const Text('Call Requester'),
+            subtitle: Text(
+              requesterNumberDisplay,
+              style: TextStyle(color: requesterColor)
             ),
+            trailing: canCallRequester ? const Icon(Icons.call, color: kApproveColor) : null,
+            contentPadding: EdgeInsets.zero,
+            dense: true,
           ),
+        ),
+        
+        const PopupMenuDivider(), 
+
+        // Admin Phone Number (Existing)
         PopupMenuItem<CallOption>(
           value: CallOption.admin,
           child: ListTile(
             leading: const Icon(Icons.support_agent, color: kRejectColor),
             title: const Text('Call Admin'),
             subtitle: const Text(DriverActions.adminPhoneNumber),
+            trailing: const Icon(Icons.call, color: kApproveColor),
             contentPadding: EdgeInsets.zero,
             dense: true,
           ),
@@ -317,7 +502,8 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
         ),
         child: Icon(
           Icons.phone_rounded,
-          color: iconColor,
+          // Icon color remains kPrimaryColor (Blue) as requested by user text
+          color: canCallRequester ? kPrimaryColor : Colors.grey.shade400,
           size: 24,
         ),
       ),
@@ -352,7 +538,6 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
   @override
   Widget build(BuildContext context) {
     final String currentStatus = (bookingData['status']?.toUpperCase() ?? 'N/A'); 
-    final bool showCallButton = (currentStatus == 'ASSIGNED' || currentStatus == 'APPROVED' || currentStatus == 'IN_PROGRESS'); 
     final bool showApprovalInfo = bookingData['approvedBy'] != null;
 
     final String? pickupDateSafe = _formatTimestamp(bookingData['pickupDate']);
@@ -382,7 +567,8 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
               Center(
                 child: Padding(
                   padding: const EdgeInsets.only(bottom: 20.0),
-                  child: _buildDriverHeader(pickupDateSafe, showCallButton),
+                  // REFINED: Use new header structure
+                  child: _buildDriverHeader(pickupDateSafe, currentStatus),
                 ),
               ),
               Container(
@@ -435,13 +621,19 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
     );
   }
   
-  Widget _buildDriverHeader(String? pickupDate, bool showCallIcon) {
-    final String safeDate = pickupDate ?? 'N/A • N/A';
-    
-    final dateParts = safeDate.split('•');
+  // REFINED: Now matches the requested visual style of the image and the user's color instruction.
+  Widget _buildDriverHeader(String? pickupDate, String? status) {
+    final dateParts = (pickupDate ?? 'N/A • N/A').split('•');
     final date = dateParts[0].trim();
     final time = dateParts.length > 1 ? dateParts[1].trim() : '';
     
+    // Matched variable name from image snippet
+    final String currentStatus = (status?.toUpperCase() ?? 'N/A');
+    final Color statusColor = _statusColor(currentStatus); // Calls the helper function
+
+    // Only show the phone icon if status is active/assigned
+    final bool showCallIcon = (currentStatus == 'ASSIGNED' || currentStatus == 'APPROVED' || currentStatus == 'IN_PROGRESS');
+
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(16),
@@ -450,29 +642,39 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: Colors.grey.shade300),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // 1. Date (Top, Bold, Primary Color)
+                Text(date, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: kPrimaryColor)),
+                const SizedBox(height: 4),
+                // 2. Time (Bottom, Subdued)
+                Text(time, style: TextStyle(fontSize: 16, color: Colors.grey[700])),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            // Aligned right for Status and Phone
             children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(date, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: kPrimaryColor)),
-                    const SizedBox(height: 4),
-                    Text(time, style: TextStyle(fontSize: 16, color: Colors.grey[700])),
-                  ],
+              // 3. Status Badge (Light background, Status text color)
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  // Light background color to match image
+                  color: Colors.grey.shade100, 
+                  borderRadius: BorderRadius.circular(6),
                 ),
+                child: Text(currentStatus, style: TextStyle(color: statusColor, fontSize: 12, fontWeight: FontWeight.bold)),
               ),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (showCallIcon) 
-                    _buildPhoneIconButton(bookingData['requesterPhone']?.toString() ?? 'N/A'),
-                ],
-              ),
+              const SizedBox(width: 8),
+              // 4. Phone Icon
+              if (showCallIcon) 
+                  _buildPhoneIconButton(), 
             ],
           ),
         ],
@@ -484,28 +686,54 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
     final String currentStatus = (bookingData['status']?.toUpperCase() ?? 'N/A');
     
     if (currentStatus == 'ASSIGNED' || currentStatus == 'APPROVED') {
-      // MODIFIED: Removed 'Reject' button and made 'Start Trip' full width
-      return SizedBox(
+      
+      // LOGIC: Check if trip can be started based on date/time
+      final bool canStart = _canStartTrip();
+      final String reason = _getStartTripErrorReason();
+      
+      final Widget startButton = SizedBox(
         width: double.infinity,
         child: ElevatedButton.icon(
           icon: const Icon(Icons.play_arrow_rounded, size: 18),
           label: const Text('Start Trip'),
-          onPressed: () {
+          onPressed: canStart ? () { // Only enable if canStart is true
             Navigator.push(
               context,
               MaterialPageRoute(
                 builder: (context) => DriTripPage(tripDetails: bookingData),
               ),
             );
-          },
+          } : null, // Set to null to truly disable the button
           style: ElevatedButton.styleFrom(
-            backgroundColor: kPrimaryColor,
+            backgroundColor: canStart ? kPrimaryColor : Colors.grey, // Grayed out if cannot start
             foregroundColor: Colors.white,
             padding: const EdgeInsets.symmetric(vertical: 14),
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            disabledBackgroundColor: Colors.grey, // Ensure grayed look on disabled
+            disabledForegroundColor: Colors.white,
           ),
         ),
       );
+
+      // Wrap the disabled button with a GestureDetector to show the error dialog on 'click'
+      if (!canStart) {
+        return Stack( 
+          children: [
+            startButton,
+            Positioned.fill(
+              child: GestureDetector(
+                onTap: () {
+                  // NEW: Call the modern pop-up method
+                  _showStartTripErrorDialog(reason); 
+                },
+                child: Container(color: Colors.transparent), // Invisible tap area
+              ),
+            ),
+          ],
+        );
+      }
+      
+      return startButton; // Return the enabled button directly
     }
     
     if (currentStatus == 'IN_PROGRESS') {
@@ -527,6 +755,8 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
     
     return const SizedBox.shrink();
   }
+  
+  // Remaining UI building methods (Unchanged)
   
   Widget _buildInfoRow(String title, String? value) {
     if (value == null || value == 'N/A' || value.trim().isEmpty) {

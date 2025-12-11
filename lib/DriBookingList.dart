@@ -15,6 +15,7 @@ const Color kBackgroundColor = Color(0xFFF5F5F5);
 const Color kAssignedColor = Color(0xFF007DC5); 
 const Color kCompletedColor = Color(0xFF28a745);
 const Color kPhoneCallColor = Color(0xFF28a745); 
+const Color kRejectColor = Color(0xFFdc3545); // Added for consistency
 
 // --- Utility: Driver Actions ---
 class DriverActions {
@@ -59,6 +60,9 @@ class DriverActions {
   }
 }
 
+// NEW ENUM to manage list state
+enum TripFilter { today, allAssigned }
+
 class DriBookingListPage extends StatefulWidget {
   const DriBookingListPage({super.key});
 
@@ -67,9 +71,11 @@ class DriBookingListPage extends StatefulWidget {
 }
 
 class _DriBookingListPageState extends State<DriBookingListPage> {
-  // Current page is Assigned Trip (index 1 in the new, swapped order)
   final int _currentIndex = 1; 
   String? currentDriverId;
+  
+  // NEW STATE: Default to showing today's trips
+  TripFilter _currentListFilter = TripFilter.today; 
 
   @override
   void initState() {
@@ -129,14 +135,12 @@ class _DriBookingListPageState extends State<DriBookingListPage> {
     return false;
   }
   
-  // START FIX: Helper to fetch user data and enrich trip list
+  // Helper to fetch user data and enrich trip list (Needed for phone number)
   Future<List<Map<String, dynamic>>> _fetchTripsWithUserDetails(List<QueryDocumentSnapshot> activeDocs) async {
-    // Extract unique user IDs from active documents
     final userIds = activeDocs.map((doc) => (doc.data() as Map<String, dynamic>)['userId'] as String?).where((id) => id != null && id.isNotEmpty).toSet().toList();
     
     Map<String, Map<String, dynamic>> userDetailsMap = {};
 
-    // Batch fetch user data (optimized for multiple IDs using 'whereIn')
     if (userIds.isNotEmpty) {
       const int chunkSize = 10;
       for (var i = 0; i < userIds.length; i += chunkSize) {
@@ -153,7 +157,6 @@ class _DriBookingListPageState extends State<DriBookingListPage> {
       }
     }
 
-    // Map booking data and merge with fetched user details
     final List<Map<String, dynamic>> allMappedTrips = activeDocs.map((doc) {
       final data = doc.data() as Map<String, dynamic>;
       
@@ -167,9 +170,7 @@ class _DriBookingListPageState extends State<DriBookingListPage> {
       String status = (data['status'] ?? 'ASSIGNED').toString().toUpperCase();
       if (status == 'APPROVED') status = 'ASSIGNED'; 
 
-      // Use fetched user data for name and phone number
       final requesterName = userData?['name'] ?? 'N/A';
-      // FIX: Get phone number from user document, fallback to 'N/A'
       final requesterPhone = userData?['phoneNumber'] ?? 'N/A'; 
       
       return {
@@ -177,7 +178,7 @@ class _DriBookingListPageState extends State<DriBookingListPage> {
         'bookingId': data['bookingId'] ?? 'N/A',
         'userId': userId,
         'requester': requesterName, 
-        'requesterPhone': requesterPhone, // <-- FIXED PHONE NUMBER SOURCE
+        'requesterPhone': requesterPhone, 
         'model': data['vehicleModel'] ?? 'N/A',
         'plate': data['vehiclePlate'] ?? 'N/A',
         'pickupDate': _formatDateForDisplay(data['pickupDateTime']),
@@ -188,14 +189,12 @@ class _DriBookingListPageState extends State<DriBookingListPage> {
         'status': status,
         'pax': data['pax'] ?? 0,
         'driverName': data['driverName'] ?? 'Me',
-        // Keep original data for details page
         ...data
       };
     }).toList();
     
     return allMappedTrips;
   }
-  // END FIX
 
   @override
   Widget build(BuildContext context) {
@@ -226,20 +225,18 @@ class _DriBookingListPageState extends State<DriBookingListPage> {
 
           final docs = snapshot.data?.docs ?? [];
           
-          // 1. Filter for Active Trips (Assigned/Approved)
+          // 1. FILTER: Active Docs (Used for Total Assigned Count & List base)
           final activeDocs = docs.where((doc) {
             final data = doc.data() as Map<String, dynamic>;
-            final status = (data['status'] ?? '').toString().toUpperCase();
-            return status == 'ASSIGNED' || status == 'APPROVED';
+            final status = (data['status'] ?? 'ASSIGNED').toString().toUpperCase();
+            return status != 'COMPLETED' && status != 'REJECTED'; 
           }).toList();
 
           // 2. Use FutureBuilder to wait for the enriched trip list
           return FutureBuilder<List<Map<String, dynamic>>>(
-            // FIX: Call the new helper function to fetch user details
             future: _fetchTripsWithUserDetails(activeDocs), 
             builder: (context, userDetailsSnapshot) {
               if (userDetailsSnapshot.connectionState == ConnectionState.waiting) {
-                // Show loading while fetching user details
                 return const Center(child: CircularProgressIndicator()); 
               }
               if (userDetailsSnapshot.hasError) {
@@ -248,33 +245,74 @@ class _DriBookingListPageState extends State<DriBookingListPage> {
               
               final allMappedTrips = userDetailsSnapshot.data ?? [];
 
-              // 3. Stats Calculation
-              final int totalUpcoming = allMappedTrips.length;
-              
-              // 4. FILTER: Keep ONLY today's trips for the main list
+              // 3. Stats Calculation 
+              final int totalUpcoming = allMappedTrips.length; // All active trips
               final List<Map<String, dynamic>> todayTrips = allMappedTrips
                   .where((t) => _isToday(t['rawPickupDate']))
                   .toList();
-              
               final int todayCount = todayTrips.length;
+
+              // 4. Dynamic List Filtering based on state
+              final List<Map<String, dynamic>> displayedTrips = 
+                  _currentListFilter == TripFilter.today 
+                      ? todayTrips 
+                      : allMappedTrips;
+              
+              final String listTitle = _currentListFilter == TripFilter.today
+                  ? 'Trips Scheduled for Today (${todayCount})'
+                  : 'All Active Assigned Trips (${totalUpcoming})';
+                  
+              final String emptyMessage = _currentListFilter == TripFilter.today
+                  ? 'No trips scheduled for today.'
+                  : 'No active trips assigned.';
+
 
               return ListView(
                 physics: const BouncingScrollPhysics(),
                 children: [
-                  // --- Stats Row ---
+                  // --- Stats Row (Interactive) ---
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
                     child: Row(
                       children: [
-                        Expanded(child: _StatCard(count: todayCount, label: 'Trips Today', color: kAssignedColor)),
+                        Expanded(
+                          child: _StatCard(
+                            count: todayCount, 
+                            label: 'Trips Today', 
+                            color: kAssignedColor,
+                            isSelected: _currentListFilter == TripFilter.today,
+                            onTap: () => setState(() => _currentListFilter = TripFilter.today),
+                          )
+                        ),
                         const SizedBox(width: 16),
-                        Expanded(child: _StatCard(count: totalUpcoming, label: 'Total Assigned', color: Colors.orange.shade700)),
+                        Expanded(
+                          child: _StatCard(
+                            count: totalUpcoming, 
+                            label: 'Total Assigned', 
+                            color: Colors.orange.shade700,
+                            isSelected: _currentListFilter == TripFilter.allAssigned,
+                            onTap: () => setState(() => _currentListFilter = TripFilter.allAssigned),
+                          )
+                        ),
                       ],
                     ),
                   ),
+
+                  // --- List Header ---
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+                    child: Text(
+                      listTitle, 
+                      style: const TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                        color: kPrimaryColor
+                      ),
+                    ),
+                  ),
                   
-                  // --- List of Cards (TODAY ONLY) ---
-                  todayTrips.isEmpty
+                  // --- Dynamic List of Cards ---
+                  displayedTrips.isEmpty
                       ? Container(
                           padding: const EdgeInsets.all(32),
                           alignment: Alignment.center,
@@ -282,7 +320,7 @@ class _DriBookingListPageState extends State<DriBookingListPage> {
                             children: [
                               Icon(Icons.event_busy, size: 50, color: Colors.grey.shade300),
                               const SizedBox(height: 10),
-                              const Text('No trips scheduled for today.', style: TextStyle(color: Colors.grey, fontSize: 16)),
+                              Text(emptyMessage, style: const TextStyle(color: Colors.grey, fontSize: 16)),
                             ],
                           ),
                         )
@@ -290,9 +328,9 @@ class _DriBookingListPageState extends State<DriBookingListPage> {
                           shrinkWrap: true,
                           physics: const NeverScrollableScrollPhysics(),
                           padding: const EdgeInsets.symmetric(vertical: 8.0),
-                          itemCount: todayTrips.length,
+                          itemCount: displayedTrips.length,
                           itemBuilder: (context, index) {
-                            return _TripAssignmentCard(trip: todayTrips[index]);
+                            return _TripAssignmentCard(trip: displayedTrips[index]);
                           },
                         ),
                   const SizedBox(height: 16),
@@ -310,38 +348,51 @@ class _DriBookingListPageState extends State<DriBookingListPage> {
         unselectedItemColor: Colors.white70,
         type: BottomNavigationBarType.fixed,
         items: const [
-          BottomNavigationBarItem(icon: Icon(Icons.home_rounded), label: 'Home'), // Index 0
-          BottomNavigationBarItem(icon: Icon(Icons.navigation_rounded), label: 'Assigned Trip'), // Index 1
-          BottomNavigationBarItem(icon: Icon(Icons.history_rounded), label: 'History'), // Index 2
+          BottomNavigationBarItem(icon: Icon(Icons.home_rounded), label: 'Home'), 
+          BottomNavigationBarItem(icon: Icon(Icons.navigation_rounded), label: 'Assigned Trip'), 
+          BottomNavigationBarItem(icon: Icon(Icons.history_rounded), label: 'History'), 
         ],
       ),
     );
   }
 }
 
-// --- STAT CARD (UNCHANGED) ---
+// --- MODIFIED STAT CARD (Now includes interaction and selection style) ---
 class _StatCard extends StatelessWidget {
   final int count;
   final String label;
   final Color color;
-  const _StatCard({required this.count, required this.label, required this.color});
+  final bool isSelected;
+  final VoidCallback onTap;
+  
+  const _StatCard({
+    required this.count, 
+    required this.label, 
+    required this.color,
+    required this.isSelected,
+    required this.onTap,
+  });
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(14),
-        boxShadow: [BoxShadow(color: Colors.grey.withOpacity(0.1), blurRadius: 10, offset: const Offset(0, 4))],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          Text(count.toString(), style: TextStyle(color: color, fontSize: 28, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 4),
-          Text(label, style: TextStyle(color: Colors.grey[700], fontSize: 14, fontWeight: FontWeight.w600), maxLines: 1, overflow: TextOverflow.ellipsis),
-        ],
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: isSelected ? color.withOpacity(0.1) : Colors.white,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: isSelected ? color : Colors.transparent, width: 2),
+          boxShadow: [BoxShadow(color: Colors.grey.withOpacity(0.1), blurRadius: 10, offset: const Offset(0, 4))],
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Text(count.toString(), style: TextStyle(color: color, fontSize: 28, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 4),
+            Text(label, style: TextStyle(color: Colors.grey[700], fontSize: 14, fontWeight: FontWeight.w600), maxLines: 1, overflow: TextOverflow.ellipsis),
+          ],
+        ),
       ),
     );
   }
@@ -349,7 +400,7 @@ class _StatCard extends StatelessWidget {
 
 enum CallOption { requester, admin }
 
-// --- TRIP CARD: Matches Approval Layout ---
+// --- TRIP CARD (UNCHANGED) ---
 class _TripAssignmentCard extends StatelessWidget {
   final Map<String, dynamic> trip;
   const _TripAssignmentCard({required this.trip});
@@ -357,7 +408,6 @@ class _TripAssignmentCard extends StatelessWidget {
   void _onCallOptionSelected(BuildContext context, CallOption result, String requesterPhone) {
     switch (result) {
       case CallOption.requester:
-        // FIX: Now uses the correctly fetched/mapped requesterPhone
         DriverActions.callRequester(context, requesterPhone); 
         break;
       case CallOption.admin:
@@ -378,9 +428,7 @@ class _TripAssignmentCard extends StatelessWidget {
     // Phone Logic (Uses requesterPhone fetched from user profile)
     String rawPhone = trip['requesterPhone'] ?? '';
     final bool hasRequesterNumber = rawPhone != 'N/A' && rawPhone.isNotEmpty;
-    final String displayPhone = hasRequesterNumber 
-        ? rawPhone 
-        : DriverActions.dummyRequesterNumber; // Fallback for display
+    // final String displayPhone = hasRequesterNumber ? rawPhone : DriverActions.dummyRequesterNumber; // Fallback for display
 
     // Status Colors
     Color statusColor = kAssignedColor;

@@ -223,7 +223,7 @@ class _DashboardButton extends StatelessWidget {
   final IconData? iconData;
   final String label;
   final VoidCallback onTap;
-  const _DashboardButton({this.iconData, required final this.label, required final this.onTap});
+  const _DashboardButton({this.iconData, required this.label, required this.onTap});
 
   @override
   Widget build(BuildContext context) {

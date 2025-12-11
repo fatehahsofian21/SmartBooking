@@ -1,23 +1,27 @@
 import 'package:flutter/material.dart';
-import 'DriBookingDetail.dart'; // [NEW] Import the driver-specific detail page
+import 'package:cloud_firestore/cloud_firestore.dart'; 
+import 'package:firebase_auth/firebase_auth.dart';     
+import 'DriBookingDetail.dart'; 
 import 'DriDash.dart'; 
-import 'DriBookingList.dart'; // Import to navigate back and reuse constants
+import 'DriBookingList.dart'; 
 
 // --- Brand Guideline Colors (from DriBookingList.dart / reference) ---
-const Color kPrimaryColor = Color(0xFF007DC5);       // PERKESO's primary blue
-const Color kPrimaryDarkColor = Color.fromARGB(255, 24, 42, 94); // Dark blue for text/headers
-const Color kBackgroundColor = Color(0xFFF5F5F5);   // Standard light gray background
-const Color kAssignedColor = Color(0xFF007DC5);     // Blue (matches primary, for Assigned)
-const Color kCompletedColor = Color(0xFF28a745);    // Green (for Complete)
+const Color kPrimaryColor = Color(0xFF007DC5);       
+const Color kPrimaryDarkColor = Color.fromARGB(255, 24, 42, 94); 
+const Color kBackgroundColor = Color(0xFFF5F5F5);   
+const Color kAssignedColor = Color(0xFF007DC5);     
+const Color kCompletedColor = Color(0xFF28a745);    
 const Color kBorder = Color(0xFFCFD6DE);
-const Color kHoliday = Color(0xFFE74C3C);           // Red for holidays (if needed, though not used in coloring)
+const Color kHoliday = Color(0xFFE74C3C);           
 
 // Centralized helper function to determine status color
 Color _statusColor(String status) {
   switch (status) {
     case 'Assigned':
+    case 'ASSIGNED': 
       return kAssignedColor;
     case 'Completed':
+    case 'COMPLETED':
       return kCompletedColor;
     case 'HOLIDAY':
       return kHoliday; 
@@ -26,46 +30,73 @@ Color _statusColor(String status) {
   }
 }
 
-// Function to parse the simple date string "28 Oct 2025 (Tue) • 02:00 PM" into a DateTime
-DateTime? _parseDriverTripDate(String? dtString) {
-  if (dtString == null || dtString.isEmpty) return null;
+// Function to parse the specific date string, ISO String, or a Firestore Timestamp into a DateTime
+DateTime? _parseDriverTripDate(dynamic dtField) { 
+  if (dtField == null) return null;
+  
+  if (dtField is Timestamp) { // 1. Handle Firebase Timestamp directly
+    return dtField.toDate();
+  }
+  
+  final dtString = dtField.toString();
   
   try {
     final parts = dtString.split('•');
-    if (parts.length != 2) return null;
+    // 2. Handle specific custom format: "28 Oct 2025 (Tue) • 02:00 PM"
+    if (parts.length == 2) {
+        final datePart = parts[0].trim().split(' (')[0]; 
+        final timePart = parts[1].trim(); 
+        
+        final timeParts = timePart.split(' ');
+        if (timeParts.length != 2) return null;
+        
+        final timeStr = timeParts[0]; 
+        final ampm = timeParts[1]; 
+        final hourMinute = timeStr.split(':');
+        if (hourMinute.length != 2) return null;
 
-    final datePart = parts[0].trim().split(' (')[0]; 
-    final timePart = parts[1].trim(); 
-    
-    final timeParts = timePart.split(' ');
-    if (timeParts.length != 2) return null;
-    
-    final timeStr = timeParts[0]; 
-    final ampm = timeParts[1]; 
-    final hourMinute = timeStr.split(':');
-    if (hourMinute.length != 2) return null;
+        int hour = int.parse(hourMinute[0]);
+        int minute = int.parse(hourMinute[1]);
 
-    int hour = int.parse(hourMinute[0]);
-    int minute = int.parse(hourMinute[1]);
+        if (ampm.toUpperCase() == 'PM' && hour < 12) {
+          hour += 12;
+        } else if (ampm.toUpperCase() == 'AM' && hour == 12) {
+          hour = 0; 
+        }
+        
+        final dateComponents = datePart.split(' '); 
+        final day = int.parse(dateComponents[0]);
+        final year = int.parse(dateComponents[2]);
+        final monthMap = {
+          'Jan': 1, 'Feb': 2, 'Mar': 3, 'Apr': 4, 'May': 5, 'Jun': 6,
+          'Jul': 7, 'Aug': 8, 'Sep': 9, 'Oct': 10, 'Nov': 11, 'Dec': 12
+        };
+        final month = monthMap[dateComponents[1]] ?? 1;
 
-    if (ampm.toUpperCase() == 'PM' && hour < 12) {
-      hour += 12;
-    } else if (ampm.toUpperCase() == 'AM' && hour == 12) {
-      hour = 0; 
+        return DateTime(year, month, day, hour, minute);
     }
     
-    final dateComponents = datePart.split(' '); 
-    final day = int.parse(dateComponents[0]);
-    final year = int.parse(dateComponents[2]);
-    final monthMap = {
-      'Jan': 1, 'Feb': 2, 'Mar': 3, 'Apr': 4, 'May': 5, 'Jun': 6,
-      'Jul': 7, 'Aug': 8, 'Sep': 9, 'Oct': 10, 'Nov': 11, 'Dec': 12
-    };
-    final month = monthMap[dateComponents[1]] ?? 1;
+    // 3. Fallback 1: Attempt to parse as ISO 8601 (common string format like "2025-12-13T18:58:00.000")
+    final isoParse = DateTime.tryParse(dtString);
+    if (isoParse != null) return isoParse;
 
-    return DateTime(year, month, day, hour, minute);
+    // 4. Fallback 2: Attempt to parse dd/MM/yyyy (common simple format)
+    if (dtString.contains('/')) {
+      final parts = dtString.split('/');
+      if (parts.length == 3) {
+        final day = int.tryParse(parts[0].trim());
+        final month = int.tryParse(parts[1].trim());
+        final year = int.tryParse(parts[2].trim());
+        if (day != null && month != null && year != null) {
+          return DateTime(year, month, day);
+        }
+      }
+    }
 
-  } catch (_) {
+    return null; 
+
+  } catch (e) {
+    debugPrint('Date Parsing Error for "$dtString": $e');
     return null; 
   }
 }
@@ -80,6 +111,22 @@ String _formatTime(DateTime? dt) {
   return '$hour:$minute $ampm';
 }
 
+// Simple date formatter for the list
+String _formatDate(DateTime? dt) {
+  if (dt == null) return '';
+  // Format as DD/MM/YYYY
+  final day = dt.day.toString().padLeft(2, '0');
+  final month = dt.month.toString().padLeft(2, '0');
+  final year = dt.year.toString();
+  return '$day/$month/$year';
+}
+
+// General full date/time formatter for the assignment date
+String _formatDateTime(DateTime? dt) {
+  if (dt == null) return 'N/A';
+  return '${_formatDate(dt)} ${_formatTime(dt)}'; 
+}
+
 
 // The main page for Driver's History
 class DriHistoryPage extends StatefulWidget {
@@ -91,55 +138,13 @@ class DriHistoryPage extends StatefulWidget {
 
 class _DriHistoryPageState extends State<DriHistoryPage> {
   
-  // ADDED: More dummy data for the driver's trips for better history demonstration
-  final List<Map<String, dynamic>> _localDriverTrips = [
-    {
-      'id': 1, 'bookingId': 'T1001', 'requester': 'Siti Aisyah', 'department': 'Human Resources', 
-      'model': 'Honda HRV', 'plate': 'HRV 2023', 'pickupDate': '28 Oct 2025 (Tue) • 02:00 PM', 
-      'returnDate': '28 Oct 2025 (Tue) • 04:00 PM', 'destination': 'Putrajaya Convention Centre', 
-      'pickupLocation': 'PERKESO HQ, Jalan Ampang', 'returnLocation': 'PERKESO HQ, Jalan Ampang',
-      'requesterPhone': '0123456789', 
-      'purpose': 'Official Meeting', 'status': 'Assigned', // Upcoming Trip
-      'approvedBy': 'Encik Amir', 'approvalDateTime': '25 Oct 2025 10:30 AM', 'driverName': 'Bala'
-    },
-    {
-      'id': 2, 'bookingId': 'T1002', 'requester': 'Tan Chee Keong', 'department': 'Finance', 
-      'model': 'Toyota Vellfire', 'plate': 'WPC 1234', 'pickupDate': '01 Nov 2025 (Sat) • 10:00 AM', 
-      'returnDate': '01 Nov 2025 (Sat) • 05:00 PM', 'destination': 'Klang Branch Office', 
-      'pickupLocation': 'PERKESO HQ, Jalan Ampang', 'returnLocation': 'PERKESO HQ, Jalan Ampang',
-      'requesterPhone': '0198765432', 
-      'purpose': 'Document Delivery', 'status': 'Assigned', // Upcoming Trip
-      'approvedBy': 'Encik Amir', 'approvalDateTime': '30 Oct 2025 09:00 AM', 'driverName': 'Bala'
-    },
-    {
-      'id': 3, 'bookingId': 'T1003', 'requester': 'Lina Teoh', 'department': 'Marketing', 
-      'model': 'Proton X70', 'plate': 'X70 8899', 'pickupDate': '29 Oct 2025 (Wed) • 09:00 AM', 
-      'returnDate': '29 Oct 2025 (Wed) • 01:00 PM', 'destination': 'Petaling Jaya Client Office', 
-      'pickupLocation': 'PERKESO HQ, Jalan Ampang', 'returnLocation': 'PERKESO HQ, Jalan Ampang',
-      'requesterPhone': '01155554444', 
-      'purpose': 'Client Visit', 'status': 'Completed', // Past Trip
-      'approvedBy': 'Encik Razak', 'approvalDateTime': '27 Oct 2025 09:00 AM', 'driverName': 'Bala'
-    },
-    {
-      'id': 4, 'bookingId': 'T0901', 'requester': 'Dr. Chong', 'department': 'R&D', 
-      'model': 'Toyota Camry', 'plate': 'CAM 7777', 'pickupDate': '15 Oct 2025 (Wed) • 08:30 AM', 
-      'returnDate': '15 Oct 2025 (Wed) • 12:30 PM', 'destination': 'University Lab', 
-      'pickupLocation': 'PERKESO HQ, Jalan Ampang', 'returnLocation': 'PERKESO HQ, Jalan Ampang',
-      'requesterPhone': '0101112222', 
-      'purpose': 'Research Collaboration', 'status': 'Completed', // Past Trip
-      'approvedBy': 'Encik Razak', 'approvalDateTime': '10 Oct 2025 04:00 PM', 'driverName': 'Bala'
-    },
-    {
-      'id': 5, 'bookingId': 'T1110', 'requester': 'Zainal Abidin', 'department': 'Maintenance', 
-      'model': 'Isuzu D-Max', 'plate': 'DMZ 3333', 'pickupDate': '14 Nov 2025 (Fri) • 10:00 AM', 
-      'returnDate': '14 Nov 2025 (Fri) • 01:00 PM', 'destination': 'Subang Depot', 
-      'pickupLocation': 'PERKESO HQ, Jalan Ampang', 'returnLocation': 'PERKESO HQ, Jalan Ampang',
-      'requesterPhone': '0171234567', 
-      'purpose': 'Vehicle Service', 'status': 'Completed', // Current Day Trip (for testing)
-      'approvedBy': 'Encik Amir', 'approvalDateTime': '13 Nov 2025 11:00 AM', 'driverName': 'Bala'
-    },
-  ];
+  List<Map<String, dynamic>> _allDriverTrips = []; 
+  bool _isLoading = true;
   
+  final FirebaseAuth _auth = FirebaseAuth.instance;
+  // Fallback ID matching the document shown in the image (p8esfUAUUoNdBko3DNG...)
+  final String _driverIdFallback = 'p8esfUAUUoNdBko3DNGf2G4p133'; 
+
   final PageController _pageController = PageController(initialPage: 120);
   final DateTime _baseMonth = DateTime(DateTime.now().year, DateTime.now().month, 1);
   static const _monthNames = <String>[
@@ -149,27 +154,85 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
 
   DateTime? _selectedDate;
   List<Map<String, dynamic>>? _bookingsForSelectedDate;
-  final Map<int, List<Map<String, dynamic>>> bookingsByDay = {};
+  final Map<int, List<Map<String, dynamic>>> bookingsByDay = {}; 
 
   @override
   void initState() {
     super.initState();
-    _rebuildCalendarBookingsMap();
+    _fetchDriverTrips();
   }
   
+  // Function to fetch driver's assigned trips from Firebase
+  Future<void> _fetchDriverTrips() async {
+    final String currentDriverId = _auth.currentUser?.uid ?? _driverIdFallback;
+    
+    // Safety check to ensure we use the correct collection path
+    if (currentDriverId.isEmpty || currentDriverId == _driverIdFallback) {
+         debugPrint('Using Fallback Driver ID: $currentDriverId');
+    }
+    
+    setState(() => _isLoading = true);
+
+    try {
+      final snapshot = await FirebaseFirestore.instance
+          .collection('user')
+          .doc(currentDriverId)
+          .collection('assigned_trip')
+          .get();
+
+      final fetchedTrips = snapshot.docs.map((doc) {
+        final data = doc.data();
+        
+        // Ensure necessary fields exist/are present
+        data.putIfAbsent('bookingId', () => doc.id);
+        // Assuming all in 'assigned_trip' are assigned, unless a 'status' field exists and says 'Completed'
+        data.putIfAbsent('status', () => 'Assigned'); 
+        // Use pickupDateTime if returnDate is not explicitly present (common)
+        data.putIfAbsent('returnDate', () => data['returnDateTime'] ?? data['pickupDateTime']); 
+        
+        // Use pickupDateTime as the main 'pickupDate' for calendar mapping
+        data.putIfAbsent('pickupDate', () => data['pickupDateTime']);
+
+        // Log the field to check its format (only in debug)
+        debugPrint('Fetched pickupDate type: ${data['pickupDate'].runtimeType}, value: ${data['pickupDate']}');
+        
+        return data; 
+      }).toList();
+
+      if(mounted) {
+        setState(() {
+          _allDriverTrips = fetchedTrips;
+          _isLoading = false;
+        });
+
+        _rebuildCalendarBookingsMap();
+      }
+
+    } catch (e) {
+      debugPrint('Error fetching assigned trips: $e');
+      if(mounted) {
+        setState(() {
+          _isLoading = false;
+        });
+      }
+    }
+  }
+
   // Maps all driver trips (Assigned and Completed) to their pickup day for the calendar dots
   void _rebuildCalendarBookingsMap() {
     bookingsByDay.clear();
-    for (final b in _localDriverTrips) {
+    for (final b in _allDriverTrips) { 
       try {
-        final pickup = _parseDriverTripDate(b['pickupDate'] as String?);
+        final pickup = _parseDriverTripDate(b['pickupDate']); 
         if (pickup != null) {
           final day = pickup.day;
           bookingsByDay.putIfAbsent(day, () => []).add(b);
         }
-      } catch (_) {}
+      } catch (e) {
+         debugPrint('Error rebuilding booking map: $e');
+      }
     }
-    // Force initial selection if today has a booking
+    // Set initial selection to today
     final today = DateTime.now();
     _onDateTapped(today, today.day);
   }
@@ -180,13 +243,13 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
     setState(() {
       _selectedDate = DateTime(month.year, month.month, day);
       
-      final currentMonthTrips = _localDriverTrips.where((trip) {
-        final date = _parseDriverTripDate(trip['pickupDate'] as String?);
+      final currentMonthTrips = _allDriverTrips.where((trip) { 
+        final date = _parseDriverTripDate(trip['pickupDate']);
         return date != null && date.year == month.year && date.month == month.month;
       }).toList();
 
       _bookingsForSelectedDate = currentMonthTrips.where((trip) {
-        final date = _parseDriverTripDate(trip['pickupDate'] as String?);
+        final date = _parseDriverTripDate(trip['pickupDate']);
         return date != null && date.day == day;
       }).toList();
       
@@ -194,7 +257,6 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
   }
 
   void _navigateToBookingDetails(Map<String, dynamic> booking) {
-    // CRITICAL FIX: Navigate to the new DriBookingDetailPage
     Navigator.push(
       context,
       MaterialPageRoute(
@@ -205,15 +267,34 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
     );
   }
 
-  // Navigation logic for the Bottom Nav Bar
   void _onTabTapped(int index) {
-    if (index == 2) return; // Already on History page
+    if (index == 2) return; 
     
-    if (index == 0) { // Assigned Trip
+    if (index == 0) { 
       Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const DriBookingListPage()));
-    } else if (index == 1) { // Home
+    } else if (index == 1) { 
       Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const DriDash()));
     }
+  }
+
+  // Helper widget to build the detail rows consistently
+  Widget _buildDetailRow({required IconData icon, required String label, Color color = Colors.black87, bool isBold = false}) {
+    return Row(
+      children: [
+        Icon(icon, size: 14, color: Colors.black54),
+        const SizedBox(width: 4),
+        Expanded(
+          child: Text(
+            label, 
+            style: TextStyle(
+              color: color, 
+              fontSize: 13,
+              fontWeight: isBold ? FontWeight.bold : FontWeight.normal,
+            ),
+          ),
+        ),
+      ],
+    );
   }
 
 
@@ -245,13 +326,14 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
                   ],
                 ),
                 child: SizedBox(
-                  height: _calendarHeightForPage(context),
+                  height: _calendarHeightForPage(context), 
                   child: PageView.builder(
                     controller: _pageController,
                     onPageChanged: (pageIndex) {
                       final month = _monthForPage(pageIndex);
+                      // On page change, check if the data for this month is already in _allDriverTrips
+                      _rebuildCalendarBookingsMap(); 
                       setState(() {
-                         // Set selected date to the 1st of the month when changing page
                          _selectedDate = DateTime(month.year, month.month, 1); 
                          _onDateTapped(month, 1); 
                       });
@@ -273,7 +355,6 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
                   ),
                 ),
               ),
-              // PERKESO JALAN AMPANG header
               Container(
                 margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                 padding: const EdgeInsets.symmetric(vertical: 14),
@@ -281,7 +362,13 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
                 alignment: Alignment.center,
                 child: const Text('PERKESO JALAN AMPANG', style: TextStyle(color: kPrimaryDarkColor, fontWeight: FontWeight.bold, letterSpacing: 0.7)),
               ),
-              _buildCalendarDetails(), 
+              if (_isLoading)
+                const Padding(
+                  padding: EdgeInsets.all(20.0),
+                  child: CircularProgressIndicator(color: kPrimaryColor),
+                )
+              else 
+                _buildCalendarDetails(), 
               const SizedBox(height: 24),
             ],
           ),
@@ -349,14 +436,17 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
   }
   
   Widget _monthGrid(DateTime month) {
+    if (_isLoading) {
+       return const Center(child: CircularProgressIndicator(color: kPrimaryColor));
+    }
+    
     final daysInMonth = DateUtils.getDaysInMonth(month.year, month.month);
     final firstWeekday = DateTime(month.year, month.month, 1).weekday % 7;
     final totalCells = ((firstWeekday + daysInMonth + 6) ~/ 7) * 7;
     
-    // Filter bookings for the current month/year
     final Map<int, List<Map<String, dynamic>>> currentMonthBookings = {};
-    for (final trip in _localDriverTrips) {
-        final date = _parseDriverTripDate(trip['pickupDate'] as String?);
+    for (final trip in _allDriverTrips) { 
+        final date = _parseDriverTripDate(trip['pickupDate']);
         if (date != null && date.year == month.year && date.month == month.month) {
             currentMonthBookings.putIfAbsent(date.day, () => []).add(trip);
         }
@@ -378,26 +468,22 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
         
         final bookingsForDay = currentMonthBookings[day];
         
-        // Check for Completed first, then Assigned
-        final isCompleted = bookingsForDay?.any((b) => b['status'] == 'Completed') ?? false;
-        final isAssigned = bookingsForDay?.any((b) => b['status'] == 'Assigned') ?? false;
+        final isCompleted = bookingsForDay?.any((b) => (b['status'] as String? ?? '').toUpperCase() == 'COMPLETED') ?? false;
+        final isAssigned = bookingsForDay?.any((b) => (b['status'] as String? ?? '').toUpperCase() == 'ASSIGNED') ?? false;
 
         Color backgroundColor = Colors.transparent;
         Color borderColor = kBorder;
         double borderWidth = 1.25;
         Color textColor = kPrimaryDarkColor;
 
-        // Calendar border logic for status
         if (isSelected) {
           backgroundColor = kPrimaryColor;
           borderColor = kPrimaryColor;
           textColor = Colors.white;
         } else if (isCompleted) {
-          // Green border for Completed
           borderColor = kCompletedColor;
           borderWidth = 2.6;
         } else if (isAssigned) {
-          // Blue border for Assigned
           borderColor = kAssignedColor;
           borderWidth = 2.6;
         }
@@ -428,7 +514,6 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // MODIFICATION: Centered the date text
           Center(
             child: Padding(
               padding: const EdgeInsets.symmetric(vertical: 8.0),
@@ -441,16 +526,28 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
           const SizedBox(height: 10),
           if (_bookingsForSelectedDate != null && _bookingsForSelectedDate!.isNotEmpty)
             ..._bookingsForSelectedDate!.map((b) {
-                final pickupDate = _parseDriverTripDate(b['pickupDate'] as String?);
-                final returnDate = _parseDriverTripDate(b['returnDate'] as String?);
+                
+                final pickupDate = _parseDriverTripDate(b['pickupDate']);
+                final returnDate = _parseDriverTripDate(b['returnDate']);
+                
+                // 2. Time (Time Range)
                 final timeRange = pickupDate != null && returnDate != null
                   ? '${_formatTime(pickupDate)} - ${_formatTime(returnDate)}'
                   : 'N/A';
                   
                 final status = b['status'] ?? '';
-                final model = b['model'] ?? 'N/A';
-                final plate = b['plate'] ?? 'N/A';
-                final destination = b['destination'] ?? 'N/A';
+                
+                // 1. Destination (Drop-off) - Using destination or fallback to returnLocation
+                final destination = b['destination'] ?? b['returnLocation'] ?? 'N/A';
+                
+                // 3. Vehicle Plate
+                final vehiclePlate = b['vehiclePlate'] ?? 'N/A';
+                
+                // 4. Booked By (User ID)
+                final bookedByIdFull = b['userID'] ?? 'N/A'; 
+                final bookedByIdDisplay = bookedByIdFull != 'N/A' && bookedByIdFull.length > 10
+                    ? '${bookedByIdFull.substring(0, 5)}...${bookedByIdFull.substring(bookedByIdFull.length - 5)}'
+                    : bookedByIdFull;
                 
                 return GestureDetector(
                   onTap: () => _navigateToBookingDetails(b),
@@ -459,7 +556,6 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
                       color: Colors.white,
-                      // The list item border also uses the status color
                       border: Border.all(color: _statusColor(status).withOpacity(0.5), width: 1.5), 
                       borderRadius: BorderRadius.circular(8),
                     ),
@@ -470,20 +566,44 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text('$model ($plate)', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: kPrimaryColor)),
-                              const SizedBox(height: 6),
-                              Text(destination, style: const TextStyle(fontWeight: FontWeight.w500)),
-                              const SizedBox(height: 6),
-                              Row(
-                                children: [
-                                  const Icon(Icons.access_time_filled, size: 14, color: Colors.black54),
-                                  const SizedBox(width: 4),
-                                  Text(timeRange, style: const TextStyle(color: Colors.black87)),
-                                ],
+                              // 1. Destination (Top, Highlighted)
+                              Text(
+                                destination, 
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.bold, 
+                                  fontSize: 16, 
+                                  color: kPrimaryDarkColor
+                                ),
                               ),
+                              const SizedBox(height: 8),
+
+                              // 2. Time
+                              _buildDetailRow(
+                                icon: Icons.access_time_filled,
+                                label: 'Time: $timeRange', 
+                                isBold: true,
+                              ),
+                              
+                              const SizedBox(height: 4),
+
+                              // 3. Vehicle Plate
+                              _buildDetailRow(
+                                icon: Icons.directions_car_filled_rounded,
+                                label: 'Vehicle Plate: $vehiclePlate',
+                              ),
+
+                              const SizedBox(height: 4),
+                              
+                              // 4. Booked By (ID)
+                              _buildDetailRow(
+                                icon: Icons.person_2_rounded,
+                                label: 'Booked By (ID): $bookedByIdDisplay',
+                              ),
+                              
                             ],
                           ),
                         ),
+                        // Status Container (Right side)
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                           decoration: BoxDecoration(
@@ -507,25 +627,29 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
     );
   }
   
-  // Reusing the calculation from the reference to ensure proper calendar sizing
   double _calendarHeightForPage(BuildContext context) {
-    // This calculation is an approximation for proper sizing
     final month = _monthForPage(_pageController.hasClients ? _pageController.page?.round() ?? 120 : 120);
     final daysInMonth = DateUtils.getDaysInMonth(month.year, month.month);
     final firstWeekday = DateTime(month.year, month.month, 1).weekday % 7;
     final rows = ((firstWeekday + daysInMonth + 6) ~/ 7);
+
     final screenW = MediaQuery.of(context).size.width;
-    final availableWidth = screenW - 48; // 12*2 margin + 12*2 padding
+    final availableWidth = screenW - 48; 
     final totalCrossSpacing = 8.0 * (7 - 1);
     final cellWidth = (availableWidth - totalCrossSpacing) / 7.0;
-    final cellHeight = cellWidth * 0.95;
+    final cellHeight = cellWidth * 0.87; 
+
     const headerHeight = 44.0;
     const weekHeaderHeight = 28.0;
     const verticalGaps = 8.0 + 8.0;
     final gridSpacing = 8.0 * (rows > 0 ? (rows - 1) : 0);
     
-    final totalHeight = headerHeight + weekHeaderHeight + verticalGaps + (rows * cellHeight) + gridSpacing;
+    const containerVerticalPadding = 16.0 + 20.0;
+    const extraMargin = 6.0;
 
-    return totalHeight;
+    final totalHeight = headerHeight + weekHeaderHeight + verticalGaps + (rows * cellHeight) + gridSpacing + containerVerticalPadding + extraMargin;
+
+    const maxHeight = 480.0;
+    return totalHeight.clamp(300.0, maxHeight);
   }
 }

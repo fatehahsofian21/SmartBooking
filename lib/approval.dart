@@ -23,7 +23,7 @@ class ApprovalPage extends StatefulWidget {
 
 class _ApprovalPageState extends State<ApprovalPage> {
   // *** CHANGED: Current index set to 1 for 'List Booking' ***
-  int _currentIndex = 1;
+  final int _currentIndex = 1;
 
   // Navigation Logic
   void _onTabTapped(int index) {
