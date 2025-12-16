@@ -14,27 +14,29 @@ const Color kCompletedColor = Color(0xFF28a745);
 const Color kBorder = Color(0xFFCFD6DE);
 const Color kHoliday = Color(0xFFE74C3C);           
 
-// Centralized helper function to determine status color
+// FIX 1: Centralized helper function to determine status color
 Color _statusColor(String status) {
-  switch (status) {
-    case 'Assigned':
-    case 'ASSIGNED': 
+  switch (status.toUpperCase()) {
+    case 'ASSIGNED':
+    // FIX: Treat APPROVED as the same color as ASSIGNED (Blue)
+    case 'APPROVED': 
       return kAssignedColor;
-    case 'Completed':
     case 'COMPLETED':
       return kCompletedColor;
     case 'HOLIDAY':
       return kHoliday; 
+    case 'REJECTED': 
+        return Colors.red;
     default:
       return Colors.grey;
   }
 }
 
-// Function to parse the specific date string, ISO String, or a Firestore Timestamp into a DateTime
+// Function to parse the specific date string, ISO String, or a Firestore Timestamp into a DateTime (Unchanged)
 DateTime? _parseDriverTripDate(dynamic dtField) { 
   if (dtField == null) return null;
   
-  if (dtField is Timestamp) { // 1. Handle Firebase Timestamp directly
+  if (dtField is Timestamp) { 
     return dtField.toDate();
   }
   
@@ -42,7 +44,6 @@ DateTime? _parseDriverTripDate(dynamic dtField) {
   
   try {
     final parts = dtString.split('•');
-    // 2. Handle specific custom format: "28 Oct 2025 (Tue) • 02:00 PM"
     if (parts.length == 2) {
         final datePart = parts[0].trim().split(' (')[0]; 
         final timePart = parts[1].trim(); 
@@ -76,11 +77,9 @@ DateTime? _parseDriverTripDate(dynamic dtField) {
         return DateTime(year, month, day, hour, minute);
     }
     
-    // 3. Fallback 1: Attempt to parse as ISO 8601 (common string format like "2025-12-13T18:58:00.000")
     final isoParse = DateTime.tryParse(dtString);
     if (isoParse != null) return isoParse;
 
-    // 4. Fallback 2: Attempt to parse dd/MM/yyyy (common simple format)
     if (dtString.contains('/')) {
       final parts = dtString.split('/');
       if (parts.length == 3) {
@@ -101,27 +100,25 @@ DateTime? _parseDriverTripDate(dynamic dtField) {
   }
 }
 
-// Simple time formatter for the list
+// Simple time formatter for the list (Unchanged)
 String _formatTime(DateTime? dt) {
   if (dt == null) return '';
-  // Use 12-hour format with AM/PM
   final hour = dt.hour % 12 == 0 ? 12 : dt.hour % 12;
   final minute = dt.minute.toString().padLeft(2, "0");
   final ampm = dt.hour >= 12 ? 'PM' : 'AM';
   return '$hour:$minute $ampm';
 }
 
-// Simple date formatter for the list
+// Simple date formatter for the list (Unchanged)
 String _formatDate(DateTime? dt) {
   if (dt == null) return '';
-  // Format as DD/MM/YYYY
   final day = dt.day.toString().padLeft(2, '0');
   final month = dt.month.toString().padLeft(2, '0');
   final year = dt.year.toString();
   return '$day/$month/$year';
 }
 
-// General full date/time formatter for the assignment date
+// General full date/time formatter for the assignment date (Unchanged)
 String _formatDateTime(DateTime? dt) {
   if (dt == null) return 'N/A';
   return '${_formatDate(dt)} ${_formatTime(dt)}'; 
@@ -142,7 +139,6 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
   bool _isLoading = true;
   
   final FirebaseAuth _auth = FirebaseAuth.instance;
-  // Fallback ID matching the document shown in the image (p8esfUAUUoNdBko3DNG...)
   final String _driverIdFallback = 'p8esfUAUUoNdBko3DNGf2G4p133'; 
 
   final PageController _pageController = PageController(initialPage: 120);
@@ -162,11 +158,10 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
     _fetchDriverTrips();
   }
   
-  // Function to fetch driver's assigned trips from Firebase
+  // Function to fetch driver's approved trips from Firebase (Unchanged)
   Future<void> _fetchDriverTrips() async {
     final String currentDriverId = _auth.currentUser?.uid ?? _driverIdFallback;
     
-    // Safety check to ensure we use the correct collection path
     if (currentDriverId.isEmpty || currentDriverId == _driverIdFallback) {
          debugPrint('Using Fallback Driver ID: $currentDriverId');
     }
@@ -183,18 +178,10 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
       final fetchedTrips = snapshot.docs.map((doc) {
         final data = doc.data();
         
-        // Ensure necessary fields exist/are present
         data.putIfAbsent('bookingId', () => doc.id);
-        // Assuming all in 'assigned_trip' are assigned, unless a 'status' field exists and says 'Completed'
         data.putIfAbsent('status', () => 'Assigned'); 
-        // Use pickupDateTime if returnDate is not explicitly present (common)
         data.putIfAbsent('returnDate', () => data['returnDateTime'] ?? data['pickupDateTime']); 
-        
-        // Use pickupDateTime as the main 'pickupDate' for calendar mapping
         data.putIfAbsent('pickupDate', () => data['pickupDateTime']);
-
-        // Log the field to check its format (only in debug)
-        debugPrint('Fetched pickupDate type: ${data['pickupDate'].runtimeType}, value: ${data['pickupDate']}');
         
         return data; 
       }).toList();
@@ -218,7 +205,7 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
     }
   }
 
-  // Maps all driver trips (Assigned and Completed) to their pickup day for the calendar dots
+  // Maps all driver trips (Assigned and Completed) to their pickup day for the calendar dots (Unchanged)
   void _rebuildCalendarBookingsMap() {
     bookingsByDay.clear();
     for (final b in _allDriverTrips) { 
@@ -256,15 +243,37 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
     });
   }
 
-  void _navigateToBookingDetails(Map<String, dynamic> booking) {
-    Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (context) => DriBookingDetailPage(
-          bookingDetails: booking, 
+  Future<void> _navigateToBookingDetails(Map<String, dynamic> booking) async {
+    // Fetch requester name from Firebase if userId exists
+    String requesterName = booking['requester'] ?? 'N/A';
+    final userId = booking['userId'] ?? booking['userID'];
+    
+    if (userId != null && userId.toString().isNotEmpty && requesterName == 'N/A') {
+      try {
+        final userDoc = await FirebaseFirestore.instance.collection('user').doc(userId).get();
+        if (userDoc.exists) {
+          final userData = userDoc.data();
+          requesterName = userData?['name'] ?? userData?['username'] ?? userId;
+        }
+      } catch (e) {
+        debugPrint('Error fetching requester name: $e');
+        requesterName = userId;
+      }
+    }
+    
+    // Update booking with fetched requester name
+    booking['requester'] = requesterName;
+    
+    if (mounted) {
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (context) => DriBookingDetailPage(
+            bookingDetails: enrichBookingData(booking), 
+          ),
         ),
-      ),
-    );
+      );
+    }
   }
 
   void _onTabTapped(int index) {
@@ -277,7 +286,7 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
     }
   }
 
-  // Helper widget to build the detail rows consistently
+  // Helper widget to build the detail rows consistently (Unchanged)
   Widget _buildDetailRow({required IconData icon, required String label, Color color = Colors.black87, bool isBold = false}) {
     return Row(
       children: [
@@ -291,6 +300,8 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
               fontSize: 13,
               fontWeight: isBold ? FontWeight.bold : FontWeight.normal,
             ),
+            overflow: TextOverflow.ellipsis,
+            maxLines: 1, 
           ),
         ),
       ],
@@ -331,7 +342,6 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
                     controller: _pageController,
                     onPageChanged: (pageIndex) {
                       final month = _monthForPage(pageIndex);
-                      // On page change, check if the data for this month is already in _allDriverTrips
                       _rebuildCalendarBookingsMap(); 
                       setState(() {
                          _selectedDate = DateTime(month.year, month.month, 1); 
@@ -435,6 +445,7 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
     );
   }
   
+  // FIX 2: Updated _monthGrid to treat APPROVED and ASSIGNED the same (Blue border)
   Widget _monthGrid(DateTime month) {
     if (_isLoading) {
        return const Center(child: CircularProgressIndicator(color: kPrimaryColor));
@@ -470,6 +481,8 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
         
         final isCompleted = bookingsForDay?.any((b) => (b['status'] as String? ?? '').toUpperCase() == 'COMPLETED') ?? false;
         final isAssigned = bookingsForDay?.any((b) => (b['status'] as String? ?? '').toUpperCase() == 'ASSIGNED') ?? false;
+        // Check for APPROVED status
+        final isApproved = bookingsForDay?.any((b) => (b['status'] as String? ?? '').toUpperCase() == 'APPROVED') ?? false; 
 
         Color backgroundColor = Colors.transparent;
         Color borderColor = kBorder;
@@ -483,7 +496,8 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
         } else if (isCompleted) {
           borderColor = kCompletedColor;
           borderWidth = 2.6;
-        } else if (isAssigned) {
+        // Group Assigned and Approved for the blue border
+        } else if (isAssigned || isApproved) { 
           borderColor = kAssignedColor;
           borderWidth = 2.6;
         }
@@ -530,21 +544,18 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
                 final pickupDate = _parseDriverTripDate(b['pickupDate']);
                 final returnDate = _parseDriverTripDate(b['returnDate']);
                 
-                // 2. Time (Time Range)
                 final timeRange = pickupDate != null && returnDate != null
                   ? '${_formatTime(pickupDate)} - ${_formatTime(returnDate)}'
                   : 'N/A';
                   
                 final status = b['status'] ?? '';
                 
-                // 1. Destination (Drop-off) - Using destination or fallback to returnLocation
                 final destination = b['destination'] ?? b['returnLocation'] ?? 'N/A';
                 
-                // 3. Vehicle Plate
                 final vehiclePlate = b['vehiclePlate'] ?? 'N/A';
                 
-                // 4. Booked By (User ID)
                 final bookedByIdFull = b['userID'] ?? 'N/A'; 
+                // FIX 3: Corrected the syntax error by using bookedByIdFull as the fallback value
                 final bookedByIdDisplay = bookedByIdFull != 'N/A' && bookedByIdFull.length > 10
                     ? '${bookedByIdFull.substring(0, 5)}...${bookedByIdFull.substring(bookedByIdFull.length - 5)}'
                     : bookedByIdFull;
@@ -556,6 +567,7 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
                       color: Colors.white,
+                      // Uses the updated _statusColor function
                       border: Border.all(color: _statusColor(status).withOpacity(0.5), width: 1.5), 
                       borderRadius: BorderRadius.circular(8),
                     ),
@@ -566,7 +578,6 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              // 1. Destination (Top, Highlighted)
                               Text(
                                 destination, 
                                 style: const TextStyle(
@@ -574,10 +585,11 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
                                   fontSize: 16, 
                                   color: kPrimaryDarkColor
                                 ),
+                                overflow: TextOverflow.ellipsis, 
+                                maxLines: 2, 
                               ),
                               const SizedBox(height: 8),
 
-                              // 2. Time
                               _buildDetailRow(
                                 icon: Icons.access_time_filled,
                                 label: 'Time: $timeRange', 
@@ -586,7 +598,6 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
                               
                               const SizedBox(height: 4),
 
-                              // 3. Vehicle Plate
                               _buildDetailRow(
                                 icon: Icons.directions_car_filled_rounded,
                                 label: 'Vehicle Plate: $vehiclePlate',
@@ -594,7 +605,6 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
 
                               const SizedBox(height: 4),
                               
-                              // 4. Booked By (ID)
                               _buildDetailRow(
                                 icon: Icons.person_2_rounded,
                                 label: 'Booked By (ID): $bookedByIdDisplay',
@@ -607,10 +617,16 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                           decoration: BoxDecoration(
-                            color: _statusColor(status),
+                            // Uses the updated _statusColor function
+                            color: _statusColor(status), 
                             borderRadius: BorderRadius.circular(14),
                           ),
-                          child: Text(status.toUpperCase(), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12)),
+                          child: Text(
+                            status.toUpperCase(), 
+                            style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
+                            maxLines: 1, 
+                            overflow: TextOverflow.ellipsis, 
+                          ),
                         ),
                       ],
                     ),

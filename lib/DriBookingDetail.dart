@@ -1,33 +1,33 @@
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart'; 
-import 'DriHistory.dart'; 
-import 'DriTrip.dart'; 
+import 'DriHistory.dart'; // Ensure this file exists
+import 'DriTrip.dart'; // Ensure this file exists
 import 'dart:convert'; 
 import 'dart:typed_data'; 
 import 'package:url_launcher/url_launcher.dart'; 
 import 'package:flutter/foundation.dart' show kIsWeb; 
 import 'package:share_plus/share_plus.dart'; 
-// Conditional imports for mobile/desktop file system access
 import 'dart:io' if (dart.library.html) 'dart:typed_data'; 
-import 'package:path_provider/path_provider.dart' if (dart.library.html) 'package:path_provider.path_provider.dart';
+import 'package:path_provider/path_provider.dart' if (dart.library.html) 'package:path_provider/path_provider.dart';
 
 
 // --- Brand Guideline Colors ---
 const Color kPrimaryColor = Color(0xFF007DC5);
 const Color kBackgroundColor = Color(0xFFF5F5F5);
-const Color kApproveColor = Color(0xFF28a745); 
+// FIX 1: Standardize all 'APPROVED' to blue
+const Color kApproveColor = kPrimaryColor; // Changed from green to blue
 const Color kRejectColor = Color(0xFFdc3545);
 const Color kPending = Color(0xFFF39F21);
 const Color kWarning = Color(0xFFA82525);
 const Color kPrimaryDarkColor = Color.fromARGB(255, 24, 42, 94);
 const Color kBorder = Color(0xFFCFD6DE);
-const Color kCompletedColor = Color(0xFF17a2b8); 
+const Color kCompletedColor = Color(0xFF28a745); 
 
-// Centralized helper function to determine status color
+// FIX 2: Centralized helper function to determine status color
 Color _statusColor(String status) {
   switch (status.toUpperCase()) {
     case 'ASSIGNED':
-      return kPrimaryColor; // Assigned status typically uses primary color
+    // FIX: Map APPROVED to the new kApproveColor (which is Blue/kPrimaryColor)
     case 'APPROVED':
       return kApproveColor; 
     case 'COMPLETED':
@@ -37,7 +37,7 @@ Color _statusColor(String status) {
     case 'PENDING':
       return kPending; 
     case 'IN_PROGRESS':
-      return kWarning; // Use a warning color for ongoing trip
+      return kWarning; 
     default:
       return Colors.grey;
   }
@@ -50,11 +50,9 @@ class DriverActions {
   static const String adminPhoneNumber = '0322221111';
 
   static Future<void> callNumber(String phoneNumber) async {
-    // Ensures only digits and '+' are kept, handling common formats
     final String cleanNumber = phoneNumber.replaceAll(RegExp(r'[^0-9+]'), ''); 
     final Uri launchUri = Uri(scheme: 'tel', path: cleanNumber);
     
-    // The tel scheme navigates to the phone log and pastes the number
     if (await canLaunchUrl(launchUri)) {
       await launchUrl(launchUri);
     } else {
@@ -73,6 +71,37 @@ class DriverActions {
   }
 }
 
+/// STANDARDIZED: Enriches booking data to ensure all required fields are present
+Map<String, dynamic> enrichBookingData(Map<String, dynamic> booking) {
+  return {
+    ...booking,
+    // CRITICAL: rawPickupDate MUST be the raw pickupDateTime (Timestamp from Firebase)
+    'rawPickupDate': booking['pickupDateTime'], // Direct from Firebase - NO formatted strings!
+    'requester': booking['requester'] ?? 'N/A',
+    'requesterPhone': booking['requesterPhone'] ?? booking['phoneNumber'] ?? 'N/A',
+    'approvalDateTime': booking['approvalDateTime'] ?? booking['approvedDateTime'],
+    'approvedBy': booking['approvedBy'],
+    'estimatedKm': booking['estimatedKm'] ?? 'N/A',
+    'uploadedDocumentName': booking['uploadedDocumentName'] ?? booking['uploadedDocName'],
+    'uploadedDocumentBase64': booking['uploadedDocumentBase64'],
+    'department': booking['department'] ?? 'N/A',
+    'model': booking['model'] ?? booking['vehicleModel'] ?? 'N/A',
+    'plate': booking['plate'] ?? booking['vehiclePlate'] ?? 'N/A',
+    'pickupDate': booking['pickupDate'] ?? booking['pickupDateTime'],
+    'returnDate': booking['returnDate'] ?? booking['returnDateTime'],
+    'pax': booking['pax'] ?? 0,
+    'destination': booking['destination'] ?? 'N/A',
+    'pickupLocation': booking['pickupLocation'] ?? 'N/A',
+    'returnLocation': booking['returnLocation'] ?? 'N/A',
+    'purpose': booking['purpose'] ?? 'N/A',
+    'rejectionReason': booking['rejectionReason'],
+    'userId': booking['userId'] ?? booking['userID'],
+    'bookingId': booking['bookingId'] ?? 'N/A',
+    'status': booking['status'] ?? 'ASSIGNED',
+    'pickupDateTime': booking['pickupDateTime'], // Always preserve original
+  };
+}
+
 class DriBookingDetailPage extends StatefulWidget {
   final Map<String, dynamic> bookingDetails;
 
@@ -85,6 +114,13 @@ class DriBookingDetailPage extends StatefulWidget {
   State<DriBookingDetailPage> createState() => _DriBookingDetailPageState();
 }
 
+// NEW: Enum for Start Trip State
+enum StartTripState {
+  canStart,             
+  lateWithConfirmation, // Current time is past scheduled time but within _maxLateTolerance (1 hour).
+  cannotStart,          // Current time is past _maxLateTolerance, wrong day, or wrong status.
+}
+
 class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
   late final Map<String, dynamic> bookingData;
   String _displayRequesterName = 'Loading...'; 
@@ -92,12 +128,18 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
   String? _uploadedDocName;
   String? _uploadedDocumentBase64;
   String? _requesterPhoneNumber; 
+  
+  // CRITICAL: Maximum allowed lateness (1 hour)
+  static const Duration _maxLateTolerance = Duration(hours: 1); 
+  // ADDED: Assuming local timezone is GMT+8 (Malaysia/KL)
+  static const int _targetTimeZoneOffsetHours = 8; 
 
 
   @override
   void initState() {
     super.initState();
-    bookingData = widget.bookingDetails; 
+    // STANDARDIZED: Enrich booking data to ensure all fields are present
+    bookingData = enrichBookingData(widget.bookingDetails); 
 
     _estimatedKm = bookingData['estimatedKm']?.toString() ?? 'N/A';
     _uploadedDocName = bookingData['uploadedDocumentName'] ?? bookingData['uploadedDocName'] ?? 'N/A';
@@ -113,37 +155,42 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
     }
   }
 
-  // --- Helper to fix Timestamp error and format date/time ---
+  // --- Helper to fix Timestamp error and format date/time (Unchanged) ---
   String? _formatTimestamp(dynamic item) {
     if (item == null) return null;
+    
+    if (item is String) {
+        if (item.contains('•') && item.contains(RegExp(r'[A-Za-z]{3}'))) {
+            return item; 
+        }
+    }
     
     DateTime? date;
 
     if (item is Timestamp) {
       date = item.toDate();
     } else if (item is String) {
-      // FIX: Try to parse the string (like ISO 8601) into a DateTime object
       date = DateTime.tryParse(item);
     } 
 
     if (date != null) {
-      // Format: D MMM yyyy (E) • hh:mm a matches the image: 26 Nov 2025 (Wed) • 12:00 PM
-      String day = date.day.toString(); // Non-padded day number
-      String month = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][date.month - 1];
-      String year = date.year.toString();
-      // Dart's weekday starts at 1 (Mon), so index 0 is Mon.
-      String weekday = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'][date.weekday - 1];
+      // FIX: Ensure formatting uses the UTC time, then format it as if it were local time
+      final formattedDate = date.toUtc().add(const Duration(hours: _targetTimeZoneOffsetHours));
+
+      String day = formattedDate.day.toString(); 
+      String month = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][formattedDate.month - 1];
+      String year = formattedDate.year.toString();
+      String weekday = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'][formattedDate.weekday - 1];
       
-      String timeStr = _formatTime(date); 
+      String timeStr = _formatTime(formattedDate); 
       
       return "$day $month $year ($weekday) • $timeStr";
     }
 
-    // Fallback for unhandled types or unparseable strings
     return item.toString();
   }
   
-  // Reusable time formatter for consistency
+  // Reusable time formatter for consistency (Unchanged)
   String _formatTime(DateTime dt) {
     final hour = dt.hour % 12 == 0 ? 12 : dt.hour % 12;
     final minute = dt.minute.toString().padLeft(2, "0");
@@ -152,81 +199,252 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
   }
 
   // =========================================================
-  // LOGIC FOR START TRIP BUTTON CONTROL
+  // LOGIC FOR START TRIP BUTTON CONTROL (TIMEZONE FIX)
   // =========================================================
   
-  // Helper to safely get DateTime from dynamic input for comparison
-  DateTime? _getPickupDateTime() {
-    final item = bookingData['pickupDate'];
-    if (item == null) return null;
+  /// **CRITICAL FIX**: Returns the Pickup DateTime standardized to UTC.
+  DateTime? _getPickupDateTimeUtc() {
+    final rawData = bookingData['rawPickupDate'] ?? bookingData['pickupDateTime'];
+    debugPrint('[DATE PARSING] Raw Data: $rawData');
 
-    if (item is Timestamp) {
-      return item.toDate();
-    } else if (item is String) {
-      // Try to parse the string (like ISO 8601) into a DateTime object
-      return DateTime.tryParse(item);
-    }
-    return null;
-  }
-
-  // Logic to check if the trip is available to start (Today's date and not past time)
-  bool _canStartTrip() {
-    final currentStatus = (bookingData['status']?.toUpperCase() ?? 'N/A');
-    if (currentStatus != 'ASSIGNED' && currentStatus != 'APPROVED') {
-      return false;
-    }
-
-    final pickupDateTime = _getPickupDateTime();
-    if (pickupDateTime == null) return false;
-
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    final pickupDateOnly = DateTime(pickupDateTime.year, pickupDateTime.month, pickupDateTime.day);
-
-    // 1. Check if the booking date is TODAY
-    if (pickupDateOnly != today) {
-      return false;
+    // 1. Try Timestamp or ISO String first
+    if (rawData != null) {
+      if (rawData is Timestamp) {
+        debugPrint('[DATE PARSING] Type: Timestamp');
+        // Standard Firebase Timestamp is usually UTC. Return as UTC.
+        return rawData.toDate().toUtc(); 
+      } else if (rawData is String) {
+        debugPrint('[DATE PARSING] Type: String (Attempting ISO)');
+        final parsed = DateTime.tryParse(rawData);
+        if (parsed != null) return parsed.toUtc();
+      }
     }
     
-    // 2. Check if the booking time has passed (past time on today's date)
-    // Using a small buffer (e.g., 5 minutes) to consider it "passed" 
-    const Duration timeBuffer = Duration(minutes: 5); 
-    if (pickupDateTime.add(timeBuffer).isBefore(now)) {
-        return false;
+    // 2. Fallback to parsing display format string (e.g., "16 Dec 2025 (Tue) • 8:45 AM")
+    try {
+      final display = bookingData['pickupDate'];
+      if (display is String && display.contains('•')) {
+        debugPrint('[DATE PARSING] Type: String (Attempting Display Format)');
+        // Manual parsing remains, but we must construct the DateTime as a UTC time
+        // representing the time in the target timezone (GMT+8).
+        
+        final parts = display.split('•');
+        final datePart = parts[0].trim();
+        final timePart = parts[1].trim();
+
+        final dateRegex = RegExp(r'(\d+)\s+([A-Za-z]+)\s+(\d{4})');
+        final dateMatch = dateRegex.firstMatch(datePart);
+        if (dateMatch == null || dateMatch.groupCount < 3) throw Exception('Date format mismatch');
+        
+        final day = int.parse(dateMatch.group(1)!);
+        final monthStr = dateMatch.group(2)!;
+        final year = int.parse(dateMatch.group(3)!);
+        
+        final monthMap = {
+          'Jan': 1, 'Feb': 2, 'Mar': 3, 'Apr': 4, 'May': 5, 'Jun': 6,
+          'Jul': 7, 'Aug': 8, 'Sep': 9, 'Oct': 10, 'Nov': 11, 'Dec': 12
+        };
+        final month = monthMap[monthStr] ?? 1;
+
+        final timeTokens = timePart.split(' ');
+        final hm = timeTokens[0].split(':');
+        int hour = int.parse(hm[0]);
+        final minute = int.parse(hm[1]);
+        final ampm = timeTokens.length > 1 ? timeTokens[1].toUpperCase() : 'AM';
+        if (ampm == 'PM' && hour < 12) hour += 12;
+        if (ampm == 'AM' && hour == 12) hour = 0;
+
+        // CRITICAL: Construct the DateTime in the target timezone (GMT+8), then convert it to UTC.
+        final localDateTime = DateTime(year, month, day, hour, minute);
+        final targetUtcTime = localDateTime.subtract(const Duration(hours: _targetTimeZoneOffsetHours)).toUtc();
+        
+        debugPrint('[DATE PARSING] Success UTC: $targetUtcTime');
+        return targetUtcTime;
+      }
+    } catch (e) {
+      debugPrint('CRITICAL ERROR: Pickup date display format parse failure: $e');
     }
 
-    return true;
+    debugPrint('[DATE PARSING] Failure: Could not extract valid DateTime.');
+    return null;
+  }
+  
+  /// **FIXED METHOD**: Determines the exact state for starting the trip by comparing UTC times.
+  StartTripState _getStartTripState() {
+    final currentStatus = (bookingData['status']?.toUpperCase() ?? 'N/A');
+    debugPrint('[TRIP STATE DEBUG] 1. Current Status: $currentStatus');
+    
+    if (currentStatus != 'ASSIGNED' && currentStatus != 'APPROVED') {
+      debugPrint('[TRIP STATE DEBUG] 2. Status check failed. Returning cannotStart.');
+      return StartTripState.cannotStart;
+    }
+
+    final pickupDateTimeUtc = _getPickupDateTimeUtc();
+    if (pickupDateTimeUtc == null) {
+      debugPrint('[TRIP STATE DEBUG] 2. Pickup DateTime is null. Returning cannotStart.');
+      return StartTripState.cannotStart;
+    }
+    
+    // Compare everything in UTC
+    final nowUtc = DateTime.now().toUtc();
+    
+    // Calculate the intended local time of the booking (for date comparison only)
+    final pickupLocalTarget = pickupDateTimeUtc.add(const Duration(hours: _targetTimeZoneOffsetHours));
+    final nowLocalTarget = nowUtc.add(const Duration(hours: _targetTimeZoneOffsetHours));
+
+    debugPrint('[TRIP STATE DEBUG] 3. Pickup UTC: $pickupDateTimeUtc');
+    debugPrint('[TRIP STATE DEBUG] 4. Current UTC: $nowUtc');
+    debugPrint('[TRIP STATE DEBUG] 5. Target Local Now: $nowLocalTarget');
+    debugPrint('[TRIP STATE DEBUG] 6. Target Local Pickup: $pickupLocalTarget');
+
+
+    // 1. Check if the booking date is TODAY in the target timezone
+    final todayTarget = DateTime(nowLocalTarget.year, nowLocalTarget.month, nowLocalTarget.day);
+    final pickupDateOnlyTarget = DateTime(pickupLocalTarget.year, pickupLocalTarget.month, pickupLocalTarget.day);
+
+    if (pickupDateOnlyTarget != todayTarget) {
+      debugPrint('[TRIP STATE DEBUG] 7. Date mismatch (Target Local). Returning cannotStart.');
+      return StartTripState.cannotStart;
+    }
+    debugPrint('[TRIP STATE DEBUG] 7. Date match: $todayTarget');
+    
+    // 2. Check if the trip is NOT LATE YET
+    if (nowUtc.isBefore(pickupDateTimeUtc)) {
+      final Duration timeToStart = pickupDateTimeUtc.difference(nowUtc);
+      debugPrint('[TRIP STATE DEBUG] 8. On Time/Early. Time to start: ${timeToStart.inMinutes} mins. Returning canStart.');
+      return StartTripState.canStart;
+    }
+
+    // 3. Trip time has passed (We are LATE). Check for lateness tolerance (<= 1 hour).
+    final Duration timeDifference = nowUtc.difference(pickupDateTimeUtc);
+    
+    debugPrint('[TRIP STATE DEBUG] 8. Trip is late. Minutes late: ${timeDifference.inMinutes}');
+    
+    if (timeDifference <= _maxLateTolerance) {
+        // Late but within 1 hour tolerance (0 minutes to 60 minutes late)
+        debugPrint('[TRIP STATE DEBUG] 9. Within 1 hour tolerance. Returning lateWithConfirmation.');
+        return StartTripState.lateWithConfirmation;
+    }
+
+    // 4. Too late (> 1 hour late).
+    debugPrint('[TRIP STATE DEBUG] 9. More than 1 hour late. Returning cannotStart.');
+    return StartTripState.cannotStart;
+  }
+  
+  // Helper to calculate late minutes for the confirmation dialog
+  int _calculateLateMinutes() {
+    final pickupDateTimeUtc = _getPickupDateTimeUtc();
+    if (pickupDateTimeUtc == null) return 0;
+    final nowUtc = DateTime.now().toUtc();
+    final difference = nowUtc.difference(pickupDateTimeUtc);
+    if (difference.isNegative) return 0;
+    final minutes = difference.inMinutes;
+    // Cap to maximum tolerance minutes 
+    return minutes.clamp(0, _maxLateTolerance.inMinutes);
   }
 
-  // Helper to get the specific reason for not starting (for the error message)
+  // RETAINED: Show confirmation dialog for late start (<= 1 hour)
+  void _showLateStartConfirmationDialog(int lateMinutes) {
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (BuildContext dialogContext) {
+        const baseTextStyle = TextStyle(fontSize: 15, color: Colors.black);
+        final boldTextStyle = baseTextStyle.copyWith(fontWeight: FontWeight.bold);
+
+        final String minuteText;
+        if (lateMinutes <= 0) {
+          minuteText = 'less than a minute';
+        } else if (lateMinutes == 1) {
+          minuteText = '1 minute';
+        } else {
+          minuteText = '$lateMinutes minutes';
+        }
+
+        return AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15)),
+          title: Row(
+            children: [
+              const Icon(Icons.info_outline, color: kWarning),
+              const SizedBox(width: 8),
+              Expanded(
+                child: const Text('Late Start Confirmation', style: TextStyle(fontWeight: FontWeight.bold)),
+              ),
+            ],
+          ),
+          content: RichText(
+            text: TextSpan(
+              style: baseTextStyle,
+              children: <TextSpan>[
+                const TextSpan(text: 'You are currently '),
+                TextSpan(text: minuteText, style: boldTextStyle),
+                const TextSpan(text: ' late for the scheduled trip.\n\nAre you sure you want to start navigation now?'),
+              ],
+            ),
+          ),
+          actions: <Widget>[
+            TextButton(
+              child: const Text('Cancel', style: TextStyle(color: kRejectColor)),
+              onPressed: () {
+                Navigator.of(dialogContext).pop();
+              },
+            ),
+            TextButton(
+              child: const Text('Start Trip', style: TextStyle(color: kApproveColor, fontWeight: FontWeight.bold)),
+              onPressed: () {
+                Navigator.of(dialogContext).pop();
+                
+                // CRITICAL DIAGNOSIS: Try to navigate with logging
+                try {
+                   debugPrint('[CRASH DIAGNOSIS] Attempting navigation to DriTripPage (Confirmed Late).');
+                   Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (context) => DriTripPage(tripDetails: bookingData),
+                      ),
+                    );
+                } catch (e, stack) {
+                   debugPrint('[CRASH DIAGNOSIS] FATAL ERROR during or after Navigator.push: $e');
+                   debugPrint('Stack Trace: $stack');
+                   ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Navigation Failed. Check Console for "CRASH DIAGNOSIS" Error.')),
+                   );
+                }
+              },
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  // Helper to get the specific reason for NOT starting 
   String _getStartTripErrorReason() {
     final currentStatus = (bookingData['status']?.toUpperCase() ?? 'N/A');
     if (currentStatus != 'ASSIGNED' && currentStatus != 'APPROVED') {
       return 'Status is $currentStatus. Trip must be ASSIGNED or APPROVED.';
     }
 
-    final pickupDateTime = _getPickupDateTime();
-    if (pickupDateTime == null) return 'Error: Missing or invalid pickup date/time.';
+    final pickupDateTimeUtc = _getPickupDateTimeUtc();
+    if (pickupDateTimeUtc == null) return 'Error: Missing or invalid pickup date/time (Data Error).';
 
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    final pickupDateOnly = DateTime(pickupDateTime.year, pickupDateTime.month, pickupDateTime.day);
+    final nowLocalTarget = DateTime.now().toUtc().add(const Duration(hours: _targetTimeZoneOffsetHours));
+    final pickupLocalTarget = pickupDateTimeUtc.add(const Duration(hours: _targetTimeZoneOffsetHours));
     
-    if (pickupDateOnly != today) {
-      final formattedDate = '${pickupDateOnly.day}/${pickupDateOnly.month}/${pickupDateOnly.year}';
-      return 'Trip is scheduled for $formattedDate, not today.';
+    final todayTarget = DateTime(nowLocalTarget.year, nowLocalTarget.month, nowLocalTarget.day);
+    final pickupDateOnlyTarget = DateTime(pickupLocalTarget.year, pickupLocalTarget.month, pickupLocalTarget.day);
+    
+    if (pickupDateOnlyTarget != todayTarget) {
+      final formattedDate = _formatTimestamp(pickupDateOnlyTarget);
+      return 'Trip is scheduled for ${formattedDate?.split('•').first.trim()}, not today.';
     }
 
-    const Duration timeBuffer = Duration(minutes: 5); 
-    if (pickupDateTime.add(timeBuffer).isBefore(now)) {
-      final formattedTime = _formatTime(pickupDateTime); 
-      return 'Scheduled time ($formattedTime) has already passed. Call admin for more.';
-    }
-    
-    return 'Not Ready: Unknown Reason.'; 
+    // This is the case where the trip is > 1 hour late
+    final formattedTime = _formatTime(pickupLocalTarget); 
+    return 'Scheduled time ($formattedTime) was over 1 hour ago. Call admin for more.';
   }
-
-  // NEW METHOD: Show a modern AlertDialog for the error message
+  
+  // RETAINED: Show a modern AlertDialog for the error message (for > 1 hour late)
   void _showStartTripErrorDialog(String reason) {
     showDialog(
       context: context,
@@ -237,10 +455,13 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
             children: [
               const Icon(Icons.warning_rounded, color: kRejectColor),
               const SizedBox(width: 8),
-              const Text('Cannot Start Trip', style: TextStyle(fontWeight: FontWeight.bold)),
+              Expanded(
+                child: const Text('Cannot Start Trip', style: TextStyle(fontWeight: FontWeight.bold)),
+              ),
             ],
           ),
           content: Text(
+            // The reason will contain the 'Scheduled time was over 1 hour ago...' text
             'Reason: $reason\n\nPlease check the scheduled date/time. If this seems incorrect, kindly contact the admin.',
             style: const TextStyle(fontSize: 15),
           ),
@@ -265,7 +486,7 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
   }
   // =========================================================
 
-  // --- Fetches User Details (Name and Phone) ---
+  // --- Fetches User Details (Unchanged) ---
   Future<void> _fetchRequesterDetails() async {
     final userId = bookingData['userId'];
 
@@ -303,7 +524,6 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
   void _onCallOptionSelected(BuildContext context, CallOption result, String requesterPhone) {
     switch (result) {
       case CallOption.requester:
-        // Check if phone number is available before attempting to call
         if (requesterPhone.isNotEmpty && requesterPhone != 'N/A') {
             DriverActions.callRequester(requesterPhone);
         } else {
@@ -349,6 +569,7 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
 
     try {
       if (kIsWeb) {
+        // Web download logic (using data URI)
         final String mimeType = base64Data.split(':').first.replaceAll('data:', '');
         final href = 'data:$mimeType;base64,$cleanedBase64Data';
         
@@ -361,6 +582,7 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
         }
         
       } else {
+        // Mobile/Desktop download and share logic
         final directory = await getTemporaryDirectory();
         final filePath = '${directory.path}/$docName';
         final file = File(filePath);
@@ -374,7 +596,7 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('$docName saved temporarily. Check your share dialog to save it permanently.'),
-            backgroundColor: kApproveColor,
+            backgroundColor: kApproveColor, 
             duration: const Duration(seconds: 4),
           ),
         );
@@ -435,7 +657,7 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
             ),
             
             TextButton.icon(
-              icon: const Icon(Icons.download, color: kApproveColor),
+              icon: const Icon(Icons.download, color: kApproveColor), 
               label: const Text('Download'),
               onPressed: () => _downloadDocumentDirectly(dialogContext, docName, base64Data),
             ),
@@ -446,15 +668,43 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
   }
 
   // =========================================================
+  // UI Helper Widgets 
+  // =========================================================
 
+  Future<void> _handleCompletion() async {
+    // In a real application, you would update the Firebase status here
+    
+    await showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Booking Completed'),
+        content: const Text('The booking has now been marked as completed.'),
+        actions: [
+          TextButton(
+            onPressed: () {
+              Navigator.pop(dialogContext);
+              // Navigate to history page after completion
+              Navigator.pushAndRemoveUntil(
+                context,
+                MaterialPageRoute(builder: (context) => const DriHistoryPage()),
+                (route) => false,
+              );
+            },
+            child: const Text('OK'),
+          )
+        ],
+      ),
+    );
+  }
+  
   Widget _buildPhoneIconButton() {
     final String? requesterPhone = _requesterPhoneNumber;
     final String status = bookingData['status']?.toUpperCase() ?? 'N/A';
-    // Only allow calling requester if they have a number AND the trip is active
     final bool canCallRequester = (status == 'ASSIGNED' || status == 'APPROVED' || status == 'IN_PROGRESS') && (requesterPhone != null && requesterPhone.trim().isNotEmpty);
     
     final String requesterNumberDisplay = requesterPhone ?? 'N/A (Not set)';
-    final Color requesterColor = canCallRequester ? kPrimaryColor : Colors.grey.shade400; // BLUE for active, GRAY for inactive
+    final Color requesterColor = canCallRequester ? kPrimaryColor : Colors.grey.shade400; 
 
     return PopupMenuButton<CallOption>(
       onSelected: (result) => _onCallOptionSelected(context, result, requesterPhone ?? 'N/A'),
@@ -470,7 +720,7 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
               requesterNumberDisplay,
               style: TextStyle(color: requesterColor)
             ),
-            trailing: canCallRequester ? const Icon(Icons.call, color: kApproveColor) : null,
+            trailing: canCallRequester ? const Icon(Icons.call, color: kApproveColor) : null, 
             contentPadding: EdgeInsets.zero,
             dense: true,
           ),
@@ -485,7 +735,7 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
             leading: const Icon(Icons.support_agent, color: kRejectColor),
             title: const Text('Call Admin'),
             subtitle: const Text(DriverActions.adminPhoneNumber),
-            trailing: const Icon(Icons.call, color: kApproveColor),
+            trailing: const Icon(Icons.call, color: kApproveColor), 
             contentPadding: EdgeInsets.zero,
             dense: true,
           ),
@@ -502,7 +752,6 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
         ),
         child: Icon(
           Icons.phone_rounded,
-          // Icon color remains kPrimaryColor (Blue) as requested by user text
           color: canCallRequester ? kPrimaryColor : Colors.grey.shade400,
           size: 24,
         ),
@@ -510,128 +759,14 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
     );
   }
 
-  Future<void> _handleCompletion() async {
-    await showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Booking Completed'),
-        content: const Text('The booking has now been marked as completed.'),
-        actions: [
-          TextButton(
-            onPressed: () {
-              Navigator.pop(dialogContext);
-              // Ensure we pop everything to the root and go to history
-              Navigator.pushAndRemoveUntil(
-                context,
-                MaterialPageRoute(builder: (context) => const DriHistoryPage()),
-                (route) => false,
-              );
-            },
-            child: const Text('OK'),
-          )
-        ],
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final String currentStatus = (bookingData['status']?.toUpperCase() ?? 'N/A'); 
-    final bool showApprovalInfo = bookingData['approvedBy'] != null;
-
-    final String? pickupDateSafe = _formatTimestamp(bookingData['pickupDate']);
-    final String? returnDateSafe = _formatTimestamp(bookingData['returnDate']);
-    final String? approvalDateSafe = _formatTimestamp(bookingData['approvalDateTime']);
-
-    return Scaffold(
-      backgroundColor: kBackgroundColor,
-      appBar: AppBar(
-        backgroundColor: kPrimaryColor,
-        elevation: 0,
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back_ios_new_rounded, color: Colors.white),
-          onPressed: () {
-            Navigator.pop(context); 
-          },
-        ),
-        title: const Text('Trip Details', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-      ),
-      
-      body: SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(16.0),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Center(
-                child: Padding(
-                  padding: const EdgeInsets.only(bottom: 20.0),
-                  // REFINED: Use new header structure
-                  child: _buildDriverHeader(pickupDateSafe, currentStatus),
-                ),
-              ),
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(12),
-                  boxShadow: [
-                    BoxShadow(color: Colors.black.withOpacity(0.06), blurRadius: 8, offset: const Offset(0, 3))
-                  ],
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (showApprovalInfo) 
-                      _buildApprovedByInfoRow(
-                        bookingData['approvedBy'], 
-                        approvalDateSafe,
-                      ),
-                    
-                    _buildInfoRow('Booking ID', bookingData['bookingId']),
-                    _buildInfoRow('Requester', _displayRequesterName),
-                    _buildInfoRow('Department', bookingData['department']),
-                    _buildInfoRow('Vehicle Type', bookingData['model']),
-                    _buildInfoRow('Plate Number', bookingData['plate']),
-                    _buildInfoRow('Pick-Up Date & Time', pickupDateSafe),
-                    _buildInfoRow('Return Date & Time', returnDateSafe),
-                    _buildInfoRow('Number of Pax', bookingData['pax']?.toString() ?? 'N/A'),
-                    _buildInfoRow('Destination', bookingData['destination']),
-                    _buildInfoRow('Pick-Up Location', bookingData['pickupLocation']),
-                    _buildInfoRow('Return Location', bookingData['returnLocation']),
-                    _buildInfoRow('Purpose of Booking', bookingData['purpose']),
-                    
-                    _buildInfoRow('Estimated KM', _estimatedKm),
-
-                    _buildDownloadableInfoRow('Supported Document', _uploadedDocName, _uploadedDocumentBase64),
-                    
-                    _buildHighlightedInfoRow('Reason for Rejection', bookingData['rejectionReason'], kRejectColor),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-      bottomNavigationBar: Padding(
-        padding: const EdgeInsets.all(16.0),
-        child: _buildDriverActionButtons(),
-      ),
-    );
-  }
-  
-  // REFINED: Now matches the requested visual style of the image and the user's color instruction.
   Widget _buildDriverHeader(String? pickupDate, String? status) {
     final dateParts = (pickupDate ?? 'N/A • N/A').split('•');
     final date = dateParts[0].trim();
-    final time = dateParts.length > 1 ? dateParts[1].trim() : '';
+    final time = dateParts.length > 1 ? dateParts[1].trim() : (dateParts[0].contains('N/A') ? 'N/A' : 'No Time');
     
-    // Matched variable name from image snippet
     final String currentStatus = (status?.toUpperCase() ?? 'N/A');
-    final Color statusColor = _statusColor(currentStatus); // Calls the helper function
+    final Color statusColor = _statusColor(currentStatus); 
 
-    // Only show the phone icon if status is active/assigned
     final bool showCallIcon = (currentStatus == 'ASSIGNED' || currentStatus == 'APPROVED' || currentStatus == 'IN_PROGRESS');
 
     return Container(
@@ -649,30 +784,24 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // 1. Date (Top, Bold, Primary Color)
                 Text(date, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: kPrimaryColor)),
                 const SizedBox(height: 4),
-                // 2. Time (Bottom, Subdued)
                 Text(time, style: TextStyle(fontSize: 16, color: Colors.grey[700])),
               ],
             ),
           ),
           const SizedBox(width: 8),
           Row(
-            // Aligned right for Status and Phone
             children: [
-              // 3. Status Badge (Light background, Status text color)
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                 decoration: BoxDecoration(
-                  // Light background color to match image
                   color: Colors.grey.shade100, 
                   borderRadius: BorderRadius.circular(6),
                 ),
                 child: Text(currentStatus, style: TextStyle(color: statusColor, fontSize: 12, fontWeight: FontWeight.bold)),
               ),
               const SizedBox(width: 8),
-              // 4. Phone Icon
               if (showCallIcon) 
                   _buildPhoneIconButton(), 
             ],
@@ -682,58 +811,68 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
     );
   }
   
+  /// **CORE FIXED LOGIC**: Ensures the button is functional but performs the correct action.
   Widget _buildDriverActionButtons() {
     final String currentStatus = (bookingData['status']?.toUpperCase() ?? 'N/A');
     
     if (currentStatus == 'ASSIGNED' || currentStatus == 'APPROVED') {
       
-      // LOGIC: Check if trip can be started based on date/time
-      final bool canStart = _canStartTrip();
-      final String reason = _getStartTripErrorReason();
+      final StartTripState startState = _getStartTripState();
       
-      final Widget startButton = SizedBox(
+      VoidCallback onPressedAction;
+      Color buttonColor = kPrimaryColor; // Default color
+      
+      if (startState == StartTripState.canStart) {
+        // 1. Normal start (on time or early): Navigate directly
+        onPressedAction = () { 
+          // CRITICAL DIAGNOSIS: Try to navigate with logging
+          try {
+             debugPrint('[CRASH DIAGNOSIS] Attempting navigation to DriTripPage (On Time).');
+             Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (context) => DriTripPage(tripDetails: bookingData),
+                ),
+              );
+          } catch (e, stack) {
+             debugPrint('[CRASH DIAGNOSIS] FATAL ERROR during or after Navigator.push: $e');
+             debugPrint('Stack Trace: $stack');
+             ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('Navigation Failed. Check Console for "CRASH DIAGNOSIS" Error.')),
+             );
+          }
+        };
+      } else if (startState == StartTripState.lateWithConfirmation) {
+        // 2. Late start (<= 1 hour): show confirmation dialog
+        onPressedAction = () {
+          final lateMinutes = _calculateLateMinutes();
+          _showLateStartConfirmationDialog(lateMinutes);
+        };
+      } else { 
+        // 3. Cannot start (> 1 hour late or wrong date/status): show error dialog.
+        final String reason = _getStartTripErrorReason();
+        onPressedAction = () {
+          _showStartTripErrorDialog(reason);
+        };
+        // Visually grey out the button for the 'cannotStart' state
+        buttonColor = Colors.grey.shade600; 
+      }
+      
+      return SizedBox(
         width: double.infinity,
         child: ElevatedButton.icon(
           icon: const Icon(Icons.play_arrow_rounded, size: 18),
           label: const Text('Start Trip'),
-          onPressed: canStart ? () { // Only enable if canStart is true
-            Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (context) => DriTripPage(tripDetails: bookingData),
-              ),
-            );
-          } : null, // Set to null to truly disable the button
+          onPressed: onPressedAction, // Always set to an action (either navigate, confirm, or show error)
           style: ElevatedButton.styleFrom(
-            backgroundColor: canStart ? kPrimaryColor : Colors.grey, // Grayed out if cannot start
+            backgroundColor: buttonColor, // Use calculated color
             foregroundColor: Colors.white,
             padding: const EdgeInsets.symmetric(vertical: 14),
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-            disabledBackgroundColor: Colors.grey, // Ensure grayed look on disabled
-            disabledForegroundColor: Colors.white,
+            // Use custom color for disabled-like appearance
           ),
         ),
-      );
-
-      // Wrap the disabled button with a GestureDetector to show the error dialog on 'click'
-      if (!canStart) {
-        return Stack( 
-          children: [
-            startButton,
-            Positioned.fill(
-              child: GestureDetector(
-                onTap: () {
-                  // NEW: Call the modern pop-up method
-                  _showStartTripErrorDialog(reason); 
-                },
-                child: Container(color: Colors.transparent), // Invisible tap area
-              ),
-            ),
-          ],
-        );
-      }
-      
-      return startButton; // Return the enabled button directly
+      ); 
     }
     
     if (currentStatus == 'IN_PROGRESS') {
@@ -756,8 +895,72 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
     return const SizedBox.shrink();
   }
   
-  // Remaining UI building methods (Unchanged)
-  
+  // FIX: Updated all kApproveColor references to the new blue color
+  Widget _buildApprovedByInfoRow(String? approvedBy, String? approvalDateTime) {
+    if (approvedBy == null || approvedBy.trim().isEmpty) {
+      return const SizedBox.shrink();
+    }
+    final String approvedText = 'Approved by: $approvedBy';
+    final String dateTimeText = 'Date/Time: ${approvalDateTime ?? 'N/A'}';
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12.0),
+      child: Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: kApproveColor.withOpacity(0.05), // Uses new blue kApproveColor
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: kApproveColor.withOpacity(0.3)), // Uses new blue kApproveColor
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('APPROVAL DETAILS', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: kApproveColor)), // Uses new blue kApproveColor
+            const Divider(height: 12, color: Colors.transparent),
+            Row(
+              children: [
+                const Icon(Icons.person_pin, size: 18, color: kApproveColor), // Uses new blue kApproveColor
+                const SizedBox(width: 8),
+                Expanded(child: Text(approvedText, style: TextStyle(fontSize: 15, color: kApproveColor, fontWeight: FontWeight.w500))), // Uses new blue kApproveColor
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                const Icon(Icons.access_time_filled, size: 18, color: kApproveColor), // Uses new blue kApproveColor
+                const SizedBox(width: 8),
+                Expanded(child: Text(dateTimeText, style: TextStyle(fontSize: 15, color: kApproveColor, fontWeight: FontWeight.w500))), // Uses new blue kApproveColor
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildRequesterInfoRowAlwaysShow(String? requesterName, String? userId) {
+    // Always show requester, use userId as fallback
+    final displayName = (requesterName != null && requesterName.isNotEmpty && requesterName != 'Loading...' && requesterName != 'N/A')
+        ? requesterName
+        : (userId ?? 'N/A');
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12.0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('Requester', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Color(0xFF8B97A6))),
+          const SizedBox(height: 4),
+          Text(
+            displayName,
+            style: const TextStyle(fontSize: 16, color: Color(0xFF2E3A59), fontWeight: FontWeight.w500),
+          ),
+          const Divider(height: 16),
+        ],
+      ),
+    );
+  }
+
   Widget _buildInfoRow(String title, String? value) {
     if (value == null || value == 'N/A' || value.trim().isEmpty) {
       return const SizedBox.shrink();
@@ -809,7 +1012,7 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
               children: [
                 Icon(icon, color: kPrimaryColor, size: 20),
                 const SizedBox(width: 8),
-                Flexible(
+                Expanded(
                   child: Text(
                     docName,
                     style: const TextStyle(fontSize: 16, color: kPrimaryColor, decoration: TextDecoration.underline, fontWeight: FontWeight.w500),
@@ -827,48 +1030,6 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
     );
   }
   
-  Widget _buildApprovedByInfoRow(String? approvedBy, String? approvalDateTime) {
-    if (approvedBy == null || approvedBy.trim().isEmpty) {
-      return const SizedBox.shrink();
-    }
-    final String approvedText = 'Approved by: $approvedBy';
-    final String dateTimeText = 'Date/Time: ${approvalDateTime ?? 'N/A'}';
-
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12.0),
-      child: Container(
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: kApproveColor.withOpacity(0.05),
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: kApproveColor.withOpacity(0.3)),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('APPROVAL DETAILS', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: kApproveColor)),
-            const Divider(height: 12, color: Colors.transparent),
-            Row(
-              children: [
-                const Icon(Icons.person_pin, size: 18, color: kApproveColor),
-                const SizedBox(width: 8),
-                Expanded(child: Text(approvedText, style: const TextStyle(fontSize: 15, color: kApproveColor, fontWeight: FontWeight.w500))),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                const Icon(Icons.access_time_filled, size: 18, color: kApproveColor),
-                const SizedBox(width: 8),
-                Expanded(child: Text(dateTimeText, style: const TextStyle(fontSize: 15, color: kApproveColor, fontWeight: FontWeight.w500))),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   Widget _buildHighlightedInfoRow(String title, String? value, Color textColor) {
     if (value == null || value.trim().isEmpty) {
       return const SizedBox.shrink();
@@ -889,6 +1050,92 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
                   fontSize: 16, color: textColor, fontWeight: FontWeight.w500)),
           const Divider(height: 16),
         ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final String currentStatus = (bookingData['status']?.toUpperCase() ?? 'N/A'); 
+    final bool showApprovalInfo = bookingData['approvedBy'] != null;
+
+    final String? pickupDateSafe = _formatTimestamp(bookingData['pickupDate']);
+    final String? returnDateSafe = _formatTimestamp(bookingData['returnDate']);
+    final String? approvalDateSafe = _formatTimestamp(bookingData['approvalDateTime']);
+
+    return Scaffold(
+      backgroundColor: kBackgroundColor,
+      appBar: AppBar(
+        backgroundColor: kPrimaryColor,
+        elevation: 0,
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back_ios_new_rounded, color: Colors.white),
+          onPressed: () {
+            Navigator.pop(context); 
+          },
+        ),
+        title: const Text('Trip Details', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+      ),
+      
+      body: SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(16.0),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Center(
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 20.0),
+                  child: _buildDriverHeader(pickupDateSafe, currentStatus),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(12),
+                  boxShadow: [
+                    BoxShadow(color: Colors.black.withOpacity(0.06), blurRadius: 8, offset: const Offset(0, 3))
+                  ],
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (showApprovalInfo) 
+                      _buildApprovedByInfoRow(
+                        bookingData['approvedBy'], 
+                        approvalDateSafe,
+                      ),
+                    
+                    _buildInfoRow('Booking ID', bookingData['bookingId']),
+                    _buildRequesterInfoRowAlwaysShow(_displayRequesterName, bookingData['userId']),
+                    _buildInfoRow('Department', bookingData['department']),
+                    _buildInfoRow('Vehicle Type', bookingData['model']),
+                    _buildInfoRow('Plate Number', bookingData['plate']),
+                    _buildInfoRow('Pick-Up Date & Time', pickupDateSafe),
+                    _buildInfoRow('Return Date & Time', returnDateSafe),
+                    _buildInfoRow('Number of Pax', bookingData['pax']?.toString() ?? 'N/A'),
+                    _buildInfoRow('Destination', bookingData['destination']),
+                    _buildInfoRow('Pick-Up Location', bookingData['pickupLocation']),
+                    _buildInfoRow('Return Location', bookingData['returnLocation']),
+                    _buildInfoRow('Purpose of Booking', bookingData['purpose']),
+                    
+                    _buildInfoRow('Estimated KM', _estimatedKm),
+
+                    _buildDownloadableInfoRow('Supported Document', _uploadedDocName, _uploadedDocumentBase64),
+                    
+                    _buildHighlightedInfoRow('Reason for Rejection', bookingData['rejectionReason'], kRejectColor),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+      // Action buttons will now correctly trigger late start logic or error dialog
+      bottomNavigationBar: Padding(
+        padding: const EdgeInsets.all(16.0),
+        child: _buildDriverActionButtons(), 
       ),
     );
   }

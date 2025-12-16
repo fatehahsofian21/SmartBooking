@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+// ⭐️ ADDED: Import for persistent login state
+import 'package:shared_preferences/shared_preferences.dart'; 
 
 // Ensure no line like: 'import 'firebase_options.dart';' is present
 
@@ -8,18 +10,17 @@ import 'dashboard.dart';
 import 'myBooking.dart';
 import 'AppDash.dart';
 import 'DriDash.dart';
-// FIX: Import the missing dashboard2.dart file
 import 'dashboard2.dart'; 
 
 // ⭐️ MANUAL CONFIGURATION: DEFINE YOUR FIREBASE OPTIONS HERE ⭐️
 // 🛑 CRITICAL: YOU MUST REPLACE THE PLACEHOLDERS BELOW WITH YOUR ACTUAL KEYS 🛑
 const FirebaseOptions kDefaultFirebaseOptions = FirebaseOptions(
   // The API key you provided earlier
-  apiKey: "AIzaSyDv_Id7QCJKYDxZXSl0_wOU_GqGIZpFBM4",           // Get from Project Settings -> Your apps -> Web API Key
-  appId: "1:1026663384766:android:c9abcbaa2cdc386b4a00ef",             // Get from Project Settings -> Your apps -> App ID
-  messagingSenderId: "1026663384766", // Get from Project Settings -> Cloud Messaging -> Sender ID
-  projectId: "ebooking-perkeso-ff4c3",     // Get from Project Settings -> General -> Project ID
-  storageBucket: "ebooking-perkeso-ff4c3.appspot.com", // Get from Project Settings -> General -> Storage bucket
+  apiKey: "AIzaSyDv_Id7QCJKYDxZXSl0_wOU_GqGIZpFBM4",
+  appId: "1:1026663384766:android:c9abcbaa2cdc386b4a00ef",
+  messagingSenderId: "1026663384766",
+  projectId: "ebooking-perkeso-ff4c3",
+  storageBucket: "ebooking-perkeso-ff4c3.appspot.com",
 );
 
 
@@ -30,25 +31,48 @@ const Color kWarningColor = Colors.red;
 const Color kBackgroundColor = Color(0xFFF5F5F5); // Background 800
 const Color kLightBlueWave = Color(0xFFE0F7FA); // Light cyan for the waves
 
+// Function to determine the initial route based on user type
+String _getInitialRoute(bool isLoggedIn, bool isDriver, bool isApprover) {
+  if (!isLoggedIn) {
+    return '/login';
+  } else if (isDriver) {
+    return '/dridash';
+  } else if (isApprover) {
+    return '/appdash';
+  } else {
+    return '/dashboard'; // Default user
+  }
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   
-  // ⭐️ INITIALIZE FIREBASE USING MANUAL OPTIONS ⭐️
+  // ⭐️ INITIALIZE FIREBASE ⭐️
   try {
     await Firebase.initializeApp(
-      // Ensure you are using kDefaultFirebaseOptions here, NOT DefaultFirebaseOptions.currentPlatform
       options: kDefaultFirebaseOptions,
     );
   } catch (e) {
-    // This will print if the keys in kDefaultFirebaseOptions are wrong or missing
-    print("FATAL ERROR: Firebase Initialization Failed. Check your kDefaultFirebaseOptions keys! Error: $e");
+    print("FATAL ERROR: Firebase Initialization Failed. Error: $e");
   }
+
+  // ⭐️ ADDED: Shared Preferences Login Check ⭐️
+  final SharedPreferences prefs = await SharedPreferences.getInstance();
+  final bool isLoggedIn = prefs.getBool('isLoggedIn') ?? false;
+  final bool isDriver = prefs.getBool('isDriver') ?? false;
+  final bool isApprover = prefs.getBool('isApprover') ?? false;
   
-  runApp(const IBookingApp());
+  // Determine the correct home widget based on the saved state
+  final String initialRoute = _getInitialRoute(isLoggedIn, isDriver, isApprover);
+  
+  runApp(IBookingApp(initialRoute: initialRoute));
 }
 
 class IBookingApp extends StatelessWidget {
-  const IBookingApp({super.key});
+  // ⭐️ ADDED: initialRoute parameter to control the first screen ⭐️
+  final String initialRoute; 
+  
+  const IBookingApp({super.key, required this.initialRoute});
 
   @override
   Widget build(BuildContext context) {
@@ -74,14 +98,14 @@ class IBookingApp extends StatelessWidget {
           secondary: kAccentColor,
         ),
       ),
-      home: const LoginPage(),
+      // ⭐️ MODIFIED: Use initialRoute to determine the start screen ⭐️
+      initialRoute: initialRoute, 
       routes: {
         '/login': (context) => const LoginPage(),
         '/dashboard': (context) => const DashboardScreen(),
         '/myBookingPage': (context) => MyBookingPage(),
         '/appdash': (context) => const AppDash(),
         '/dridash': (context) => const DriDash(),
-        // FIX: Add the missing '/dashboard2' route definition
         '/dashboard2': (context) => const Dashboard2Screen(), 
       },
     );
@@ -154,6 +178,21 @@ class _LoginPageState extends State<LoginPage> {
   String? errorMessage;
   bool _isLoading = false; 
 
+  // Function to save login state and user role
+  Future<void> _saveLoginState(String userEmail) async {
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    
+    // 1. Save general login state
+    await prefs.setBool('isLoggedIn', true);
+    
+    // 2. Save user role for quick checks in main()
+    final isDriver = userEmail.startsWith("driver@");
+    final isApprover = userEmail.startsWith("approver@");
+    
+    await prefs.setBool('isDriver', isDriver);
+    await prefs.setBool('isApprover', isApprover);
+  }
+
   // Login logic using Firebase Auth
   void _handleLogin(BuildContext context) async {
     final email = emailController.text.trim();
@@ -179,19 +218,22 @@ class _LoginPageState extends State<LoginPage> {
 
       if (!mounted) return;
 
-      // Role-based navigation using email prefix
       if (userEmail != null) {
+        // ⭐️ ADDED: Save login state after successful login ⭐️
+        await _saveLoginState(userEmail);
+        
+        // Role-based navigation using email prefix
+        String route;
         if (userEmail.startsWith("driver@")) {
-          // Changed to pushNamedAndRemoveUntil for proper navigation flow after login
-          Navigator.of(context).pushNamedAndRemoveUntil('/dridash', (route) => false);
+          route = '/dridash';
         } else if (userEmail.startsWith("approver@")) {
-          // Changed to pushNamedAndRemoveUntil for proper navigation flow after login
-          // Assuming /appdash is the approver's main dashboard
-          Navigator.of(context).pushNamedAndRemoveUntil('/appdash', (route) => false);
+          route = '/appdash';
         } else {
-          // Changed to pushNamedAndRemoveUntil for proper navigation flow after login
-          Navigator.of(context).pushNamedAndRemoveUntil('/dashboard', (route) => false);
+          route = '/dashboard';
         }
+        
+        // Navigate to the correct dashboard and remove all other routes (prevent back button to login)
+        Navigator.of(context).pushNamedAndRemoveUntil(route, (route) => false);
       }
 
     } on FirebaseAuthException catch (e) {
@@ -273,9 +315,13 @@ class _LoginPageState extends State<LoginPage> {
                     Center(
                       child: Column(
                         children: [
-                          // NOTE: Ensure you have an asset named 'assets/perkeso.png'
+                          // ⭐️ LOGO USAGE HERE: You can place your 'assets/logo.png' here ⭐️
                           Image.asset('assets/perkeso.png',
-                              height: 90, fit: BoxFit.contain), 
+                              height: 90, fit: BoxFit.contain),
+                          // Example for your new logo (if you want both)
+                          // const SizedBox(height: 10.0),
+                          // Image.asset('assets/logo.png', height: 50, fit: BoxFit.contain), 
+                          
                           const SizedBox(height: 8.0),
                           const Text(
                             'SmartBooking',
@@ -315,8 +361,6 @@ class _LoginPageState extends State<LoginPage> {
                       ),
                     ),
                     
-                    // --- REMOVED FORGOT PASSWORD BUTTON HERE ---
-                    
                     if (errorMessage != null)
                       Padding(
                         padding:
@@ -328,7 +372,7 @@ class _LoginPageState extends State<LoginPage> {
                                 fontWeight: FontWeight.w600,
                                 fontSize: 13.0)),
                       ),
-                    const SizedBox(height: 24.0), // Increased slightly for spacing
+                    const SizedBox(height: 24.0),
                     GradientButton(
                       text: 'Login',
                       onPressed: _isLoading ? () {} : () => _handleLogin(context), 
@@ -386,7 +430,6 @@ class GradientButton extends StatelessWidget {
       decoration: BoxDecoration(
         gradient: gradient,
         borderRadius: BorderRadius.circular(10.0),
-        // FIXED: Corrected the typo 'boxBoxShadow' to 'boxShadow'
         boxShadow: [
           BoxShadow(
               color: Colors.blue.withOpacity(0.3),

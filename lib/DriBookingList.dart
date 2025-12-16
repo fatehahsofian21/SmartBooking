@@ -15,18 +15,17 @@ const Color kBackgroundColor = Color(0xFFF5F5F5);
 const Color kAssignedColor = Color(0xFF007DC5); 
 const Color kCompletedColor = Color(0xFF28a745);
 const Color kPhoneCallColor = Color(0xFF28a745); 
-const Color kRejectColor = Color(0xFFdc3545); // Added for consistency
+const Color kRejectColor = Color(0xFFdc3545); 
 
-// --- Utility: Driver Actions ---
+// --- Utility: Driver Actions (Unchanged) ---
 class DriverActions {
-  static const String adminPhoneNumber = '03-22221111'; // Dummy Admin (Hardcoded)
-  static const String dummyRequesterNumber = '012-3456789'; // Dummy Requester fallback
+  static const String adminPhoneNumber = '03-22221111';
+  static const String dummyRequesterNumber = '012-3456789'; 
 
   static Future<void> callNumber(BuildContext context, String phoneNumber, String targetName) async {
     final String cleanNumber = phoneNumber.replaceAll(RegExp(r'[^0-9+]'), '');
     final Uri launchUri = Uri(scheme: 'tel', path: cleanNumber);
 
-    // Placeholder for "navigate to phone call log"
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text('Calling $targetName at $cleanNumber... (Navigating to log is placeholder)'),
@@ -37,10 +36,9 @@ class DriverActions {
 
     try {
       if (await launchUrl(launchUri)) {
-        // Successful launch (user is now in dialer)
+        // Successful launch
       } else {
         debugPrint('Could not launch dialer for $cleanNumber');
-        // Optionally show an error
       }
     } catch (e) {
       debugPrint('Error launching phone call: $e');
@@ -48,7 +46,6 @@ class DriverActions {
   }
 
   static Future<void> callRequester(BuildContext context, String phoneNumber) async {
-    // FIX: If the fetched phone number is not available, use the dummy fallback.
     String numberToCall = (phoneNumber == 'N/A' || phoneNumber.isEmpty) 
         ? dummyRequesterNumber 
         : phoneNumber;
@@ -74,7 +71,6 @@ class _DriBookingListPageState extends State<DriBookingListPage> {
   final int _currentIndex = 1; 
   String? currentDriverId;
   
-  // NEW STATE: Default to showing today's trips
   TripFilter _currentListFilter = TripFilter.today; 
 
   @override
@@ -152,7 +148,7 @@ class _DriBookingListPageState extends State<DriBookingListPage> {
             .get();
 
         for (var uDoc in userSnap.docs) {
-          userDetailsMap[uDoc.id] = uDoc.data() as Map<String, dynamic>;
+          userDetailsMap[uDoc.id] = uDoc.data();
         }
       }
     }
@@ -167,6 +163,7 @@ class _DriBookingListPageState extends State<DriBookingListPage> {
       
       final userData = userDetailsMap[userId];
       
+      // FIX: Standardize all APPROVED status to ASSIGNED for the driver's active list
       String status = (data['status'] ?? 'ASSIGNED').toString().toUpperCase();
       if (status == 'APPROVED') status = 'ASSIGNED'; 
 
@@ -225,14 +222,12 @@ class _DriBookingListPageState extends State<DriBookingListPage> {
 
           final docs = snapshot.data?.docs ?? [];
           
-          // 1. FILTER: Active Docs (Used for Total Assigned Count & List base)
           final activeDocs = docs.where((doc) {
             final data = doc.data() as Map<String, dynamic>;
             final status = (data['status'] ?? 'ASSIGNED').toString().toUpperCase();
             return status != 'COMPLETED' && status != 'REJECTED'; 
           }).toList();
 
-          // 2. Use FutureBuilder to wait for the enriched trip list
           return FutureBuilder<List<Map<String, dynamic>>>(
             future: _fetchTripsWithUserDetails(activeDocs), 
             builder: (context, userDetailsSnapshot) {
@@ -245,22 +240,63 @@ class _DriBookingListPageState extends State<DriBookingListPage> {
               
               final allMappedTrips = userDetailsSnapshot.data ?? [];
 
-              // 3. Stats Calculation 
-              final int totalUpcoming = allMappedTrips.length; // All active trips
-              final List<Map<String, dynamic>> todayTrips = allMappedTrips
+              final int totalUpcoming = allMappedTrips.length; 
+              // Build today's list but order so upcoming trips (>= now) appear first
+              final now = DateTime.now();
+
+              DateTime? pickupFor(Map<String, dynamic> t) {
+                final raw = t['rawPickupDate'];
+                if (raw == null) return null;
+                if (raw is Timestamp) return raw.toDate().toLocal();
+                if (raw is String) {
+                  final parsed = DateTime.tryParse(raw);
+                  if (parsed != null) return parsed.toLocal();
+                }
+                return null;
+              }
+
+              final List<Map<String, dynamic>> todaysUnsorted = allMappedTrips
                   .where((t) => _isToday(t['rawPickupDate']))
                   .toList();
+
+              final upcoming = <Map<String, dynamic>>[];
+              final past = <Map<String, dynamic>>[];
+
+              for (final t in todaysUnsorted) {
+                final p = pickupFor(t);
+                if (p == null) {
+                  // If no pickup time, treat as past to avoid showing at top
+                  past.add(t);
+                } else if (p.isBefore(now)) {
+                  past.add(t);
+                } else {
+                  upcoming.add(t);
+                }
+              }
+
+              // Sort upcoming ascending (soonest first) and past ascending (earlier first)
+              upcoming.sort((a, b) {
+                final da = pickupFor(a) ?? DateTime.fromMillisecondsSinceEpoch(0);
+                final db = pickupFor(b) ?? DateTime.fromMillisecondsSinceEpoch(0);
+                return da.compareTo(db);
+              });
+              past.sort((a, b) {
+                final da = pickupFor(a) ?? DateTime.fromMillisecondsSinceEpoch(0);
+                final db = pickupFor(b) ?? DateTime.fromMillisecondsSinceEpoch(0);
+                return da.compareTo(db);
+              });
+
+              final List<Map<String, dynamic>> todayTrips = [...upcoming, ...past];
               final int todayCount = todayTrips.length;
 
-              // 4. Dynamic List Filtering based on state
               final List<Map<String, dynamic>> displayedTrips = 
                   _currentListFilter == TripFilter.today 
                       ? todayTrips 
                       : allMappedTrips;
               
               final String listTitle = _currentListFilter == TripFilter.today
-                  ? 'Trips Scheduled for Today (${todayCount})'
-                  : 'All Active Assigned Trips (${totalUpcoming})';
+                  ? 'Trips Scheduled for Today ($todayCount)'
+                  : 'All Active Assigned Trips ($totalUpcoming)';
                   
               final String emptyMessage = _currentListFilter == TripFilter.today
                   ? 'No trips scheduled for today.'
@@ -357,7 +393,7 @@ class _DriBookingListPageState extends State<DriBookingListPage> {
   }
 }
 
-// --- MODIFIED STAT CARD (Now includes interaction and selection style) ---
+// --- MODIFIED STAT CARD (Unchanged) ---
 class _StatCard extends StatelessWidget {
   final int count;
   final String label;
@@ -400,7 +436,7 @@ class _StatCard extends StatelessWidget {
 
 enum CallOption { requester, admin }
 
-// --- TRIP CARD (UNCHANGED) ---
+// --- TRIP CARD (Uses kAssignedColor for status) ---
 class _TripAssignmentCard extends StatelessWidget {
   final Map<String, dynamic> trip;
   const _TripAssignmentCard({required this.trip});
@@ -420,17 +456,17 @@ class _TripAssignmentCard extends StatelessWidget {
   Widget build(BuildContext context) {
     // Data Extraction
     final String bookingId = trip['bookingId'] ?? 'N/A';
-    final String status = trip['status'] ?? 'ASSIGNED';
+    // Status is pre-processed to be ASSIGNED if it was APPROVED
+    final String status = trip['status'] ?? 'ASSIGNED'; 
     final String plate = trip['plate'] ?? 'N/A';
     final String model = trip['model'] ?? 'N/A';
     final String dateStr = trip['pickupDate'] ?? 'N/A';
     
-    // Phone Logic (Uses requesterPhone fetched from user profile)
+    // Phone Logic
     String rawPhone = trip['requesterPhone'] ?? '';
     final bool hasRequesterNumber = rawPhone != 'N/A' && rawPhone.isNotEmpty;
-    // final String displayPhone = hasRequesterNumber ? rawPhone : DriverActions.dummyRequesterNumber; // Fallback for display
 
-    // Status Colors
+    // Status Colors (Always kAssignedColor for active list)
     Color statusColor = kAssignedColor;
     Color statusBg = kAssignedColor.withOpacity(0.1);
 
@@ -542,7 +578,7 @@ class _TripAssignmentCard extends StatelessWidget {
                         context,
                         MaterialPageRoute(
                           builder: (context) => DriBookingDetailPage(
-                            bookingDetails: trip, 
+                            bookingDetails: enrichBookingData(trip), 
                           ),
                         ),
                       );
@@ -567,7 +603,6 @@ class _TripAssignmentCard extends StatelessWidget {
                   width: 48, 
                   height: 48,
                   child: PopupMenuButton<CallOption>(
-                    // Pass the actual rawPhone number to the handler
                     onSelected: (result) => _onCallOptionSelected(context, result, rawPhone), 
                     itemBuilder: (BuildContext context) => <PopupMenuEntry<CallOption>>[
                       PopupMenuItem<CallOption>(
@@ -575,7 +610,6 @@ class _TripAssignmentCard extends StatelessWidget {
                         child: ListTile(
                           leading: const Icon(Icons.phone, color: kPhoneCallColor),
                           title: const Text('Call Requester'),
-                          // Display the appropriate number/fallback for the menu item
                           subtitle: Text(hasRequesterNumber ? rawPhone : 'N/A (Using Fallback)'),
                           contentPadding: EdgeInsets.zero,
                           dense: true,
@@ -584,7 +618,7 @@ class _TripAssignmentCard extends StatelessWidget {
                       const PopupMenuItem<CallOption>(
                         value: CallOption.admin,
                         child: ListTile(
-                          leading: Icon(Icons.support_agent, color: Colors.red),
+                          leading: Icon(Icons.support_agent, color: kRejectColor),
                           title: Text('Call Admin'),
                           subtitle: Text(DriverActions.adminPhoneNumber),
                           contentPadding: EdgeInsets.zero,

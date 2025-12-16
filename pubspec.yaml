@@ -39,7 +39,7 @@ dependencies:
   http: ^0.13.6
   google_maps_flutter: ^2.2.5
   geolocator: ^11.0.0
-  shared_preferences: ^2.1.1
+  shared_preferences: ^2.5.4
   flutter_rating_bar: ^4.0.1
   url_launcher: ^6.3.2
   firebase_core: ^3.15.2
@@ -50,6 +50,15 @@ dependencies:
   image_picker: ^1.2.1
   path_provider: ^2.1.5
   share_plus: ^12.0.1
+  dtd: ^4.0.0
+  flutter_lints: ^6.0.0
+  google_fonts: ^4.0.4
+  json_rpc_2: ^4.0.0
+  path: ^1.9.1
+  stack_trace: ^1.12.1
+  web: ^1.1.1
+  flutter_launcher_icons: ^0.14.4
+  # Removed flutter_launcher_icons from here 
   # ==============================================================================
 
 
@@ -69,7 +78,6 @@ dev_dependencies:
   # activated in the `analysis_options.yaml` file located at the root of your
   # package. See that file for information about deactivating specific lint
   # rules and activating additional ones.
-  flutter_lints: ^6.0.0
 
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec
@@ -95,6 +103,8 @@ flutter:
     - assets/van1.jpg
     - assets/van2.jpg
     - assets/bus.jpg
+    - assets/afiq.jpeg
+    - assets/logo.png  # ⭐️ ADDED: Registration for the logo file ⭐️
 
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/to/resolution-aware-images
@@ -121,3 +131,18 @@ flutter:
   #
   # For details regarding fonts from package dependencies,
   # see https://flutter.dev/to/font-from-package
+  
+# ⭐️ MODIFIED: Configuration for the Launcher Icon with Adaptive Icons to fix shape ⭐️
+flutter_launcher_icons:
+  image_path: "assets/perkeso.png"
+  android: true
+  ios: true
+  remove_alpha_channel: false 
+
+  # --- Adaptive Icons Configuration (For modern Android) ---
+  # These lines help fix the shape and size issues on Android O and later.
+  # android_adaptive_icon_foreground: "assets/logo_fg.png" # RECOMMENDED: Use a separate image without the white circle background
+  android_adaptive_icon_foreground: "assets/perkeso.png" # Using the same logo as a single foreground image
+  android_adaptive_icon_background: "#ffffff" # Set the background to white (as in your original icon)
+  # The adaptive icon generator will combine the foreground image with the solid background color.
+  # This ensures the logo stays within the safe zone of various icon shapes (circles, squares, squircle, etc.).

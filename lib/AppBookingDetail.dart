@@ -75,7 +75,7 @@ const Color kPending = Color(0xFFF39F21);
 const Color kWarning = Color(0xFFA82525);
 const Color kPrimaryDarkColor = Color.fromARGB(255, 24, 42, 94); 
 const Color kBorder = Color(0xFFCFD6DE);
-const Color kCompletedColor = Color(0xFF17a2b8);
+const Color kCompletedColor = Color(0xFF28a745);
 
 Color _statusColor(String? status) {
   switch (status?.toUpperCase()) {

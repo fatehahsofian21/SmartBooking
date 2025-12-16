@@ -1,25 +1,70 @@
-// DriTrip.dart
-
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart'; 
-// NEW: For fetching user details from Firebase
 import 'package:cloud_firestore/cloud_firestore.dart'; 
-// Assume these packages are added to your pubspec.yaml
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'dart:io' show Platform; // For platform-specific map URL
+// For JSON decoding
+// FOR ACTUAL API CALLS: In a real app, you must add 'http: ^0.13.0' (or latest) to pubspec.yaml
+// import 'package:http/http.dart' as http; 
 
+// The API Key provided by the user
+const String kGoogleMapsApiKey = 'AIzaSyCARTrKnNBreG5gSj6ObaatLEaxZ9a0rekoi'; 
 
 // --- Re-using brand guidelines for consistency ---
 const Color kPrimaryColor = Color(0xFF007DC5);
 const Color kBackgroundColor = Color(0xFFF5F5F5);
 const Color kRejectColor = Color(0xFFdc3545); // For Emergency
-const Color kApproveColor = Color(0xFF28a745); // For Call/Online Status
-const Color kCompletedColor = Color(0xFF17a2b8); 
+const Color kApproveColor = kPrimaryColor; 
+const Color kCompletedColor = Color(0xFF28a745); 
 
-// Mock data for the map view's current location/status
-const String kDriverStatusText = "You're ready for trip.";
+// Status text is dynamic
+const String kDriverStatusText = "Loading Trip Data...";
 
-// Re-implement or import DriverActions (RESTORED to use url_launcher)
+
+// =========================================================
+// NEW: Placeholder Class for Google Maps Platform API Logic
+// =========================================================
+class GoogleApiHelper {
+  static const double arrivalDistanceThresholdMeters = 50.0;
+
+  // Function to simulate Geocoding API call (Address String -> LatLng)
+  static Future<LatLng?> geocodeAddress(String address, String apiKey) async {
+    // NOTE: This function SIMULATES a successful API call.
+    
+    // Hardcoded LatLngs based on the image's geographical region (Putrajaya, Malaysia)
+    const LatLng simulatedPickup = LatLng(2.9234, 101.6558); // Near PICC/Convention Centre
+    const LatLng simulatedDestination = LatLng(2.9340, 101.6970); // A different spot in Putrajaya
+    
+    await Future.delayed(const Duration(milliseconds: 100)); // Simulate network delay
+    
+    // Check for the known destination address in the image
+    if (address.contains('Pusat Konvensyen Antarabangsa Putrajaya')) {
+       return simulatedDestination; 
+    } else {
+       // Assuming any other address (like a missing pickup address in the provided crop) is the pickup point
+       return simulatedPickup; 
+    }
+  }
+  
+  // Function to simulate distance calculation via Google Distance Matrix API
+  static Future<bool> isDriverAtLocation({
+    required LatLng driverLocation, 
+    required LatLng targetLocation, 
+    required String apiKey
+  }) async {
+    // NOTE: This function SIMULATES a successful Distance Matrix API call.
+    // It returns TRUE if the simulated driver location matches the target (pickup) location.
+    
+    await Future.delayed(const Duration(milliseconds: 100)); // Simulate network delay
+    
+    // Check if the current location is exactly the pickup location
+    const double tolerance = 0.00001; 
+    return (driverLocation.latitude - targetLocation.latitude).abs() < tolerance && 
+           (driverLocation.longitude - targetLocation.longitude).abs() < tolerance;
+  }
+}
+// =========================================================
+
 class DriverActions {
   static const String adminPhoneNumber = '0322221111';
 
@@ -42,9 +87,8 @@ class DriverActions {
   }
 }
 
-// ENUM to define the stages of the trip for button/map logic
 enum TripStage {
-  enRouteToPickup,
+  enRouteToPickup, 
   arrivedAtPickup,
   enRouteToDestination,
   arrivedAtDestination,
@@ -52,7 +96,6 @@ enum TripStage {
 }
 
 
-// [FIX] Converted to StatefulWidget to manage trip state and map controller
 class DriTripPage extends StatefulWidget {
   final Map<String, dynamic> tripDetails;
 
@@ -64,55 +107,118 @@ class DriTripPage extends StatefulWidget {
 
 class _DriTripPageState extends State<DriTripPage> {
   
-  // RESTORED: Map Controller
   GoogleMapController? _mapController; 
-  // [MODIFIED] Start the trip at the 'arrivedAtPickup' stage
-  TripStage _currentTripStage = TripStage.arrivedAtPickup; 
-
-  // NEW: State for dynamically fetched requester name
+  TripStage _currentTripStage = TripStage.enRouteToPickup; 
   String _requesterName = 'Loading...';
+  String _currentDriverStatusText = kDriverStatusText; 
 
-  // RESTORED: LatLng Coordinates
-  // --- DUMMY COORDINATES (Replace with actual geocoding of pickup/destination strings) ---
-  final LatLng _initialPosition = const LatLng(3.1419, 101.6938); // Start/Driver's Location
-  final LatLng _pickupCoords = const LatLng(3.1390, 101.6869); // Pickup Location
-  final LatLng _destinationCoords = const LatLng(3.1500, 101.7100); // Final Destination
+  LatLng? _pickupCoords; 
+  LatLng? _destinationCoords; 
+  
+  LatLng _currentLocation = const LatLng(3.1419, 101.6938); 
 
   @override
   void initState() {
     super.initState();
-    // [MODIFIED] Initial state is now set to 'arrivedAtPickup' 
-    _fetchRequesterName(); // NEW: Fetch requester name on load
+    _fetchRequesterName(); 
+    _initDriverLocationAndCheckArrival(); 
   }
 
   @override
   void dispose() {
-    // RESTORED: Dispose map controller
     _mapController?.dispose();
     super.dispose();
   }
   
-  // NEW: Fetch requester name from Firebase User ID
-  Future<void> _fetchRequesterName() async {
-    final userId = widget.tripDetails['userId'];
+  // =========================================================
+  // Location Initialization, Geocoding & API Check
+  // =========================================================
+  Future<void> _initDriverLocationAndCheckArrival() async {
+    // --- STEP 1: Get Geocoded LatLngs from Address Strings (Uses API Key) ---
+    // The image doesn't show the pickup address, so we use a placeholder or assume it's also in tripDetails
+    final String pickupAddress = widget.tripDetails['pickupLocation'] ?? 'Pickup Address Placeholder';
+    final String destinationAddress = widget.tripDetails['destination'] ?? 'N/A';
 
-    if (userId == null || userId.toString().isEmpty) {
-      // Fallback to the requester field if userId is missing
-      if (mounted) setState(() => _requesterName = widget.tripDetails['requester'] ?? 'N/A');
+    final pickup = await GoogleApiHelper.geocodeAddress(pickupAddress, kGoogleMapsApiKey);
+    final destination = await GoogleApiHelper.geocodeAddress(destinationAddress, kGoogleMapsApiKey);
+    
+    // --- STEP 2: Update State with Geocoded LatLngs ---
+    if (mounted) {
+      setState(() {
+        _pickupCoords = pickup;
+        _destinationCoords = destination;
+      });
+    }
+
+    if (_pickupCoords == null || _destinationCoords == null) {
+      if (mounted) {
+        setState(() {
+          _currentDriverStatusText = "ERROR: Could not get LatLngs (Geocoding API failed).";
+        });
+      }
       return;
     }
 
+
+    // --- STEP 3: Get Real GPS Location (Simulated) & Assume Arrival ---
+    // Simulating driver is AT pickup location, as requested
+    if (mounted) {
+       setState(() {
+         _currentLocation = _pickupCoords!; 
+       });
+    }
+    
+    // Move map camera to the current (simulated) driver location
+    _mapController?.animateCamera(
+      CameraUpdate.newCameraPosition(
+        CameraPosition(target: _currentLocation, zoom: 16.0),
+      ),
+    );
+
+    // --- STEP 4: Use Google Maps API (Distance Matrix) to Check Arrival ---
+    TripStage nextStage;
+    
+    final bool hasArrived = await GoogleApiHelper.isDriverAtLocation(
+      driverLocation: _currentLocation, 
+      targetLocation: _pickupCoords!, 
+      apiKey: kGoogleMapsApiKey,
+    );
+
+    if (hasArrived) {
+      nextStage = TripStage.arrivedAtPickup;
+      _currentDriverStatusText = "Arrived at Pickup.";
+    } else {
+      nextStage = TripStage.enRouteToPickup;
+      _currentDriverStatusText = "En Route to Pickup.";
+    }
+
+    // --- STEP 5: Final State Transition & Firebase Update ---
+    if (mounted) {
+      setState(() {
+        _currentTripStage = nextStage;
+      });
+    }
+    
+    // FIXED: Ensure initial status is written immediately after successful geocoding
+    _updateTripStatusInFirebase(_currentTripStage);
+  }
+
+  // =========================================================
+
+  Future<void> _fetchRequesterName() async {
+    final userId = widget.tripDetails['userId'];
+    if (userId == null || userId.toString().isEmpty) {
+      if (mounted) setState(() => _requesterName = widget.tripDetails['requester'] ?? 'N/A');
+      return;
+    }
     try {
       final doc = await FirebaseFirestore.instance.collection('user').doc(userId).get();
-      
       if (doc.exists && mounted) {
         final data = doc.data();
         setState(() {
-          // Prioritize 'name', then 'username', then fallback to the user document ID
           _requesterName = data?['name'] ?? data?['username'] ?? doc.id;
         });
       } else if (mounted) {
-         // Fallback to original requester field if user doc is missing
          setState(() => _requesterName = widget.tripDetails['requester'] ?? userId); 
       }
     } catch (e) {
@@ -122,8 +228,103 @@ class _DriTripPageState extends State<DriTripPage> {
     }
   }
 
+  // FIREBASE STATUS UPDATE IMPLEMENTATION (MODIFIED TO UPDATE ALL THREE LOCATIONS ON COMPLETE)
+  Future<void> _updateTripStatusInFirebase(TripStage stage) async {
+    // Ensure the key is consistently extracted from the data, preferring bookingId
+    final String bookingId = widget.tripDetails['bookingId'] ?? widget.tripDetails['docId'] ?? 'NO_BOOKING_ID';
 
-  // RESTORED: Utility to launch WhatsApp
+    if (bookingId == 'NO_BOOKING_ID') {
+      // ignore: avoid_print
+      print('Error: Cannot update trip status. bookingId/docId is missing.');
+      return;
+    }
+
+    final String driverStatus = stage.toString().split('.').last; // e.g., 'arrivedAtPickup'
+    final String? requesterId = widget.tripDetails['userId']; // Get the user who made the booking
+    // Get the driver's UserID from the trip details
+    final String? assignedDriverId = widget.tripDetails['assignedDriver'];
+
+    final statusMap = {
+      'status': driverStatus, 
+      'timestamp': FieldValue.serverTimestamp(),
+      'latitude': _currentLocation.latitude, 
+      'longitude': _currentLocation.longitude, 
+      'bookingId': bookingId,
+      'assignedDriver': assignedDriverId, // Use the extracted ID
+    };
+
+    try {
+      // Explicitly log the start of the attempt
+      // ignore: avoid_print
+      print('Attempting to write to Firestore: trip_status/$bookingId with status $driverStatus');
+
+      // 1. Update the 'trip_status' collection (Driver's real-time tracking)
+      await FirebaseFirestore.instance
+          .collection('trip_status')
+          .doc(bookingId)
+          .set(statusMap, SetOptions(merge: true)); 
+      
+      // Explicitly log the success for driver status
+      // ignore: avoid_print
+      print('SUCCESS: Firebase trip_status updated for $bookingId: $driverStatus');
+
+
+      // 2. ⭐ Update all related booking documents when the trip is completed ⭐
+      if (stage == TripStage.completed) {
+          
+          const Map<String, dynamic> completedUpdate = {'status': 'Completed'};
+
+          // A. Update the Requester's booking subcollection (for Requester/Approver view)
+          if (requesterId != null && requesterId.isNotEmpty) {
+              await FirebaseFirestore.instance
+                  .collection('user')
+                  .doc(requesterId)
+                  .collection('bookings') // Requester's bookings subcollection
+                  .doc(bookingId)
+                  .update(completedUpdate);
+              
+              // ignore: avoid_print
+              print('SUCCESS: Requester booking status updated for $requesterId/$bookingId: Completed');
+          } else {
+              // ignore: avoid_print
+              print('WARNING: Cannot update requester status. userId is missing in tripDetails.');
+          }
+
+          // B. Update the Driver's assigned_trip subcollection (for Driver's assigned list)
+          if (assignedDriverId != null && assignedDriverId.isNotEmpty) {
+              await FirebaseFirestore.instance
+                  .collection('user')
+                  .doc(assignedDriverId) // The Driver's User ID
+                  .collection('assigned_trip') // The assigned_trip subcollection
+                  .doc(bookingId) // The Booking ID
+                  .update(completedUpdate); 
+              
+              // ignore: avoid_print
+              print('SUCCESS: Driver assigned_trip status updated for $assignedDriverId/$bookingId: Completed');
+          } else {
+              // ignore: avoid_print
+              print('WARNING: Cannot update driver assigned_trip status. assignedDriver is missing.');
+          }
+      }
+      
+    } on FirebaseException catch (e) {
+      // IMPORTANT: Log any Firestore-specific error that prevents the write
+      // ignore: avoid_print
+      print('FIREBASE WRITE ERROR: Failed to update status for $bookingId: ${e.code}');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Firebase Write FAILED: ${e.code}')),
+        );
+      }
+    } catch (e) {
+      // General error handling
+      // ignore: avoid_print
+      print('GENERAL ERROR: Failed to update status for $bookingId: $e');
+    }
+  }
+  
+  // ... (DriverActions, Navigation Launchers remain the same) ...
+
   Future<void> _launchWhatsApp(String phoneNumber, String message) async {
     String whatsappNumber = phoneNumber.replaceAll(RegExp(r'[^0-9]'), '');
     if (whatsappNumber.startsWith('0')) {
@@ -143,7 +344,6 @@ class _DriTripPageState extends State<DriTripPage> {
     }
   }
 
-  // Emergency Call Action (Remains the same, uses the RESTORED DriverActions.callAdmin)
   void _handleEmergency(BuildContext context) {
     DriverActions.callAdmin();
     ScaffoldMessenger.of(context).showSnackBar(
@@ -151,42 +351,30 @@ class _DriTripPageState extends State<DriTripPage> {
     );
   }
 
-  // =========================================================
-  // NEW/MODIFIED: NAVIGATION LAUNCHERS
-  // =========================================================
-
-  // Helper to launch Waze for navigation
   Future<void> _launchWaze(LatLng target) async {
     final String lat = target.latitude.toString();
     final String lng = target.longitude.toString();
-    // Use the ll parameter for coordinates and navigate=yes to start immediately
     final String wazeUrl = 'waze://?ll=$lat,$lng&navigate=yes';
     final Uri wazeUri = Uri.parse(wazeUrl);
 
     if (await canLaunchUrl(wazeUri)) {
       await launchUrl(wazeUri, mode: LaunchMode.externalApplication);
     } else {
-      // Fallback for when Waze is not installed
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Waze app not found. Please select Google Maps or install Waze.')),
       );
     }
   }
 
-  // Helper to launch Google Maps (or Apple Maps on iOS) for navigation
   Future<void> _launchGoogleMaps_PlatformSpecific(LatLng target) async {
     final String lat = target.latitude.toString();
     final String lng = target.longitude.toString();
-    
     String url = '';
     if (Platform.isAndroid) {
-      // Google Maps navigation deep link: d for driving
       url = 'google.navigation:q=$lat,$lng&mode=d'; 
     } else if (Platform.isIOS) {
-      // iOS Apple Maps navigation deep link: dirflg=d for driving
       url = 'maps://?daddr=$lat,$lng&dirflg=d'; 
     } else {
-      // Web Fallback
       url = 'https://www.google.com/maps/dir/?api=1&destination=$lat,$lng&travelmode=driving';
     }
 
@@ -203,7 +391,6 @@ class _DriTripPageState extends State<DriTripPage> {
     }
   }
 
-  // Modal to let the driver choose the navigation app
   void _showNavigationOptions(LatLng target, String destinationName) {
     showModalBottomSheet(
       context: context,
@@ -219,8 +406,6 @@ class _DriTripPageState extends State<DriTripPage> {
               const SizedBox(height: 8),
               Text('Destination: $destinationName', style: const TextStyle(fontSize: 16, color: Colors.black87)),
               const Divider(),
-              
-              // Waze Option
               ListTile(
                 leading: const Icon(Icons.near_me_rounded, color: Colors.blue),
                 title: const Text('Waze', style: TextStyle(fontWeight: FontWeight.w600)),
@@ -230,8 +415,6 @@ class _DriTripPageState extends State<DriTripPage> {
                   _launchWaze(target);
                 },
               ),
-              
-              // Google Maps Option
               ListTile(
                 leading: const Icon(Icons.map_rounded, color: Colors.green),
                 title: const Text('Google Maps / Apple Maps', style: TextStyle(fontWeight: FontWeight.w600)),
@@ -241,7 +424,6 @@ class _DriTripPageState extends State<DriTripPage> {
                   _launchGoogleMaps_PlatformSpecific(target);
                 },
               ),
-              
               const SizedBox(height: 20),
             ],
           ),
@@ -249,62 +431,72 @@ class _DriTripPageState extends State<DriTripPage> {
       },
     );
   }
-
-  // =========================================================
-
-  // [MODIFIED] Main button logic handler
+  
   void _handleMainAction() {
     final String destination = widget.tripDetails['destination'] ?? 'N/A';
-    
+    TripStage nextStage = _currentTripStage; 
+
     setState(() {
       switch (_currentTripStage) {
         
-        case TripStage.arrivedAtPickup:
-          // Action: Driver confirms arrival at pickup
+        case TripStage.enRouteToPickup:
+          // API check failed or waiting, manual override to confirm arrival
+          nextStage = TripStage.arrivedAtPickup;
+          _currentDriverStatusText = 'Arrived at Pickup.';
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Status updated: Arrived at Pickup!')),
+            const SnackBar(content: Text('Status overridden to: Arrived at Pickup!')),
           );
-          // Next state: Start trip to final destination
-          _currentTripStage = TripStage.enRouteToDestination;
           break;
+        
+        case TripStage.arrivedAtPickup:
+          // Confirmed pickup, start trip to final destination
+          nextStage = TripStage.enRouteToDestination;
+          _currentDriverStatusText = 'En Route to Final Destination.';
+          // Launch navigation to final destination automatically
+          if (_destinationCoords != null) {
+            _showNavigationOptions(_destinationCoords!, destination); 
+          }
+          break;
+
         case TripStage.enRouteToDestination:
-          // Action: Show navigation options to final destination
-          // MODIFIED: Call modal sheet here
-          _showNavigationOptions(_destinationCoords, destination); 
-          // After the driver selects, they will be taken to the map app.
-          // The state transition happens logically *after* they confirm they are navigating.
-          // For simplicity/UX, we transition the state right after launching the chooser.
-          _currentTripStage = TripStage.arrivedAtDestination;
+          // Driver confirms arrival at final destination
+          nextStage = TripStage.arrivedAtDestination; 
+          _currentDriverStatusText = 'Arrived at Destination. Complete Trip.';
           break;
+          
         case TripStage.arrivedAtDestination:
-          // Action: Complete the trip
+          // Complete the trip
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(content: Text('Trip Completed! Navigating back...')),
           );
-          _currentTripStage = TripStage.completed;
-          // In a real app, you would pop to the root/history page after confirming completion
-          Navigator.pop(context); 
+          nextStage = TripStage.completed;
           break;
+          
         case TripStage.completed:
-          // Should not happen, but for safety
+          nextStage = TripStage.completed;
           break;
-        
-        default:
-          break;
+      }
+      
+      _updateTripStatusInFirebase(nextStage); 
+
+      _currentTripStage = nextStage;
+
+      if (_currentTripStage == TripStage.completed) {
+          Navigator.pop(context); 
       }
     });
   }
 
-  // [MODIFIED] Helper to get button text and color based on current stage
   Map<String, dynamic> _getMainButtonDetails() {
     switch (_currentTripStage) {
-      case TripStage.enRouteToPickup:
-      case TripStage.arrivedAtPickup: // New effective starting state
-        return {'text': 'ARRIVED AT PICKUP', 'color': Colors.blueGrey};
-      case TripStage.enRouteToDestination:
-        return {'text': 'LAUNCH NAVIGATION TO DESTINATION', 'color': kApproveColor};
-      case TripStage.arrivedAtDestination:
-        return {'text': 'ARRIVED AT DESTINATION / COMPLETE TRIP', 'color': kCompletedColor};
+      case TripStage.enRouteToPickup: 
+        return {'text': 'CONFIRM ARRIVAL AT PICKUP', 'color': Colors.orange};
+      case TripStage.arrivedAtPickup: 
+        return {'text': 'START TRIP', 'color': kPrimaryColor}; 
+      case TripStage.enRouteToDestination: 
+        return {'text': 'ARRIVED AT DESTINATION', 'color': kApproveColor};
+      case TripStage.arrivedAtDestination: 
+        return {'text': 'COMPLETE TRIP', 'color': kCompletedColor};
       case TripStage.completed:
         return {'text': 'TRIP COMPLETED', 'color': Colors.grey};
     }
@@ -314,62 +506,72 @@ class _DriTripPageState extends State<DriTripPage> {
   @override
   Widget build(BuildContext context) {
     final String destination = widget.tripDetails['destination'] ?? 'N/A';
-    // MODIFIED: Use the state variable for the requester name
     final String requester = _requesterName; 
     final String pickupLocation = widget.tripDetails['pickupLocation'] ?? 'N/A';
-    // final String returnLocation = widget.tripDetails['returnLocation'] ?? 'N/A'; // No longer needed for display
-    final String requesterPhone = widget.tripDetails['requesterPhone'] ?? 'N/A';
+    final String requesterPhone = widget.tripDetails['phone'] ?? widget.tripDetails['requesterPhone'] ?? 'N/A';
     
     final buttonDetails = _getMainButtonDetails();
-    
+
+    // Determine if the map is ready to display
+    final bool isMapReady = _pickupCoords != null && _destinationCoords != null;
+
     return Scaffold(
       body: Stack(
         children: [
-          // 1. Google Map View (RESTORED)
+          // 1. Google Map View 
           Positioned.fill(
-            child: GoogleMap(
-              mapType: MapType.normal,
-              initialCameraPosition: CameraPosition(
-                target: _initialPosition,
-                zoom: 14.0,
-              ),
-              onMapCreated: (GoogleMapController controller) {
-                _mapController = controller;
-              },
-              // Add markers for pickup and destination
-              markers: {
-                Marker(
-                  markerId: const MarkerId('pickup'),
-                  position: _pickupCoords,
-                  infoWindow: InfoWindow(title: 'Pickup: $pickupLocation'),
-                  icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueGreen),
-                ),
-                Marker(
-                  markerId: const MarkerId('destination'),
-                  position: _destinationCoords,
-                  infoWindow: InfoWindow(title: 'Destination: $destination'),
-                  icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueRed),
-                ),
-              },
-              // Add other map configurations as needed (e.g., polyline for route)
-            ),
+            child: !isMapReady
+                ? Center(child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                        const CircularProgressIndicator(),
+                        const SizedBox(height: 10),
+                        Text(_currentDriverStatusText),
+                    ],
+                  ))
+                : GoogleMap(
+                    mapType: MapType.normal,
+                    initialCameraPosition: CameraPosition(
+                      target: _currentLocation, 
+                      zoom: 14.0,
+                    ),
+                    onMapCreated: (GoogleMapController controller) {
+                      _mapController = controller;
+                      _mapController?.animateCamera(CameraUpdate.newLatLngZoom(_currentLocation, 16.0));
+                    },
+                    markers: {
+                      // DRIVER CURRENT LOCATION MARKER (BLUE)
+                      Marker(
+                        markerId: const MarkerId('driver'),
+                        position: _currentLocation, 
+                        infoWindow: const InfoWindow(title: 'Your Current Location'),
+                        icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueBlue), 
+                      ),
+                      // FINAL DESTINATION MARKER (RED)
+                      Marker(
+                        markerId: const MarkerId('destination'),
+                        position: _destinationCoords!,
+                        infoWindow: InfoWindow(title: 'Destination: $destination'),
+                        icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueRed),
+                      ),
+                    },
+                  ),
           ),
 
           // 2. AppBar like status bar on top of the map
-          // (Keeping the placeholder for the transparent status bar overlay)
           Positioned(
             top: 0,
             left: 0,
             right: 0,
             child: AppBar(
-              backgroundColor: Colors.transparent, // Transparent background
+              backgroundColor: Colors.transparent, 
               elevation: 0,
               automaticallyImplyLeading: false,
-              toolbarHeight: 0, // Zero height for the toolbar part
+              toolbarHeight: 0, 
             )
           ),
           
-          // 3. Bottom Card (Mimicking the image's bottom section)
+          // 3. Bottom Card 
           Positioned(
             bottom: 0,
             left: 0,
@@ -405,15 +607,17 @@ class _DriTripPageState extends State<DriTripPage> {
                             Container(
                               width: 8,
                               height: 8,
-                              decoration: const BoxDecoration(
-                                color: kApproveColor,
+                              // ⭐ FIX: Combined color and shape into BoxDecoration
+                              decoration: BoxDecoration(
+                                color: _currentTripStage == TripStage.enRouteToPickup ? Colors.orange : kApproveColor, 
                                 shape: BoxShape.circle,
                               ),
                             ),
                             const SizedBox(width: 8),
-                            const Text(
-                              kDriverStatusText,
-                              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                            // FIXED: Use the contextual status text
+                            Text(
+                              _currentDriverStatusText,
+                              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
                             ),
                           ],
                         ),
@@ -427,14 +631,11 @@ class _DriTripPageState extends State<DriTripPage> {
                   ),
                   const Divider(height: 20, thickness: 1),
                   
-                  // Quick Action Icons (Removed 4 button at top section as requested, using just empty row here)
                   const Padding(
                     padding: EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.spaceAround,
-                      children: [
-                        // Quick action buttons are removed as requested.
-                      ],
+                      children: [],
                     ),
                   ),
                   const SizedBox(height: 16),
@@ -446,9 +647,7 @@ class _DriTripPageState extends State<DriTripPage> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          _currentTripStage == TripStage.arrivedAtDestination 
-                            ? 'Trip Drop-off Details' 
-                            : 'Trip Details',
+                          'Trip Details',
                           style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: kPrimaryColor),
                         ),
                         const SizedBox(height: 10),
@@ -465,7 +664,6 @@ class _DriTripPageState extends State<DriTripPage> {
                           style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15, color: Colors.black87),
                         ),
                         _buildRouteInfo(Icons.arrow_circle_up_rounded, 'Pick Up', pickupLocation, Colors.green),
-                        // [FIXED] Drop Off is correctly set to 'destination'
                         _buildRouteInfo(Icons.arrow_circle_down_rounded, 'Drop Off', destination, Colors.red),
                         
                         const SizedBox(height: 20),
@@ -481,7 +679,7 @@ class _DriTripPageState extends State<DriTripPage> {
                               Colors.teal, 
                               () => _launchWhatsApp(
                                 requesterPhone, 
-                                'Hello $requester, this is your driver. I am currently ${_currentTripStage == TripStage.enRouteToPickup ? 'heading to your pickup location.' : 'en route to your final destination.'}'
+                                'Hello $requester, this is your driver. I am currently ${_currentTripStage == TripStage.arrivedAtPickup ? 'waiting at your pickup location.' : 'en route to your final destination.'}'
                               ),
                             ),
                             
@@ -508,7 +706,7 @@ class _DriTripPageState extends State<DriTripPage> {
                         SizedBox(
                           width: double.infinity,
                           child: ElevatedButton(
-                            onPressed: _currentTripStage == TripStage.completed ? null : _handleMainAction,
+                            onPressed: !isMapReady || _currentTripStage == TripStage.completed ? null : _handleMainAction,
                             style: ElevatedButton.styleFrom(
                               backgroundColor: buttonDetails['color'] as Color,
                               foregroundColor: Colors.white,
@@ -531,7 +729,6 @@ class _DriTripPageState extends State<DriTripPage> {
     );
   }
 
-  // Helper for generic trip info rows 
   Widget _buildInfoRowWithIcon(IconData icon, String title, String value) {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4.0),
@@ -547,10 +744,7 @@ class _DriTripPageState extends State<DriTripPage> {
           Expanded(
             child: Text(
               value,
-              style: TextStyle(
-                color: value == 'Loading...' ? Colors.grey : Colors.black54,
-                fontStyle: value == 'Loading...' ? FontStyle.italic : FontStyle.normal,
-              ),
+              style: const TextStyle(color: Colors.black54),
               overflow: TextOverflow.ellipsis,
             ),
           ),
@@ -559,7 +753,6 @@ class _DriTripPageState extends State<DriTripPage> {
     );
   }
   
-  // Helper for route info 
   Widget _buildRouteInfo(IconData icon, String label, String location, Color color) {
     return Padding(
       padding: const EdgeInsets.only(top: 8.0),
@@ -591,7 +784,6 @@ class _DriTripPageState extends State<DriTripPage> {
     );
   }
 
-  // Helper for action buttons (Call/Message/Emergency)
   Widget _buildActionPill(IconData icon, String label, Color color, VoidCallback onPressed) {
     return Expanded(
       child: Padding(
@@ -611,7 +803,6 @@ class _DriTripPageState extends State<DriTripPage> {
     );
   }
 
-  // Helper for the quick action buttons on the bottom sheet (kept as an empty placeholder row in build method)
   Widget _buildQuickActionButton(IconData icon, String label, VoidCallback onPressed) {
     return InkWell(
       onTap: onPressed,

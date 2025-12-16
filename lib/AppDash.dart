@@ -188,7 +188,7 @@ class _AppDashState extends State<AppDash> with SingleTickerProviderStateMixin {
                 child: const CircleAvatar( // Removed inner CircleAvatar to fix redundancy
                   radius: 50,
                   backgroundColor: Colors.white,
-                  backgroundImage: AssetImage('assets/profile.png'),
+                  backgroundImage: AssetImage('assets/afiq.jpeg'),
                 ),
               ),
             ),

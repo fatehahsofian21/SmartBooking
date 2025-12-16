@@ -14,7 +14,7 @@ const Color kBackgroundColor = Color(0xFFF5F5F5);
 const Color kApproveColor = Color(0xFF28a745);    // Green
 const Color kPendingColor = Color(0xFFF39F21);    // Orange
 const Color kRejectColor = Color(0xFFdc3545);     // Red
-const Color kCompleteColor = Color(0xFF17a2b8);   // Teal/Cyan
+const Color kCompleteColor = Color(0xFF28a745);   // Standardized green for Completed
 const Color kWarningColor = Color(0xFFFFC107);    // Amber/Warning for HOLIDAY/Warning status
 
 // =========================================================================
@@ -454,7 +454,7 @@ class _HistoryCard extends StatelessWidget {
       case 'APPROVED': return kPrimaryColor; 
       case 'COMPLETED': return kCompleteColor; 
       case 'REJECTED': return kRejectColor; 
-      case 'ASSIGNED': return kApproveColor; 
+      case 'APPROVED': return kPrimaryColor; 
       case 'HOLIDAY': return kWarningColor; 
       default: return Colors.grey.shade700;
     }
