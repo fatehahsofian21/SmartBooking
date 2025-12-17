@@ -13,6 +13,7 @@ const Color kPrimaryColor = Color(0xFF007DC5);
 const Color kBackgroundColor = Color(0xFFF5F5F5);
 const Color kApproveColor = Color(0xFF28a745);
 const Color kRejectColor = Color(0xFFdc3545);
+const Color kCompletedColor = Color(0xFF28a745);
 
 class ApprovalPage extends StatefulWidget {
   const ApprovalPage({super.key});
@@ -366,10 +367,38 @@ class _BookingApprovalCard extends StatelessWidget {
                     borderRadius: BorderRadius.circular(20),
                     border: Border.all(color: Colors.orange.shade200)
                   ),
-                  child: Text(
-                    "Pending",
-                    style: TextStyle(color: Colors.orange.shade800, fontWeight: FontWeight.bold, fontSize: 12),
-                  ),
+                  child: Builder(builder: (_) {
+                    final String status = (booking['status'] ?? 'Pending').toString();
+                    final String s = status[0].toUpperCase() + status.substring(1);
+                    Color badgeColor = Colors.grey;
+                    Color textColor = Colors.white;
+                    if (status.toUpperCase() == 'PENDING') {
+                      badgeColor = Colors.orange.shade50;
+                      textColor = Colors.orange.shade800;
+                    } else if (status.toUpperCase() == 'APPROVED' || status.toUpperCase() == 'APPROVE') {
+                      badgeColor = kApproveColor.withOpacity(0.12);
+                      textColor = kApproveColor;
+                    } else if (status.toUpperCase() == 'COMPLETED') {
+                      badgeColor = kCompletedColor.withOpacity(0.12);
+                      textColor = kCompletedColor;
+                    } else {
+                      badgeColor = Colors.grey.shade100;
+                      textColor = Colors.grey.shade800;
+                    }
+
+                    return Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                      decoration: BoxDecoration(
+                        color: badgeColor,
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: badgeColor.withOpacity(0.6)),
+                      ),
+                      child: Text(
+                        s,
+                        style: TextStyle(color: textColor, fontWeight: FontWeight.bold, fontSize: 12),
+                      ),
+                    );
+                  }),
                 )
               ],
             ),

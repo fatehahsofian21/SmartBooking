@@ -138,9 +138,10 @@ const Color kApproveColor = Color(0xFF28a745);
 
 Color _statusColor(String status) {
   switch (status) {
+    case 'ONGOING': return kPrimaryColor;
     case 'PENDING': return kPending;
     case 'APPROVED': return kApproved;
-    case 'ASSIGNED': return kApproveColor; 
+    case 'APPROVED': return kApproveColor; 
     case 'HOLIDAY': return kWarning;
     case 'COMPLETE': return kComplete;
     case 'REJECTED':
@@ -666,7 +667,7 @@ class BookingDetailsPage extends StatelessWidget {
                     _buildInfoRow('Booking ID', booking['id'] ?? 'N/A'),
                     
                     if (showApprovedDetails && assignedDriver.toUpperCase() != 'N/A')
-                      _buildInfoRow('Assigned Driver', assignedDriver),
+                      _buildInfoRow('Approved Driver', assignedDriver),
                       
                     _buildInfoRow('Vehicle Type', '${booking['vehicle'] ?? 'N/A'} (${booking['model'] ?? 'N/A'})'),
                     _buildInfoRow('Plate Number', booking['plate'] ?? 'N/A'),
@@ -778,7 +779,7 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
         
         if (booking.status != 'PENDING' && 
             booking.status != 'APPROVED' && 
-            booking.status != 'ASSIGNED') {
+            booking.status != 'APPROVED') {
           continue;
         }
 

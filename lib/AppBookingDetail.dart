@@ -80,11 +80,12 @@ const Color kCompletedColor = Color(0xFF28a745);
 Color _statusColor(String? status) {
   switch (status?.toUpperCase()) {
     case 'PENDING': return kPending;
+    case 'ONGOING': return kPrimaryColor;
     case 'APPROVED': return kPrimaryColor;
     case 'COMPLETED': return kCompletedColor;
     case 'REJECTED': return kRejectColor;
     case 'HOLIDAY': return kWarning;
-    case 'ASSIGNED': return kApproveColor;
+    case 'APPROVED': return kApproveColor;
     default: return Colors.grey;
   }
 }
@@ -262,7 +263,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
     }
 
     String resolvedStatus = (raw['status'] as String? ?? 'PENDING').toUpperCase();
-    final bool isApprovedOrAssigned = resolvedStatus == 'ASSIGNED' || resolvedStatus == 'APPROVED';
+    final bool isApprovedOrAssigned = resolvedStatus == 'APPROVED';
 
     bookingData = {
       'bookingId': raw['docId'] ?? raw['bookingId'] ?? 'N/A',
@@ -628,7 +629,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                           decoration: const InputDecoration(
                             labelText: 'Reason for No Driver',
                             border: OutlineInputBorder(),
-                            helperText: 'Why is no driver assigned?'
+                            helperText: 'Why is no driver approved?'
                           ),
                           validator: (value) => value == null || value.trim().isEmpty ? 'Reason required.' : null,
                           maxLines: 2,
@@ -655,7 +656,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
 
                         if (userId.isEmpty) throw "User ID missing";
                         
-                        // Determine if a driver is assigned
+                        // Determine if a driver is approved
                         final bool isDriverAssigned = selectedDriverId != null && selectedDriverId != 'NO_DRIVER';
                         
                         // FIX: Always set the main booking status to 'APPROVED'
@@ -690,7 +691,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                             .doc(bookingId)
                             .update(updateData);
 
-                        // 2. Create document in the driver's assigned_trip subcollection (Status ASSIGNED for driver)
+                        // 2. Create document in the driver's assigned_trip subcollection (Status APPROVED for driver)
                         if (isDriverAssigned) {
                             // 2a. Create a base map from the original details
                             Map<String, dynamic> assignedTripData = Map.from(widget.bookingDetails);
@@ -703,8 +704,8 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                             // 2c. Merge the filtered updates
                             assignedTripData.addAll(updatesForDriver);
                             
-                            // 2d. Ensure the status for the driver is explicitly ASSIGNED
-                            assignedTripData['status'] = 'ASSIGNED'; 
+                            // 2d. Ensure the status for the driver is explicitly APPROVED
+                            assignedTripData['status'] = 'APPROVED'; 
                             assignedTripData['bookingId'] = bookingId; 
                             
                             await FirebaseFirestore.instance
@@ -768,7 +769,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
     }
     
     final String currentStatus = (bookingData['status']?.toUpperCase() ?? 'PENDING');
-    final bool showApprovalInfo = (currentStatus == 'APPROVED' || currentStatus == 'COMPLETED' || currentStatus == 'ASSIGNED');
+    final bool showApprovalInfo = (currentStatus == 'APPROVED' || currentStatus == 'COMPLETED');
     final bool showAssignedDriver = currentStatus != 'PENDING' && (bookingData['driverName'] != null && bookingData['driverName'] != 'N/A');
 
     return Scaffold(
@@ -849,7 +850,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                     _buildDownloadableInfoRow('Supported Document', bookingData['uploadedDocName'], bookingData['uploadedDocumentBase64']),
                     
                     if (showAssignedDriver)
-                      _buildInfoRow('Assigned Driver', bookingData['driverName']),
+                      _buildInfoRow('Approved Driver', bookingData['driverName']),
                     
                     _buildHighlightedInfoRow('Reason for Rejection', bookingData['rejectionReason'], kRejectColor),
                   ],
@@ -1177,8 +1178,8 @@ class _SuperCalendarDialogWidgetState extends State<SuperCalendarDialogWidget> {
 
         final status = (data['status'] as String? ?? 'PENDING').toUpperCase();
         
-        // Filter to include only 'APPROVED' or 'ASSIGNED' bookings
-        if (status != 'APPROVED' && status != 'ASSIGNED') continue;
+        // Filter to include only 'APPROVED' bookings
+        if (status != 'APPROVED') continue;
 
         validDocs.add(doc);
         final uid = data['userId'] as String?;

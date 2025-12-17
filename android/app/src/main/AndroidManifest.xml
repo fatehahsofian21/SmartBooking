@@ -19,7 +19,7 @@
     
     <application
         android:label="smartbooking"
-        android:name="${applicationName}"
+        android:name=".MainApplication"
         android:icon="@mipmap/ic_launcher"
         android:requestLegacyExternalStorage="true" 
         > <!-- ADDED: requestLegacyExternalStorage="true" for compatibility with file_picker on older Android versions -->

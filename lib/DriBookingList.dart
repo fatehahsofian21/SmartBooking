@@ -96,7 +96,7 @@ class _DriBookingListPageState extends State<DriBookingListPage> {
         Navigator.pushReplacement(context, MaterialPageRoute(builder: (context) => const DriDash()));
         break; // Home
       case 1: 
-        break; // Current page (Assigned Trip)
+        break; // Current page (Approved Trip)
       case 2: 
         Navigator.pushReplacement(
             context, 
@@ -163,24 +163,30 @@ class _DriBookingListPageState extends State<DriBookingListPage> {
       
       final userData = userDetailsMap[userId];
       
-      // FIX: Standardize all APPROVED status to ASSIGNED for the driver's active list
-      String status = (data['status'] ?? 'ASSIGNED').toString().toUpperCase();
-      if (status == 'APPROVED') status = 'ASSIGNED'; 
+      // Standardize: use APPROVED as the driver-side active status
+      String status = (data['status'] ?? 'APPROVED').toString().toUpperCase();
 
       final requesterName = userData?['name'] ?? 'N/A';
       final requesterPhone = userData?['phoneNumber'] ?? 'N/A'; 
       
+      // If the booking is ONGOING then the next actionable datetime for the
+      // driver is the return trip. Use returnDateTime as the effective
+      // pickupDate for list/card display and for today's filtering.
+      final isOngoing = status == 'ONGOING';
+      final effectivePickupRaw = isOngoing ? data['returnDateTime'] : data['pickupDateTime'];
+      final effectivePickupDisplay = _formatDateForDisplay(effectivePickupRaw);
+
       return {
         'docId': doc.id,
         'bookingId': data['bookingId'] ?? 'N/A',
         'userId': userId,
-        'requester': requesterName, 
-        'requesterPhone': requesterPhone, 
+        'requester': requesterName,
+        'requesterPhone': requesterPhone,
         'model': data['vehicleModel'] ?? 'N/A',
         'plate': data['vehiclePlate'] ?? 'N/A',
-        'pickupDate': _formatDateForDisplay(data['pickupDateTime']),
+        'pickupDate': effectivePickupDisplay,
         'returnDate': _formatDateForDisplay(data['returnDateTime']),
-        'rawPickupDate': data['pickupDateTime'],
+        'rawPickupDate': effectivePickupRaw,
         'destination': data['destination'] ?? 'N/A',
         'pickupLocation': data['pickupLocation'] ?? 'N/A',
         'status': status,
@@ -202,7 +208,7 @@ class _DriBookingListPageState extends State<DriBookingListPage> {
     return Scaffold(
       backgroundColor: kBackgroundColor,
       appBar: AppBar(
-        title: const Text('My Assigned Trips'),
+        title: const Text('My Approved Trips'),
         backgroundColor: kPrimaryColor,
         foregroundColor: Colors.white,
         elevation: 0,
@@ -224,7 +230,7 @@ class _DriBookingListPageState extends State<DriBookingListPage> {
           
           final activeDocs = docs.where((doc) {
             final data = doc.data() as Map<String, dynamic>;
-            final status = (data['status'] ?? 'ASSIGNED').toString().toUpperCase();
+            final status = (data['status'] ?? 'APPROVED').toString().toUpperCase();
             return status != 'COMPLETED' && status != 'REJECTED'; 
           }).toList();
 
@@ -296,11 +302,11 @@ class _DriBookingListPageState extends State<DriBookingListPage> {
               
               final String listTitle = _currentListFilter == TripFilter.today
                   ? 'Trips Scheduled for Today ($todayCount)'
-                  : 'All Active Assigned Trips ($totalUpcoming)';
+                  : 'All Active Approved Trips ($totalUpcoming)';
                   
               final String emptyMessage = _currentListFilter == TripFilter.today
                   ? 'No trips scheduled for today.'
-                  : 'No active trips assigned.';
+                  : 'No active trips approved.';
 
 
               return ListView(
@@ -324,7 +330,7 @@ class _DriBookingListPageState extends State<DriBookingListPage> {
                         Expanded(
                           child: _StatCard(
                             count: totalUpcoming, 
-                            label: 'Total Assigned', 
+                            label: 'Total Approved', 
                             color: Colors.orange.shade700,
                             isSelected: _currentListFilter == TripFilter.allAssigned,
                             onTap: () => setState(() => _currentListFilter = TripFilter.allAssigned),
@@ -385,7 +391,7 @@ class _DriBookingListPageState extends State<DriBookingListPage> {
         type: BottomNavigationBarType.fixed,
         items: const [
           BottomNavigationBarItem(icon: Icon(Icons.home_rounded), label: 'Home'), 
-          BottomNavigationBarItem(icon: Icon(Icons.navigation_rounded), label: 'Assigned Trip'), 
+          BottomNavigationBarItem(icon: Icon(Icons.navigation_rounded), label: 'Approved Trip'), 
           BottomNavigationBarItem(icon: Icon(Icons.history_rounded), label: 'History'), 
         ],
       ),
@@ -456,8 +462,8 @@ class _TripAssignmentCard extends StatelessWidget {
   Widget build(BuildContext context) {
     // Data Extraction
     final String bookingId = trip['bookingId'] ?? 'N/A';
-    // Status is pre-processed to be ASSIGNED if it was APPROVED
-    final String status = trip['status'] ?? 'ASSIGNED'; 
+    // Status is pre-processed to be APPROVED
+    final String status = trip['status'] ?? 'APPROVED'; 
     final String plate = trip['plate'] ?? 'N/A';
     final String model = trip['model'] ?? 'N/A';
     final String dateStr = trip['pickupDate'] ?? 'N/A';

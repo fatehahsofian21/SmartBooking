@@ -28,14 +28,14 @@ class _DriDashState extends State<DriDash> {
       'model': 'Honda HRV', 'plate': 'HRV 2023',
       'pickupDate': '28 Oct 2025 (Tue) • 02:00 PM', 'returnDate': '28 Oct 2025 (Tue) • 04:00 PM',
       'destination': 'Putrajaya Convention Centre', 'purpose': 'Official Meeting',
-      'pax': 2, 'requireDriver': true, 'status': 'ASSIGNED'
+      'pax': 2, 'requireDriver': true, 'status': 'APPROVED'
     },
     {
       'requester': 'Razak Bin Ali', 'department': 'Administration', 'requesterPhone': '0198765432',
       'model': 'Scania Touring Bus', 'plate': 'BUS 1122',
       'pickupDate': '25 Oct 2025 (Sat) • 08:00 AM', 'returnDate': '25 Oct 2025 (Sat) • 06:00 PM',
       'destination': 'Melaka Heritage Trip', 'purpose': 'Company Outing',
-      'pax': 40, 'requireDriver': true, 'status': 'ASSIGNED'
+      'pax': 40, 'requireDriver': true, 'status': 'APPROVED'
     },
   ];
 

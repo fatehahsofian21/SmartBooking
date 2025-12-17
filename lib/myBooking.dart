@@ -43,6 +43,8 @@ Color _statusColor(String status) {
   switch (status) {
     case 'PENDING':
       return kPending;
+    case 'ONGOING':
+      return kPrimaryColor;
     case 'APPROVED':
       return kApproved;
     case 'HOLIDAY':

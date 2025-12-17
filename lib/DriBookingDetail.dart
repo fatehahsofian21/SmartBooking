@@ -26,12 +26,12 @@ const Color kCompletedColor = Color(0xFF28a745);
 // FIX 2: Centralized helper function to determine status color
 Color _statusColor(String status) {
   switch (status.toUpperCase()) {
-    case 'ASSIGNED':
-    // FIX: Map APPROVED to the new kApproveColor (which is Blue/kPrimaryColor)
     case 'APPROVED':
       return kApproveColor; 
     case 'COMPLETED':
       return kCompletedColor; 
+    case 'ONGOING':
+      return kPrimaryColor;
     case 'REJECTED':
       return kRejectColor; 
     case 'PENDING':
@@ -93,11 +93,39 @@ Map<String, dynamic> enrichBookingData(Map<String, dynamic> booking) {
     'destination': booking['destination'] ?? 'N/A',
     'pickupLocation': booking['pickupLocation'] ?? 'N/A',
     'returnLocation': booking['returnLocation'] ?? 'N/A',
+
+    // Preserve raw return date for return-leg logic
+    'rawReturnDate': booking['returnDateTime'],
+
+    // Effective fields: when status is ONGOING (return pending), treat the
+    // next trip's pickup as the original destination, and the next trip's
+    // destination as the returnLocation. Also use returnDateTime as the
+    // scheduled pickup for the return leg.
+    'effectivePickupLocation': (() {
+      final st = (booking['status'] ?? '').toString().toUpperCase();
+      if (st == 'ONGOING') return booking['destination'] ?? booking['pickupLocation'] ?? 'N/A';
+      return booking['pickupLocation'] ?? 'N/A';
+    })(),
+    'effectiveDestination': (() {
+      final st = (booking['status'] ?? '').toString().toUpperCase();
+      if (st == 'ONGOING') return booking['returnLocation'] ?? booking['destination'] ?? 'N/A';
+      return booking['destination'] ?? 'N/A';
+    })(),
+    'effectivePickupDateTime': (() {
+      final st = (booking['status'] ?? '').toString().toUpperCase();
+      if (st == 'ONGOING') return booking['returnDateTime'] ?? booking['pickupDateTime'];
+      return booking['pickupDateTime'];
+    })(),
     'purpose': booking['purpose'] ?? 'N/A',
     'rejectionReason': booking['rejectionReason'],
     'userId': booking['userId'] ?? booking['userID'],
     'bookingId': booking['bookingId'] ?? 'N/A',
-    'status': booking['status'] ?? 'ASSIGNED',
+    // Standardize status: treat any 'ASSIGNED' as 'APPROVED' for driver-side logic
+    'status': (() {
+      final rawStatus = booking['status'] ?? 'APPROVED';
+      if (rawStatus is String && rawStatus.toUpperCase() == 'ASSIGNED') return 'APPROVED';
+      return rawStatus;
+    })(),
     'pickupDateTime': booking['pickupDateTime'], // Always preserve original
   };
 }
@@ -204,7 +232,10 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
   
   /// **CRITICAL FIX**: Returns the Pickup DateTime standardized to UTC.
   DateTime? _getPickupDateTimeUtc() {
-    final rawData = bookingData['rawPickupDate'] ?? bookingData['pickupDateTime'];
+    // If this booking is currently ONGOING (return trip pending), the
+    // effective pickup for the return leg is stored as 'rawReturnDate'.
+    final status = (bookingData['status']?.toString().toUpperCase() ?? '');
+    final rawData = status == 'ONGOING' ? bookingData['rawReturnDate'] ?? bookingData['returnDateTime'] : bookingData['rawPickupDate'] ?? bookingData['pickupDateTime'];
     debugPrint('[DATE PARSING] Raw Data: $rawData');
 
     // 1. Try Timestamp or ISO String first
@@ -274,11 +305,13 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
     final currentStatus = (bookingData['status']?.toUpperCase() ?? 'N/A');
     debugPrint('[TRIP STATE DEBUG] 1. Current Status: $currentStatus');
     
-    if (currentStatus != 'ASSIGNED' && currentStatus != 'APPROVED') {
+    // Allow starting when status is APPROVED (first leg) or ONGOING (return leg)
+    if (!(currentStatus == 'APPROVED' || currentStatus == 'ONGOING')) {
       debugPrint('[TRIP STATE DEBUG] 2. Status check failed. Returning cannotStart.');
       return StartTripState.cannotStart;
     }
 
+    // Use the effective pickup datetime (supports ONGOING -> returnDateTime)
     final pickupDateTimeUtc = _getPickupDateTimeUtc();
     if (pickupDateTimeUtc == null) {
       debugPrint('[TRIP STATE DEBUG] 2. Pickup DateTime is null. Returning cannotStart.');
@@ -308,11 +341,28 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
     }
     debugPrint('[TRIP STATE DEBUG] 7. Date match: $todayTarget');
     
-    // 2. Check if the trip is NOT LATE YET
-    if (nowUtc.isBefore(pickupDateTimeUtc)) {
-      final Duration timeToStart = pickupDateTimeUtc.difference(nowUtc);
-      debugPrint('[TRIP STATE DEBUG] 8. On Time/Early. Time to start: ${timeToStart.inMinutes} mins. Returning canStart.');
-      return StartTripState.canStart;
+    // 2. Check start window depending on status
+    if (currentStatus == 'ONGOING') {
+      // For return trips, show Start Trip only from 30 minutes before the scheduled return time (same day)
+      final DateTime startWindowUtc = pickupDateTimeUtc.subtract(const Duration(minutes: 30));
+      if (nowUtc.isBefore(startWindowUtc)) {
+        debugPrint('[TRIP STATE DEBUG] 8. Return trip too early (before 30-min window). Returning cannotStart.');
+        return StartTripState.cannotStart;
+      }
+
+      if (nowUtc.isBefore(pickupDateTimeUtc)) {
+        final Duration timeToStart = pickupDateTimeUtc.difference(nowUtc);
+        debugPrint('[TRIP STATE DEBUG] 8. Within 30-min window. Time to start: ${timeToStart.inMinutes} mins. Returning canStart.');
+        return StartTripState.canStart;
+      }
+      // If past scheduled return time, fall through to lateness handling below
+    } else {
+      // APPROVED (first leg): allow starting any time before scheduled pickup
+      if (nowUtc.isBefore(pickupDateTimeUtc)) {
+        final Duration timeToStart = pickupDateTimeUtc.difference(nowUtc);
+        debugPrint('[TRIP STATE DEBUG] 8. On Time/Early. Time to start: ${timeToStart.inMinutes} mins. Returning canStart.');
+        return StartTripState.canStart;
+      }
     }
 
     // 3. Trip time has passed (We are LATE). Check for lateness tolerance (<= 1 hour).
@@ -421,9 +471,6 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
   // Helper to get the specific reason for NOT starting 
   String _getStartTripErrorReason() {
     final currentStatus = (bookingData['status']?.toUpperCase() ?? 'N/A');
-    if (currentStatus != 'ASSIGNED' && currentStatus != 'APPROVED') {
-      return 'Status is $currentStatus. Trip must be ASSIGNED or APPROVED.';
-    }
 
     final pickupDateTimeUtc = _getPickupDateTimeUtc();
     if (pickupDateTimeUtc == null) return 'Error: Missing or invalid pickup date/time (Data Error).';
@@ -433,7 +480,22 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
     
     final todayTarget = DateTime(nowLocalTarget.year, nowLocalTarget.month, nowLocalTarget.day);
     final pickupDateOnlyTarget = DateTime(pickupLocalTarget.year, pickupLocalTarget.month, pickupLocalTarget.day);
-    
+
+    // Special message for ONGOING (return-leg) when driver attempts to start too early
+    if (currentStatus == 'ONGOING') {
+      if (pickupDateOnlyTarget != todayTarget) {
+        final formattedDate = _formatTimestamp(pickupDateOnlyTarget);
+        return 'Return trip is scheduled for ${formattedDate?.split('•').first.trim()}.';
+      }
+      final formattedTime = _formatTime(pickupLocalTarget);
+      return 'The pickup time is at $formattedTime.  You can start the return trip only 30 minutes before the scheduled time.';
+    }
+
+    // For other statuses require APPROVED
+    if (currentStatus != 'APPROVED') {
+      return 'Status is $currentStatus. Trip must be APPROVED.';
+    }
+
     if (pickupDateOnlyTarget != todayTarget) {
       final formattedDate = _formatTimestamp(pickupDateOnlyTarget);
       return 'Trip is scheduled for ${formattedDate?.split('•').first.trim()}, not today.';
@@ -701,7 +763,7 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
   Widget _buildPhoneIconButton() {
     final String? requesterPhone = _requesterPhoneNumber;
     final String status = bookingData['status']?.toUpperCase() ?? 'N/A';
-    final bool canCallRequester = (status == 'ASSIGNED' || status == 'APPROVED' || status == 'IN_PROGRESS') && (requesterPhone != null && requesterPhone.trim().isNotEmpty);
+    final bool canCallRequester = (status == 'APPROVED' || status == 'IN_PROGRESS') && (requesterPhone != null && requesterPhone.trim().isNotEmpty);
     
     final String requesterNumberDisplay = requesterPhone ?? 'N/A (Not set)';
     final Color requesterColor = canCallRequester ? kPrimaryColor : Colors.grey.shade400; 
@@ -767,7 +829,7 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
     final String currentStatus = (status?.toUpperCase() ?? 'N/A');
     final Color statusColor = _statusColor(currentStatus); 
 
-    final bool showCallIcon = (currentStatus == 'ASSIGNED' || currentStatus == 'APPROVED' || currentStatus == 'IN_PROGRESS');
+    final bool showCallIcon = (currentStatus == 'APPROVED' || currentStatus == 'IN_PROGRESS');
 
     return Container(
       width: double.infinity,
@@ -815,7 +877,8 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
   Widget _buildDriverActionButtons() {
     final String currentStatus = (bookingData['status']?.toUpperCase() ?? 'N/A');
     
-    if (currentStatus == 'ASSIGNED' || currentStatus == 'APPROVED') {
+    // Allow both the initial APPROVED pickup and ONGOING return-leg to show start controls
+    if (currentStatus == 'APPROVED' || currentStatus == 'ONGOING') {
       
       final StartTripState startState = _getStartTripState();
       
@@ -858,11 +921,13 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
         buttonColor = Colors.grey.shade600; 
       }
       
+      final String btnLabel = currentStatus == 'ONGOING' ? 'Start Return Trip' : 'Start Trip';
+
       return SizedBox(
         width: double.infinity,
         child: ElevatedButton.icon(
           icon: const Icon(Icons.play_arrow_rounded, size: 18),
-          label: const Text('Start Trip'),
+          label: Text(btnLabel),
           onPressed: onPressedAction, // Always set to an action (either navigate, confirm, or show error)
           style: ElevatedButton.styleFrom(
             backgroundColor: buttonColor, // Use calculated color
@@ -1115,8 +1180,8 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
                     _buildInfoRow('Pick-Up Date & Time', pickupDateSafe),
                     _buildInfoRow('Return Date & Time', returnDateSafe),
                     _buildInfoRow('Number of Pax', bookingData['pax']?.toString() ?? 'N/A'),
-                    _buildInfoRow('Destination', bookingData['destination']),
-                    _buildInfoRow('Pick-Up Location', bookingData['pickupLocation']),
+                    _buildInfoRow('Destination', bookingData['effectiveDestination'] ?? bookingData['destination']),
+                    _buildInfoRow('Pick-Up Location', bookingData['effectivePickupLocation'] ?? bookingData['pickupLocation']),
                     _buildInfoRow('Return Location', bookingData['returnLocation']),
                     _buildInfoRow('Purpose of Booking', bookingData['purpose']),
                     

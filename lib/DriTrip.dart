@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart'; 
 import 'package:cloud_firestore/cloud_firestore.dart'; 
+import 'package:intl/intl.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'dart:io' show Platform; // For platform-specific map URL
 // For JSON decoding
@@ -136,8 +137,9 @@ class _DriTripPageState extends State<DriTripPage> {
   Future<void> _initDriverLocationAndCheckArrival() async {
     // --- STEP 1: Get Geocoded LatLngs from Address Strings (Uses API Key) ---
     // The image doesn't show the pickup address, so we use a placeholder or assume it's also in tripDetails
-    final String pickupAddress = widget.tripDetails['pickupLocation'] ?? 'Pickup Address Placeholder';
-    final String destinationAddress = widget.tripDetails['destination'] ?? 'N/A';
+    // Prefer effective fields when provided (return leg / ONGOING)
+    final String pickupAddress = widget.tripDetails['effectivePickupLocation'] ?? widget.tripDetails['pickupLocation'] ?? 'Pickup Address Placeholder';
+    final String destinationAddress = widget.tripDetails['effectiveDestination'] ?? widget.tripDetails['destination'] ?? 'N/A';
 
     final pickup = await GoogleApiHelper.geocodeAddress(pickupAddress, kGoogleMapsApiKey);
     final destination = await GoogleApiHelper.geocodeAddress(destinationAddress, kGoogleMapsApiKey);
@@ -244,13 +246,20 @@ class _DriTripPageState extends State<DriTripPage> {
     // Get the driver's UserID from the trip details
     final String? assignedDriverId = widget.tripDetails['assignedDriver'];
 
+    // Push structured trip info (no coordinates) so trip_status shows human-friendly fields
     final statusMap = {
-      'status': driverStatus, 
+      'status': driverStatus,
+      // general last update time
       'timestamp': FieldValue.serverTimestamp(),
-      'latitude': _currentLocation.latitude, 
-      'longitude': _currentLocation.longitude, 
+      // dedicated timestamp for this status change
+      'statusTimestamp': FieldValue.serverTimestamp(),
       'bookingId': bookingId,
-      'assignedDriver': assignedDriverId, // Use the extracted ID
+      'assignedDriver': assignedDriverId,
+      'pickupLocation': widget.tripDetails['effectivePickupLocation'] ?? widget.tripDetails['pickupLocation'] ?? '',
+      'pickupDateTime': widget.tripDetails['effectivePickupDateTime'] ?? widget.tripDetails['pickupDateTime'],
+      'destination': widget.tripDetails['effectiveDestination'] ?? widget.tripDetails['destination'] ?? '',
+      'dropOffLocation': widget.tripDetails['returnLocation'] ?? widget.tripDetails['dropOffLocation'] ?? '',
+      'returnDateTime': widget.tripDetails['returnDateTime'],
     };
 
     try {
@@ -269,38 +278,145 @@ class _DriTripPageState extends State<DriTripPage> {
       print('SUCCESS: Firebase trip_status updated for $bookingId: $driverStatus');
 
 
-      // 2. ⭐ Update all related booking documents when the trip is completed ⭐
+      // 2. ⭐ Update booking documents depending on whether this was the 'go' or 'return' completion ⭐
       if (stage == TripStage.completed) {
-          
-          const Map<String, dynamic> completedUpdate = {'status': 'Completed'};
+          // Determine return/pickup times from tripDetails
+          DateTime? pickupDT;
+          DateTime? returnDT;
+          try {
+            if (widget.tripDetails['pickupDateTime'] is Timestamp) {
+              pickupDT = (widget.tripDetails['pickupDateTime'] as Timestamp).toDate();
+            } else if (widget.tripDetails['pickupDateTime'] is String) {
+              pickupDT = DateTime.tryParse(widget.tripDetails['pickupDateTime']);
+            }
 
-          // A. Update the Requester's booking subcollection (for Requester/Approver view)
+            if (widget.tripDetails['returnDateTime'] is Timestamp) {
+              returnDT = (widget.tripDetails['returnDateTime'] as Timestamp).toDate();
+            } else if (widget.tripDetails['returnDateTime'] is String) {
+              returnDT = DateTime.tryParse(widget.tripDetails['returnDateTime']);
+            }
+          } catch (e) {
+            // ignore parsing errors
+          }
+
+          // Helper: check if return is scheduled and in the future (or same day later time)
+          bool hasReturnPending = false;
+          if (returnDT != null) {
+            final now = DateTime.now();
+            // If return is after now, it's pending; if same day but later time, also pending
+            if (returnDT.isAfter(now)) hasReturnPending = true;
+          }
+
+          // We will track per-booking flags: 'pickupTripCompleted' and 'returnTripCompleted'
+          final requesterUpdate = <String, dynamic>{
+            'timestamp': FieldValue.serverTimestamp(),
+            'statusTimestamp': FieldValue.serverTimestamp(),
+          };
+          final driverUpdate = <String, dynamic>{
+            'timestamp': FieldValue.serverTimestamp(),
+            'statusTimestamp': FieldValue.serverTimestamp(),
+          };
+
+          if (hasReturnPending) {
+            // This completion is the 'go' trip; mark pickup completed and set overall status to ONGOING
+            requesterUpdate['pickupTripCompleted'] = true;
+            requesterUpdate['pickupTripCompletedTimestamp'] = FieldValue.serverTimestamp();
+            requesterUpdate['status'] = 'ONGOING';
+            requesterUpdate['statusTimestamp'] = FieldValue.serverTimestamp();
+
+            driverUpdate['pickupTripCompleted'] = true;
+            driverUpdate['pickupTripCompletedTimestamp'] = FieldValue.serverTimestamp();
+            driverUpdate['status'] = 'ONGOING';
+            driverUpdate['statusTimestamp'] = FieldValue.serverTimestamp();
+
+            // Notify user in-app
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(content: Text('Trip marked Ongoing — return trip pending on ${returnDT != null ? DateFormat('dd MMM yyyy (EEE) • h:mm a').format(returnDT) : 'N/A'}')),
+              );
+            }
+          } else {
+            // No return pending — mark fully completed
+            requesterUpdate['status'] = 'Completed';
+            requesterUpdate['statusTimestamp'] = FieldValue.serverTimestamp();
+            requesterUpdate['pickupTripCompleted'] = true;
+            requesterUpdate['pickupTripCompletedTimestamp'] = FieldValue.serverTimestamp();
+            requesterUpdate['returnTripCompleted'] = true;
+            requesterUpdate['returnTripCompletedTimestamp'] = FieldValue.serverTimestamp();
+
+            driverUpdate['status'] = 'Completed';
+            driverUpdate['statusTimestamp'] = FieldValue.serverTimestamp();
+            driverUpdate['pickupTripCompleted'] = true;
+            driverUpdate['pickupTripCompletedTimestamp'] = FieldValue.serverTimestamp();
+            driverUpdate['returnTripCompleted'] = true;
+            driverUpdate['returnTripCompletedTimestamp'] = FieldValue.serverTimestamp();
+
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Trip fully completed.')));
+            }
+          }
+
+          // Also ensure the realtime `trip_status` document reflects the
+          // overall booking state: 'ONGOING' when return is pending, or
+          // 'Completed' when fully finished. This keeps `trip_status` in
+          // sync with the booking documents above.
+          try {
+            final String tripStatusToWrite = hasReturnPending ? 'ONGOING' : 'Completed';
+            await FirebaseFirestore.instance
+                .collection('trip_status')
+                .doc(bookingId)
+                .set({
+              'status': tripStatusToWrite,
+              'statusTimestamp': FieldValue.serverTimestamp(),
+              'timestamp': FieldValue.serverTimestamp(),
+              'bookingId': bookingId,
+            }, SetOptions(merge: true));
+
+            // Append a simple statusHistory entry for auditing
+            await FirebaseFirestore.instance
+                .collection('trip_status')
+                .doc(bookingId)
+                .update({
+              'statusHistory': FieldValue.arrayUnion([
+                {
+                  'status': tripStatusToWrite,
+                  'timestamp': FieldValue.serverTimestamp(),
+                }
+              ])
+            });
+
+            // ignore: avoid_print
+            print('SUCCESS: trip_status updated to $tripStatusToWrite for $bookingId');
+          } catch (e) {
+            // ignore: avoid_print
+            print('WARNING: Failed to set trip_status state for $bookingId: $e');
+          }
+
+          // A. Update the Requester's booking subcollection
           if (requesterId != null && requesterId.isNotEmpty) {
               await FirebaseFirestore.instance
                   .collection('user')
                   .doc(requesterId)
-                  .collection('bookings') // Requester's bookings subcollection
+                  .collection('bookings')
                   .doc(bookingId)
-                  .update(completedUpdate);
-              
+                  .update(requesterUpdate);
               // ignore: avoid_print
-              print('SUCCESS: Requester booking status updated for $requesterId/$bookingId: Completed');
+              print('SUCCESS: Requester booking status updated for $requesterId/$bookingId');
           } else {
               // ignore: avoid_print
               print('WARNING: Cannot update requester status. userId is missing in tripDetails.');
           }
 
-          // B. Update the Driver's assigned_trip subcollection (for Driver's assigned list)
+          // B. Update the Driver's assigned_trip subcollection
           if (assignedDriverId != null && assignedDriverId.isNotEmpty) {
               await FirebaseFirestore.instance
                   .collection('user')
-                  .doc(assignedDriverId) // The Driver's User ID
-                  .collection('assigned_trip') // The assigned_trip subcollection
-                  .doc(bookingId) // The Booking ID
-                  .update(completedUpdate); 
-              
+                  .doc(assignedDriverId)
+                  .collection('assigned_trip')
+                  .doc(bookingId)
+                  .update(driverUpdate);
               // ignore: avoid_print
-              print('SUCCESS: Driver assigned_trip status updated for $assignedDriverId/$bookingId: Completed');
+              print('SUCCESS: Driver assigned_trip status updated for $assignedDriverId/$bookingId');
           } else {
               // ignore: avoid_print
               print('WARNING: Cannot update driver assigned_trip status. assignedDriver is missing.');
@@ -502,12 +618,30 @@ class _DriTripPageState extends State<DriTripPage> {
     }
   }
 
+  // Determine whether this page represents the 'GO' (pickup->dropoff) segment
+  // or the 'RETURN' segment. Uses flags if available, otherwise infers from timestamps.
+  String _getTripSegmentLabel() {
+    // Provide user-friendly segment labels
+    try {
+      final pickupDone = widget.tripDetails['pickupTripCompleted'] == true;
+      final returnDone = widget.tripDetails['returnTripCompleted'] == true;
+
+      // If pickup has already been completed but return hasn't, we're on the return leg
+      if (pickupDone && !returnDone) return 'Return Trip';
+
+      // Default: outbound / first-leg trip
+      return 'Trip to First Destination';
+    } catch (e) {
+      return 'Trip to First Destination';
+    }
+  }
+
 
   @override
   Widget build(BuildContext context) {
     final String destination = widget.tripDetails['destination'] ?? 'N/A';
     final String requester = _requesterName; 
-    final String pickupLocation = widget.tripDetails['pickupLocation'] ?? 'N/A';
+    final String pickupLocation = widget.tripDetails['effectivePickupLocation'] ?? widget.tripDetails['pickupLocation'] ?? 'N/A';
     final String requesterPhone = widget.tripDetails['phone'] ?? widget.tripDetails['requesterPhone'] ?? 'N/A';
     
     final buttonDetails = _getMainButtonDetails();
@@ -649,6 +783,19 @@ class _DriTripPageState extends State<DriTripPage> {
                         Text(
                           'Trip Details',
                           style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: kPrimaryColor),
+                        ),
+                        const SizedBox(height: 6),
+                        Row(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: Colors.grey.shade100,
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(' ${_getTripSegmentLabel()}', style: const TextStyle(fontWeight: FontWeight.w600)),
+                            ),
+                          ],
                         ),
                         const SizedBox(height: 10),
                         

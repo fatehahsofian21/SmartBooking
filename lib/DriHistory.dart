@@ -17,9 +17,10 @@ const Color kHoliday = Color(0xFFE74C3C);
 // FIX 1: Centralized helper function to determine status color
 Color _statusColor(String status) {
   switch (status.toUpperCase()) {
-    case 'ASSIGNED':
-    // FIX: Treat APPROVED as the same color as ASSIGNED (Blue)
-    case 'APPROVED': 
+    case 'APPROVED':
+    // FIX: Treat APPROVED as the driver-side standard (Blue)
+      return kAssignedColor;
+    case 'ONGOING':
       return kAssignedColor;
     case 'COMPLETED':
       return kCompletedColor;
@@ -179,7 +180,7 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
         final data = doc.data();
         
         data.putIfAbsent('bookingId', () => doc.id);
-        data.putIfAbsent('status', () => 'Assigned'); 
+        data.putIfAbsent('status', () => 'Approved'); 
         data.putIfAbsent('returnDate', () => data['returnDateTime'] ?? data['pickupDateTime']); 
         data.putIfAbsent('pickupDate', () => data['pickupDateTime']);
         
@@ -196,7 +197,7 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
       }
 
     } catch (e) {
-      debugPrint('Error fetching assigned trips: $e');
+      debugPrint('Error fetching approved trips: $e');
       if(mounted) {
         setState(() {
           _isLoading = false;
@@ -394,7 +395,7 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
         items: const [
           BottomNavigationBarItem(
             icon: Icon(Icons.navigation_rounded),
-            label: 'Assigned Trip',
+            label: 'Approved Trip',
           ),
           BottomNavigationBarItem(
             icon: Icon(Icons.home_rounded),
@@ -480,7 +481,7 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
         final bookingsForDay = currentMonthBookings[day];
         
         final isCompleted = bookingsForDay?.any((b) => (b['status'] as String? ?? '').toUpperCase() == 'COMPLETED') ?? false;
-        final isAssigned = bookingsForDay?.any((b) => (b['status'] as String? ?? '').toUpperCase() == 'ASSIGNED') ?? false;
+        final isAssigned = bookingsForDay?.any((b) => (b['status'] as String? ?? '').toUpperCase() == 'APPROVED') ?? false;
         // Check for APPROVED status
         final isApproved = bookingsForDay?.any((b) => (b['status'] as String? ?? '').toUpperCase() == 'APPROVED') ?? false; 
 
