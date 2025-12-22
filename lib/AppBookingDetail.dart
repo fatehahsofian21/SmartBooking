@@ -77,15 +77,16 @@ const Color kPrimaryDarkColor = Color.fromARGB(255, 24, 42, 94);
 const Color kBorder = Color(0xFFCFD6DE);
 const Color kCompletedColor = Color(0xFF28a745);
 
+// FIX: Applied fix to handle both 'COMPLETE' (as seen in image) and 'COMPLETED'
 Color _statusColor(String? status) {
   switch (status?.toUpperCase()) {
     case 'PENDING': return kPending;
     case 'ONGOING': return kPrimaryColor;
-    case 'APPROVED': return kPrimaryColor;
-    case 'COMPLETED': return kCompletedColor;
+    case 'APPROVED': return kApproveColor;
+    case 'COMPLETE': // FIX APPLIED HERE
+    case 'COMPLETED': return kCompletedColor; 
     case 'REJECTED': return kRejectColor;
     case 'HOLIDAY': return kWarning;
-    case 'APPROVED': return kApproveColor;
     default: return Colors.grey;
   }
 }
@@ -1379,7 +1380,8 @@ class _SuperCalendarDialogWidgetState extends State<SuperCalendarDialogWidget> {
                       Text(b.vehiclePlate, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: kPrimaryDarkColor)),
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                        decoration: BoxDecoration(color: _statusColor(b.status), borderRadius: BorderRadius.circular(12)),
+                        // Status color is now correctly green for APPROVED, as fixed in _statusColor
+                        decoration: BoxDecoration(color: _statusColor(b.status), borderRadius: BorderRadius.circular(12)), 
                         child: Text(b.status, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12)),
                       ),
                     ],

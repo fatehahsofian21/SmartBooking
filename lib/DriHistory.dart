@@ -19,10 +19,10 @@ Color _statusColor(String status) {
   switch (status.toUpperCase()) {
     case 'APPROVED':
     // FIX: Treat APPROVED as the driver-side standard (Blue)
-      return kAssignedColor;
     case 'ONGOING':
       return kAssignedColor;
-    case 'COMPLETED':
+    case 'COMPLETED': // Check for COMPLETED
+    case 'COMPLETE':  // <<< FIX: Check for COMPLETE (as seen in screenshot)
       return kCompletedColor;
     case 'HOLIDAY':
       return kHoliday; 
@@ -480,9 +480,9 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
         
         final bookingsForDay = currentMonthBookings[day];
         
-        final isCompleted = bookingsForDay?.any((b) => (b['status'] as String? ?? '').toUpperCase() == 'COMPLETED') ?? false;
+        // FIX: Also check for 'COMPLETE'
+        final isCompleted = bookingsForDay?.any((b) => (b['status'] as String? ?? '').toUpperCase() == 'COMPLETED' || (b['status'] as String? ?? '').toUpperCase() == 'COMPLETE') ?? false;
         final isAssigned = bookingsForDay?.any((b) => (b['status'] as String? ?? '').toUpperCase() == 'APPROVED') ?? false;
-        // Check for APPROVED status
         final isApproved = bookingsForDay?.any((b) => (b['status'] as String? ?? '').toUpperCase() == 'APPROVED') ?? false; 
 
         Color backgroundColor = Colors.transparent;
@@ -568,7 +568,7 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
                       color: Colors.white,
-                      // Uses the updated _statusColor function
+                      // Now correctly uses the updated _statusColor function (will be green/blue)
                       border: Border.all(color: _statusColor(status).withOpacity(0.5), width: 1.5), 
                       borderRadius: BorderRadius.circular(8),
                     ),
@@ -579,16 +579,42 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text(
-                                destination, 
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.bold, 
-                                  fontSize: 16, 
-                                  color: kPrimaryDarkColor
-                                ),
-                                overflow: TextOverflow.ellipsis, 
-                                maxLines: 2, 
+                              // FIX 4: Status pill placement and color fix for the history card
+                              Row( 
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      destination, 
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.bold, 
+                                        fontSize: 16, 
+                                        color: kPrimaryDarkColor
+                                      ),
+                                      overflow: TextOverflow.ellipsis, 
+                                      maxLines: 2, 
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  // Status Container (moved from the end of the main Row)
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                    decoration: BoxDecoration(
+                                      // This now ensures the correct green color for COMPLETE/COMPLETED
+                                      color: _statusColor(status), 
+                                      borderRadius: BorderRadius.circular(14),
+                                    ),
+                                    child: Text(
+                                      status.toUpperCase(), 
+                                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
+                                      maxLines: 1, 
+                                      overflow: TextOverflow.ellipsis, 
+                                    ),
+                                  ),
+                                ],
                               ),
+                              // END FIX 4
+
                               const SizedBox(height: 8),
 
                               _buildDetailRow(
@@ -614,21 +640,7 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
                             ],
                           ),
                         ),
-                        // Status Container (Right side)
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                          decoration: BoxDecoration(
-                            // Uses the updated _statusColor function
-                            color: _statusColor(status), 
-                            borderRadius: BorderRadius.circular(14),
-                          ),
-                          child: Text(
-                            status.toUpperCase(), 
-                            style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
-                            maxLines: 1, 
-                            overflow: TextOverflow.ellipsis, 
-                          ),
-                        ),
+                        // The original Status Container (Right side) is now removed from here.
                       ],
                     ),
                   ),

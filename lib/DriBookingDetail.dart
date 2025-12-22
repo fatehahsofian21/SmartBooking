@@ -1,7 +1,8 @@
 import 'package:flutter/material.dart';
-import 'package:cloud_firestore/cloud_firestore.dart'; 
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:smartbooking/DriTrip.dart'; 
 import 'DriHistory.dart'; // Ensure this file exists
-import 'DriTrip.dart'; // Ensure this file exists
+// import 'DriTrip.dart'; // Ensure this file exists (already imported at the top)
 import 'dart:convert'; 
 import 'dart:typed_data'; 
 import 'package:url_launcher/url_launcher.dart'; 
@@ -29,6 +30,7 @@ Color _statusColor(String status) {
     case 'APPROVED':
       return kApproveColor; 
     case 'COMPLETED':
+    case 'COMPLETE': // Added 'COMPLETE' to match requested status update
       return kCompletedColor; 
     case 'ONGOING':
       return kPrimaryColor;
@@ -187,11 +189,16 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
   String? _formatTimestamp(dynamic item) {
     if (item == null) return null;
     
+    // FIX: Removed the check that returns a pre-formatted string.
+    // This ensures the displayed time is always re-calculated from the 
+    // raw data, aligning the UI with the start-trip logic (9:00 PM).
+    /* 
     if (item is String) {
         if (item.contains('•') && item.contains(RegExp(r'[A-Za-z]{3}'))) {
             return item; 
         }
     }
+    */
     
     DateTime? date;
 
@@ -488,7 +495,7 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
         return 'Return trip is scheduled for ${formattedDate?.split('•').first.trim()}.';
       }
       final formattedTime = _formatTime(pickupLocalTarget);
-      return 'The pickup time is at $formattedTime.  You can start the return trip only 30 minutes before the scheduled time.';
+      return 'The pickup time is at $formattedTime. You can start the return trip only 30 minutes before the scheduled time.';
     }
 
     // For other statuses require APPROVED
@@ -763,7 +770,7 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
   Widget _buildPhoneIconButton() {
     final String? requesterPhone = _requesterPhoneNumber;
     final String status = bookingData['status']?.toUpperCase() ?? 'N/A';
-    final bool canCallRequester = (status == 'APPROVED' || status == 'IN_PROGRESS') && (requesterPhone != null && requesterPhone.trim().isNotEmpty);
+    final bool canCallRequester = (status == 'APPROVED' || status == 'IN_PROGRESS');
     
     final String requesterNumberDisplay = requesterPhone ?? 'N/A (Not set)';
     final Color requesterColor = canCallRequester ? kPrimaryColor : Colors.grey.shade400; 
@@ -827,6 +834,7 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
     final time = dateParts.length > 1 ? dateParts[1].trim() : (dateParts[0].contains('N/A') ? 'N/A' : 'No Time');
     
     final String currentStatus = (status?.toUpperCase() ?? 'N/A');
+    // FIX: Color logic now uses _statusColor which includes 'COMPLETE'
     final Color statusColor = _statusColor(currentStatus); 
 
     final bool showCallIcon = (currentStatus == 'APPROVED' || currentStatus == 'IN_PROGRESS');
@@ -1177,12 +1185,16 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
                     _buildInfoRow('Department', bookingData['department']),
                     _buildInfoRow('Vehicle Type', bookingData['model']),
                     _buildInfoRow('Plate Number', bookingData['plate']),
+                    // Display the original booking times
                     _buildInfoRow('Pick-Up Date & Time', pickupDateSafe),
                     _buildInfoRow('Return Date & Time', returnDateSafe),
                     _buildInfoRow('Number of Pax', bookingData['pax']?.toString() ?? 'N/A'),
+                    
+                    // Display the effective locations, which adjust for ONGOING status
                     _buildInfoRow('Destination', bookingData['effectiveDestination'] ?? bookingData['destination']),
                     _buildInfoRow('Pick-Up Location', bookingData['effectivePickupLocation'] ?? bookingData['pickupLocation']),
                     _buildInfoRow('Return Location', bookingData['returnLocation']),
+                    
                     _buildInfoRow('Purpose of Booking', bookingData['purpose']),
                     
                     _buildInfoRow('Estimated KM', _estimatedKm),

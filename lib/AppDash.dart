@@ -1,13 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:cloud_firestore/cloud_firestore.dart'; 
+import 'package:firebase_auth/firebase_auth.dart'; 
+import 'package:intl/intl.dart'; 
+
 import '/AppBookingDetail.dart';
 import 'approval.dart';
-// import 'dashboard.dart'; // No longer needed for Approver dashboard flow
-import 'dashboard2.dart'; // Import for Vehicle Navigation
-import 'main.dart'; // Import for LoginPage
-// import 'Vbooking.dart'; // Removed: Only used for bottom navigation
-// import 'myBooking2.dart'; // Removed: Only used for bottom navigation
-import 'profile.dart'; // Still used for profile menu item
+import 'dashboard2.dart';
+import 'main.dart'; 
+import 'profile.dart';
 
 // --- Brand Guideline Colors ---
 const Color kPrimaryColor = Color(0xFF007DC5);
@@ -22,71 +23,154 @@ class AppDash extends StatefulWidget {
 
 class _AppDashState extends State<AppDash> with SingleTickerProviderStateMixin {
   
-  // Removed: int _selectedIndex = 0; // State for Bottom Navigation
-  
-  // ======================= REFINED DUMMY DATA =======================
-  final List<Map<String, dynamic>> pendingApprovals = const [
-    {
-      'icon': Icons.directions_car,
-      'title': 'Toyota Vellfire (VBB 1234)',
-      'subtitle1': '31 Oct 2025 (Fri) • 9:00 AM - 11:00 AM',
-      'subtitle2': 'Requested by: Siti Aisyah',
-      // --- Full Details ---
-      'requester': 'Siti Aisyah',
-      'department': 'Human Resources',
-      'model': 'Toyota Vellfire',
-      'plate': 'VBB 1234',
-      'pickupDate': '31 Oct 2025 • 9:00 AM',
-      'returnDate': '31 Oct 2025 • 11:00 AM',
-      'destination': 'KL Sentral',
-      'purpose': 'Meeting with external client',
-      'pax': 4,
-      'requireDriver': true,
-      'status': 'PENDING',
-      'uploadedDocName': 'Client_Meeting_Agenda.pdf', 
-    },
-    {
-      'icon': Icons.directions_bus,
-      'title': 'Scania Touring (BUS 8899)',
-      'subtitle1': '03 Nov 2025 (Mon) • 2:00 PM - 5:00 PM',
-      'subtitle2': 'Requested by: Razak Bin Ali',
-      // --- Full Details ---
-      'requester': 'Razak Bin Ali',
-      'department': 'Administration',
-      'model': 'Scania Touring',
-      'plate': 'BUS 8899',
-      'pickupDate': '03 Nov 2025 • 2:00 PM',
-      'returnDate': '03 Nov 2025 • 5:00 PM',
-      'destination': 'Putrajaya',
-      'purpose': 'Official Government Business',
-      'pax': 25,
-      'requireDriver': true,
-      'status': 'PENDING',
-      'uploadedDocName': null, 
-    },
-    {
-      'icon': Icons.local_taxi,
-      'title': 'Proton X50 (VCD 5678)',
-      'subtitle1': '04 Nov 2025 (Tue) • 1:00 PM - 3:00 PM',
-      'subtitle2': 'Requested by: Michael Chen',
-      // --- Full Details ---
-      'requester': 'Michael Chen',
-      'department': 'Sales & Marketing',
-      'model': 'Proton X50',
-      'plate': 'VCD 5678',
-      'pickupDate': '04 Nov 2025 • 1:00 PM',
-      'returnDate': '04 Nov 2025 • 3:00 PM',
-      'destination': 'Cyberjaya',
-      'purpose': 'Product Demonstration',
-      'pax': 2,
-      'requireDriver': false,
-      'status': 'PENDING',
-      'uploadedDocName': 'Product_Demo_Slides.pdf', 
-    },
-  ];
-  // ====================================================================
-
   bool _isStackExpanded = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (FirebaseAuth.instance.currentUser == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _logout(context);
+      });
+    }
+  }
+
+  // =========================================================================
+  // HELPER: Convert Firestore Doc to Display Map
+  // =========================================================================
+  Map<String, dynamic> _convertBookingDocToMap(DocumentSnapshot doc) {
+    final data = doc.data() as Map<String, dynamic>?;
+    if (data == null) return {};
+
+    // 1. Parsing and Formatting Dates
+    DateTime? pickupDt;
+    DateTime? returnDt;
+    String subtitle1 = 'N/A';
+
+    try {
+      pickupDt = DateTime.tryParse(data['pickupDateTime'] as String? ?? '');
+      returnDt = DateTime.tryParse(data['returnDateTime'] as String? ?? '');
+
+      if (pickupDt != null && returnDt != null) {
+        final String formattedPickupTime = DateFormat('h:mm a').format(pickupDt);
+        final String formattedReturnTime = DateFormat('h:mm a').format(returnDt);
+        final String formattedPickupDate = DateFormat('dd MMM yyyy (E)').format(pickupDt);
+        subtitle1 = '$formattedPickupDate • $formattedPickupTime – $formattedReturnTime';
+      }
+    } catch (_) { /* Date parsing failed */ }
+
+    // 2. Determine Icon
+    IconData icon = Icons.directions_car;
+    switch (data['vehicleType'] as String?) {
+      case 'Van':
+        icon = Icons.airport_shuttle;
+        break;
+      case 'Bus':
+        icon = Icons.directions_bus;
+        break;
+      case 'Car':
+      default:
+        icon = Icons.directions_car;
+        break;
+    }
+    
+    // NOTE: This placeholder assumes the requester name is not stored directly on the booking.
+    String requesterName = data['userId']?.substring(0, 8) ?? 'Unknown User'; 
+
+    // 4. Map to match the existing UI structure
+    return {
+      'docId': doc.id, // <--- Passes the Document ID (Booking ID)
+      ...data, 
+      'icon': icon,
+      'title': '${data['vehicleModel'] ?? 'N/A'} (${data['vehiclePlate'] ?? 'N/A'})',
+      'subtitle1': subtitle1,
+      'subtitle2': 'Requested by: $requesterName',
+      
+      'requester': requesterName, 
+      'department': data.containsKey('department') ? data['department'] : 'N/A', 
+      'model': data['vehicleModel'] ?? 'N/A',
+      'plate': data['vehiclePlate'] ?? 'N/A',
+      'pickupDate': pickupDt != null ? DateFormat('dd MMM yyyy • h:mm a').format(pickupDt) : 'N/A',
+      'returnDate': returnDt != null ? DateFormat('dd MMM yyyy • h:mm a').format(returnDt) : 'N/A',
+      'destination': data['destination'] ?? 'N/A',
+      'purpose': data['purpose'] ?? 'N/A',
+      'pax': data['pax'] ?? 0,
+      'requireDriver': data['requireDriver'] ?? false,
+      'status': data['status'] ?? 'N/A',
+      'uploadedDocName': data['uploadedDocumentName'], 
+      'pickupDateTimeObject': pickupDt,
+      // Also add the return date object for a complete status check if needed
+      'returnDateTimeObject': returnDt, 
+    };
+  }
+
+  // =========================================================================
+  // DATA FETCHING: Pending Approvals (from approval_status collection)
+  // =========================================================================
+  Stream<List<Map<String, dynamic>>> _pendingApprovalsStream() {
+    return FirebaseFirestore.instance
+        .collection('approval_status')
+        .where('status', isEqualTo: 'Pending')
+        .orderBy('timestamp', descending: true)
+        .limit(10)
+        .snapshots()
+        .map((snapshot) {
+          return snapshot.docs.map((doc) => _convertBookingDocToMap(doc)).toList();
+        });
+  }
+
+  // =========================================================================
+  // DATA FETCHING: Upcoming Bookings for User - REFINED LOGIC
+  // =========================================================================
+  Stream<List<Map<String, dynamic>>> _upcomingBookingsStream() {
+    final currentUserId = FirebaseAuth.instance.currentUser?.uid;
+    if (currentUserId == null) {
+      return Stream.value([]);
+    }
+
+    // 1. Calculate the start of today as an ISO 8601 String for Firestore query
+    final now = DateTime.now();
+    final todayStart = DateTime(now.year, now.month, now.day);
+    // Format: 2025-12-22 00:00:00.000 (Example format)
+    final todayStartString = todayStart.toIso8601String(); 
+
+    return FirebaseFirestore.instance
+        .collection('user')
+        .doc(currentUserId)
+        .collection('bookings')
+        .where('status', isEqualTo: 'Approved')
+        // 2. Query only for pickup dates on or after the start of today
+        .where('pickupDateTime', isGreaterThanOrEqualTo: todayStartString) 
+        .orderBy('pickupDateTime', descending: false)
+        .snapshots() 
+        .map((snapshot) {
+          // 3. Local filtering: Check if pickup time is in the future.
+          final preciseNow = DateTime.now();
+          return snapshot.docs
+              .map((doc) => _convertBookingDocToMap(doc))
+              .where((booking) {
+                final pickupDt = booking['pickupDateTimeObject'] as DateTime?;
+                final returnDt = booking['returnDateTimeObject'] as DateTime?;
+                
+                if (pickupDt == null) return false;
+
+                // Condition 1: Pick up date is in the future (after now)
+                if (pickupDt.isAfter(preciseNow)) {
+                  return true;
+                }
+                
+                // Condition 2: If pickup time is in the past, check if the return time is still in the future (i.e., the booking is ongoing/active)
+                if (returnDt != null && returnDt.isAfter(preciseNow)) {
+                  return true;
+                }
+
+                // If pickup is in the past, and return is in the past, it's not "Upcoming"
+                return false;
+              })
+              .toList();
+        });
+  }
+
 
   Future<void> _confirmLogout(BuildContext context) async {
     final confirmed = await showDialog<bool>(
@@ -106,13 +190,14 @@ class _AppDashState extends State<AppDash> with SingleTickerProviderStateMixin {
   }
 
   Future<void> _logout(BuildContext context) async {
-    Navigator.of(context).pushAndRemoveUntil(
-      MaterialPageRoute(builder: (context) => const LoginPage()),
-      (route) => false,
-    );
+    await FirebaseAuth.instance.signOut(); 
+    if (context.mounted) {
+      Navigator.of(context).pushAndRemoveUntil(
+        MaterialPageRoute(builder: (context) => const LoginPage()),
+        (route) => false,
+      );
+    }
   }
-
-  // Removed: Bottom Navigation Bar Logic _onItemTapped
 
   @override
   Widget build(BuildContext context) {
@@ -120,12 +205,8 @@ class _AppDashState extends State<AppDash> with SingleTickerProviderStateMixin {
     const double verticalSpacingExpanded = 12.0;
     const double verticalOffsetCollapsed = 18.0;
 
-    final double stackedHeight = cardHeight + (pendingApprovals.length - 1) * verticalOffsetCollapsed;
-    final double expandedHeight = (cardHeight * pendingApprovals.length) + (verticalSpacingExpanded * (pendingApprovals.length - 1));
-
     return Scaffold(
       backgroundColor: kBackgroundColor,
-      // Removed: bottomNavigationBar property entirely
       body: CustomScrollView(
         physics: const BouncingScrollPhysics(),
         slivers: [
@@ -136,12 +217,10 @@ class _AppDashState extends State<AppDash> with SingleTickerProviderStateMixin {
             stretch: true,
             systemOverlayStyle: SystemUiOverlayStyle.light,
             automaticallyImplyLeading: false,
-            // ============== MODIFICATION: Replaced Actions with Menu Button ==============
             actions: [
               PopupMenuButton<String>(
                 onSelected: (String result) {
                   if (result == 'profile') {
-                    // Navigate to ProfileScreen
                     Navigator.push(
                       context,
                       MaterialPageRoute(builder: (context) => const ProfileScreen()),
@@ -169,14 +248,13 @@ class _AppDashState extends State<AppDash> with SingleTickerProviderStateMixin {
                       children: [
                         const Icon(Icons.power_settings_new, color: Colors.red),
                         const SizedBox(width: 8),
-                        const Text('Logout', style: TextStyle(color: Colors.red)), // Logout text in red
+                        const Text('Logout', style: TextStyle(color: Colors.red)),
                       ],
                     ),
                   ),
                 ],
               ),
             ],
-            // ============================================================================
             flexibleSpace: FlexibleSpaceBar(
               stretchModes: const [StretchMode.zoomBackground, StretchMode.fadeTitle],
               background: Image.asset('assets/bangunan.jpg', fit: BoxFit.cover),
@@ -185,10 +263,10 @@ class _AppDashState extends State<AppDash> with SingleTickerProviderStateMixin {
               preferredSize: const Size.fromHeight(60),
               child: Container(
                 transform: Matrix4.translationValues(0.0, 30.0, 0.0),
-                child: const CircleAvatar( // Removed inner CircleAvatar to fix redundancy
+                child: const CircleAvatar(
                   radius: 50,
                   backgroundColor: Colors.white,
-                  backgroundImage: AssetImage('assets/afiq.jpeg'),
+                  backgroundImage: AssetImage('assets/profile.png'),
                 ),
               ),
             ),
@@ -223,89 +301,163 @@ class _AppDashState extends State<AppDash> with SingleTickerProviderStateMixin {
                 ),
               ),
               const SizedBox(height: 30),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 24.0),
-                child: GestureDetector(
-                  onTap: () => setState(() => _isStackExpanded = !_isStackExpanded),
-                  behavior: HitTestBehavior.translucent,
-                  child: Row(
+              
+              // ======================= PENDING APPROVALS SECTION (STREAM BUILDER) =======================
+              StreamBuilder<List<Map<String, dynamic>>>(
+                stream: _pendingApprovalsStream(),
+                builder: (context, snapshot) {
+                  final pendingApprovals = snapshot.data ?? [];
+                  final bool isLoading = snapshot.connectionState == ConnectionState.waiting;
+                  final double stackedHeight = cardHeight + (pendingApprovals.length > 0 ? (pendingApprovals.length - 1) * verticalOffsetCollapsed : 0);
+                  final double expandedHeight = (cardHeight * pendingApprovals.length) + (verticalSpacingExpanded * (pendingApprovals.length > 0 ? pendingApprovals.length - 1 : 0));
+
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        'Pending Approval (${pendingApprovals.length})',
-                        style: TextStyle(color: Colors.black.withOpacity(0.8), fontSize: 17, fontWeight: FontWeight.bold, letterSpacing: 0.5),
+                      // FIX: Wrap the header in a GestureDetector to allow tapping the entire row to toggle expansion
+                      GestureDetector(
+                        onTap: pendingApprovals.isNotEmpty
+                            ? () => setState(() => _isStackExpanded = !_isStackExpanded)
+                            : null,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 8.0), // Added vertical padding for a better tap area
+                          child: Row(
+                            children: [
+                              Text(
+                                'Pending Approval (${pendingApprovals.length})',
+                                style: TextStyle(color: Colors.black.withOpacity(0.8), fontSize: 17, fontWeight: FontWeight.bold, letterSpacing: 0.5),
+                              ),
+                              const SizedBox(width: 8),
+                              if (pendingApprovals.isNotEmpty) const _PulsingDot(),
+                              const Spacer(),
+                              if (pendingApprovals.isNotEmpty)
+                                // FIX: Use an Icon instead of IconButton, as the tap is handled by the parent GestureDetector
+                                Icon(_isStackExpanded ? Icons.expand_less : Icons.expand_more, color: kPrimaryColor),
+                            ],
+                          ),
+                        ),
                       ),
-                      const SizedBox(width: 8),
-                      if (pendingApprovals.isNotEmpty) const _PulsingDot(),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
-              if (pendingApprovals.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 24.0),
-                  child: GestureDetector(
-                    onTap: () => setState(() => _isStackExpanded = !_isStackExpanded),
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 350),
-                      curve: Curves.easeOutCubic,
-                      height: _isStackExpanded ? expandedHeight : stackedHeight,
-                      child: Stack(
-                        children: List.generate(pendingApprovals.length, (index) {
-                          final item = pendingApprovals[index];
-                          final topPosition = _isStackExpanded ? index * (cardHeight + verticalSpacingExpanded) : index * verticalOffsetCollapsed;
-                          return AnimatedPositioned(
+                      const SizedBox(height: 4), // Adjusted spacing due to vertical padding above
+                      if (isLoading)
+                        const Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 24.0),
+                          child: Center(child: CircularProgressIndicator(color: kPrimaryColor, strokeWidth: 2)),
+                        )
+                      else if (pendingApprovals.isEmpty)
+                        const Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 24.0),
+                          child: Center(child: Text('No pending approvals at the moment.')),
+                        )
+                      else
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 24.0),
+                          // NO GestureDetector around the AnimatedContainer here
+                          child: AnimatedContainer(
                             duration: const Duration(milliseconds: 350),
                             curve: Curves.easeOutCubic,
-                            top: topPosition,
-                            left: 0,
-                            right: 0,
-                            child: AbsorbPointer(
-                              absorbing: !_isStackExpanded,
-                              child: _buildApprovalCard(
-                                icon: item['icon'],
-                                title: item['title'],
-                                subtitle1: item['subtitle1'],
-                                subtitle2: item['subtitle2'],
-                                onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => AppBookingDetailPage(bookingDetails: item))),
-                              ),
+                            height: _isStackExpanded ? expandedHeight : stackedHeight,
+                            child: Stack(
+                              children: List.generate(pendingApprovals.length, (index) {
+                                final item = pendingApprovals[index];
+                                final topPosition = _isStackExpanded ? index * (cardHeight + verticalSpacingExpanded) : index * verticalOffsetCollapsed;
+                                return AnimatedPositioned(
+                                  duration: const Duration(milliseconds: 350),
+                                  curve: Curves.easeOutCubic,
+                                  top: topPosition,
+                                  left: 0,
+                                  right: 0,
+                                  child: AbsorbPointer(
+                                    // This ensures only the top card is clickable when collapsed
+                                    absorbing: !_isStackExpanded && index < pendingApprovals.length - 1,
+                                    child: _buildApprovalCard(
+                                      icon: item['icon'] as IconData,
+                                      title: item['title'] as String,
+                                      subtitle1: item['subtitle1'] as String,
+                                      subtitle2: item['subtitle2'] as String,
+                                      // item now correctly contains 'docId' (the booking ID)
+                                      onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => AppBookingDetailPage(bookingDetails: item))),
+                                    ),
+                                  ),
+                                );
+                              }).reversed.toList(),
                             ),
-                          );
-                        }).reversed.toList(),
-                      ),
-                    ),
-                  ),
-                ),
+                          ),
+                        ),
+                    ],
+                  );
+                },
+              ),
+              // ================================================================================================
+              
               const SizedBox(height: 24),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 24.0),
                 child: Text('Upcoming Booking', style: TextStyle(color: Colors.black.withOpacity(0.8), fontSize: 17, fontWeight: FontWeight.bold, letterSpacing: 0.5)),
               ),
               const SizedBox(height: 12),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 24.0),
-                child: Container(
-                  width: double.infinity,
-                  decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(14), boxShadow: [BoxShadow(color: Colors.grey.withOpacity(0.1), blurRadius: 10, offset: const Offset(0, 4))]),
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                  child: Row(
-                    children: [
-                      const Icon(Icons.directions_car, size: 32, color: kPrimaryColor),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Text('Toyota Vellfire', style: TextStyle(color: Colors.black87, fontSize: 15, fontWeight: FontWeight.bold)),
-                            const SizedBox(height: 2),
-                            Text('30 Oct 2025 (Thu) • 10:00 AM – 3:00 PM', style: TextStyle(color: Colors.grey[700], fontSize: 13)),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
+
+              // ======================= UPCOMING BOOKING SECTION (STREAM BUILDER) - FIXED TO SHOW ALL =======================
+              StreamBuilder<List<Map<String, dynamic>>>(
+                stream: _upcomingBookingsStream(),
+                builder: (context, snapshot) {
+                  final upcomingBookings = snapshot.data ?? [];
+                  final bool isLoading = snapshot.connectionState == ConnectionState.waiting;
+
+                  if (isLoading) {
+                    return const Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 24.0),
+                      child: Center(child: CircularProgressIndicator(color: kPrimaryColor, strokeWidth: 2)),
+                    );
+                  }
+                  
+                  if (upcomingBookings.isEmpty) {
+                    return const Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 24.0),
+                      child: Center(child: Text('You have no upcoming approved bookings.')),
+                    );
+                  }
+
+                  // Display ALL upcoming bookings in a Column of cards
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 24.0),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      // Map each booking to a card widget
+                      children: upcomingBookings.map((upcoming) {
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 12.0), // Add spacing between cards
+                          child: GestureDetector(
+                            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => AppBookingDetailPage(bookingDetails: upcoming))),
+                            child: Container(
+                              width: double.infinity,
+                              decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(14), boxShadow: [BoxShadow(color: Colors.grey.withOpacity(0.1), blurRadius: 10, offset: const Offset(0, 4))]),
+                              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                              child: Row(
+                                children: [
+                                  Icon(upcoming['icon'] as IconData, size: 32, color: kPrimaryColor),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(upcoming['title'] as String, style: const TextStyle(color: Colors.black87, fontSize: 15, fontWeight: FontWeight.bold)),
+                                        const SizedBox(height: 2),
+                                        Text(upcoming['subtitle1'] as String, style: TextStyle(color: Colors.grey[700], fontSize: 13)),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        );
+                      }).toList(),
+                    ),
+                  );
+                },
               ),
+              // ================================================================================================
+              
               const SizedBox(height: 24),
             ]),
           ),
@@ -345,7 +497,7 @@ class _AppDashState extends State<AppDash> with SingleTickerProviderStateMixin {
   }
 }
 
-// --- Helper Widgets ---
+// --- Helper Widgets (No changes needed here, only for context) ---
 class _PulsingDot extends StatefulWidget {
   const _PulsingDot();
   @override
@@ -381,7 +533,7 @@ class _PulsingDotState extends State<_PulsingDot> with SingleTickerProviderState
 class _DashboardButton extends StatelessWidget {
   final IconData iconData;
   final String label;
-  final VoidCallback onTap;
+  final VoidCallback onTap; 
   const _DashboardButton({required this.iconData, required this.label, required this.onTap});
 
   @override

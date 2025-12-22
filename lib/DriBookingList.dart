@@ -11,11 +11,32 @@ import 'DriHistory.dart';
 
 // --- Brand Guideline Colors ---
 const Color kPrimaryColor = Color(0xFF007DC5);
+const Color kPrimaryDarkColor = Color.fromARGB(255, 24, 42, 94); // Added
 const Color kBackgroundColor = Color(0xFFF5F5F5); 
 const Color kAssignedColor = Color(0xFF007DC5); 
 const Color kCompletedColor = Color(0xFF28a745);
 const Color kPhoneCallColor = Color(0xFF28a745); 
 const Color kRejectColor = Color(0xFFdc3545); 
+const Color kBorder = Color(0xFFCFD6DE); // Added
+const Color kHoliday = Color(0xFFE74C3C); // Added
+
+// FIX: Centralized helper function to determine status color (Already correct from previous fix)
+Color _statusColor(String status) {
+  switch (status.toUpperCase()) {
+    case 'APPROVED':
+    case 'ONGOING':
+      return kAssignedColor;
+    case 'COMPLETED':
+    case 'COMPLETE': 
+      return kCompletedColor;
+    case 'HOLIDAY':
+      return kHoliday; 
+    case 'REJECTED': 
+        return kRejectColor; 
+    default:
+      return Colors.grey;
+  }
+}
 
 // --- Utility: Driver Actions (Unchanged) ---
 class DriverActions {
@@ -163,7 +184,8 @@ class _DriBookingListPageState extends State<DriBookingListPage> {
       
       final userData = userDetailsMap[userId];
       
-      // Standardize: use APPROVED as the driver-side active status
+      // FIX: Use status from Firestore if available, otherwise default to APPROVED.
+      // This is the key fix to display "COMPLETE" as green if it slipped the filter.
       String status = (data['status'] ?? 'APPROVED').toString().toUpperCase();
 
       final requesterName = userData?['name'] ?? 'N/A';
@@ -231,7 +253,8 @@ class _DriBookingListPageState extends State<DriBookingListPage> {
           final activeDocs = docs.where((doc) {
             final data = doc.data() as Map<String, dynamic>;
             final status = (data['status'] ?? 'APPROVED').toString().toUpperCase();
-            return status != 'COMPLETED' && status != 'REJECTED'; 
+            // FILTER: Still filter out completed/rejected to show only active trips
+            return status != 'COMPLETED' && status != 'COMPLETE' && status != 'REJECTED'; 
           }).toList();
 
           return FutureBuilder<List<Map<String, dynamic>>>(
@@ -462,7 +485,7 @@ class _TripAssignmentCard extends StatelessWidget {
   Widget build(BuildContext context) {
     // Data Extraction
     final String bookingId = trip['bookingId'] ?? 'N/A';
-    // Status is pre-processed to be APPROVED
+    // FIX: Get the dynamically determined status (which is now the Firestore status)
     final String status = trip['status'] ?? 'APPROVED'; 
     final String plate = trip['plate'] ?? 'N/A';
     final String model = trip['model'] ?? 'N/A';
@@ -472,9 +495,9 @@ class _TripAssignmentCard extends StatelessWidget {
     String rawPhone = trip['requesterPhone'] ?? '';
     final bool hasRequesterNumber = rawPhone != 'N/A' && rawPhone.isNotEmpty;
 
-    // Status Colors (Always kAssignedColor for active list)
-    Color statusColor = kAssignedColor;
-    Color statusBg = kAssignedColor.withOpacity(0.1);
+    // FIX 5: Use dynamic color based on status
+    final Color statusColor = _statusColor(status);
+    final Color statusBg = statusColor.withOpacity(0.1);
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
@@ -518,7 +541,7 @@ class _TripAssignmentCard extends StatelessWidget {
                     border: Border.all(color: statusColor.withOpacity(0.3))
                   ),
                   child: Text(
-                    status,
+                    status.toUpperCase(), // This will now correctly show COMPLETE if the status came through.
                     style: TextStyle(
                       color: statusColor, 
                       fontWeight: FontWeight.bold, 

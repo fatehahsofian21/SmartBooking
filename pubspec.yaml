@@ -103,7 +103,6 @@ flutter:
     - assets/van1.jpg
     - assets/van2.jpg
     - assets/bus.jpg
-    - assets/afiq.jpeg
     - assets/logo.png  # ⭐️ ADDED: Registration for the logo file ⭐️
 
   # An image asset can refer to one or more resolution-specific "variants", see

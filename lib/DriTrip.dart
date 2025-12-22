@@ -39,7 +39,7 @@ class GoogleApiHelper {
     await Future.delayed(const Duration(milliseconds: 100)); // Simulate network delay
     
     // Check for the known destination address in the image
-    if (address.contains('Pusat Konvensyen Antarabangsa Putrajaya')) {
+    if (address.contains('Pusat Konvensyen Antarabangsa Putrajaya') || address.contains('Menara Perkeso')) {
        return simulatedDestination; 
     } else {
        // Assuming any other address (like a missing pickup address in the provided crop) is the pickup point
@@ -241,7 +241,8 @@ class _DriTripPageState extends State<DriTripPage> {
       return;
     }
 
-    final String driverStatus = stage.toString().split('.').last; // e.g., 'arrivedAtPickup'
+    // Driver status will be 'enRouteToPickup', 'arrivedAtPickup', etc.
+    final String driverStatus = stage.toString().split('.').last; 
     final String? requesterId = widget.tripDetails['userId']; // Get the user who made the booking
     // Get the driver's UserID from the trip details
     final String? assignedDriverId = widget.tripDetails['assignedDriver'];
@@ -255,10 +256,12 @@ class _DriTripPageState extends State<DriTripPage> {
       'statusTimestamp': FieldValue.serverTimestamp(),
       'bookingId': bookingId,
       'assignedDriver': assignedDriverId,
-      'pickupLocation': widget.tripDetails['effectivePickupLocation'] ?? widget.tripDetails['pickupLocation'] ?? '',
+      // FIX: Use effective pickup location and time for the current segment from the enhanced data
+      'pickupLocation': widget.tripDetails['effectivePickupLocation'] ?? widget.tripDetails['pickupLocation'] ?? '', 
       'pickupDateTime': widget.tripDetails['effectivePickupDateTime'] ?? widget.tripDetails['pickupDateTime'],
-      'destination': widget.tripDetails['effectiveDestination'] ?? widget.tripDetails['destination'] ?? '',
-      'dropOffLocation': widget.tripDetails['returnLocation'] ?? widget.tripDetails['dropOffLocation'] ?? '',
+      // FIX: Use effective destination (which is the dropOff for the current segment)
+      'destination': widget.tripDetails['effectiveDestination'] ?? widget.tripDetails['destination'] ?? '', 
+      'dropOffLocation': widget.tripDetails['returnLocation'] ?? widget.tripDetails['dropOffLocation'] ?? '', // Original return location
       'returnDateTime': widget.tripDetails['returnDateTime'],
     };
 
@@ -304,6 +307,7 @@ class _DriTripPageState extends State<DriTripPage> {
           if (returnDT != null) {
             final now = DateTime.now();
             // If return is after now, it's pending; if same day but later time, also pending
+            // This is a simplified check. A more robust check should consider if pickupTripCompleted is already true.
             if (returnDT.isAfter(now)) hasReturnPending = true;
           }
 
@@ -317,7 +321,7 @@ class _DriTripPageState extends State<DriTripPage> {
             'statusTimestamp': FieldValue.serverTimestamp(),
           };
 
-          if (hasReturnPending) {
+          if (hasReturnPending && (widget.tripDetails['pickupTripCompleted'] != true)) {
             // This completion is the 'go' trip; mark pickup completed and set overall status to ONGOING
             requesterUpdate['pickupTripCompleted'] = true;
             requesterUpdate['pickupTripCompletedTimestamp'] = FieldValue.serverTimestamp();
@@ -336,15 +340,17 @@ class _DriTripPageState extends State<DriTripPage> {
               );
             }
           } else {
-            // No return pending — mark fully completed
-            requesterUpdate['status'] = 'Completed';
+            // No return pending, or the first leg was already completed — mark fully completed
+            // FIX: Set status to 'complete' as requested
+            requesterUpdate['status'] = 'complete'; 
             requesterUpdate['statusTimestamp'] = FieldValue.serverTimestamp();
             requesterUpdate['pickupTripCompleted'] = true;
             requesterUpdate['pickupTripCompletedTimestamp'] = FieldValue.serverTimestamp();
             requesterUpdate['returnTripCompleted'] = true;
             requesterUpdate['returnTripCompletedTimestamp'] = FieldValue.serverTimestamp();
 
-            driverUpdate['status'] = 'Completed';
+            // FIX: Set status to 'complete' as requested
+            driverUpdate['status'] = 'complete'; 
             driverUpdate['statusTimestamp'] = FieldValue.serverTimestamp();
             driverUpdate['pickupTripCompleted'] = true;
             driverUpdate['pickupTripCompletedTimestamp'] = FieldValue.serverTimestamp();
@@ -352,16 +358,20 @@ class _DriTripPageState extends State<DriTripPage> {
             driverUpdate['returnTripCompletedTimestamp'] = FieldValue.serverTimestamp();
 
             if (mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Trip fully completed.')));
+              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Trip fully complete.')));
             }
           }
 
           // Also ensure the realtime `trip_status` document reflects the
           // overall booking state: 'ONGOING' when return is pending, or
-          // 'Completed' when fully finished. This keeps `trip_status` in
+          // 'complete' when fully finished. This keeps `trip_status` in
           // sync with the booking documents above.
           try {
-            final String tripStatusToWrite = hasReturnPending ? 'ONGOING' : 'Completed';
+            // FIX: Set status to 'complete' as requested
+            // Note: the check for 'pickupTripCompleted' is needed to correctly transition from ongoing to complete
+            final bool isFinalCompletion = !hasReturnPending || (hasReturnPending && (widget.tripDetails['pickupTripCompleted'] == true));
+            final String tripStatusToWrite = isFinalCompletion ? 'complete' : 'ONGOING';
+            
             await FirebaseFirestore.instance
                 .collection('trip_status')
                 .doc(bookingId)
@@ -549,7 +559,8 @@ class _DriTripPageState extends State<DriTripPage> {
   }
   
   void _handleMainAction() {
-    final String destination = widget.tripDetails['destination'] ?? 'N/A';
+    // FIX: Use the effective destination for the navigation modal display
+    final String effectiveDropOff = widget.tripDetails['effectiveDestination'] ?? widget.tripDetails['destination'] ?? 'N/A';
     TripStage nextStage = _currentTripStage; 
 
     setState(() {
@@ -570,7 +581,7 @@ class _DriTripPageState extends State<DriTripPage> {
           _currentDriverStatusText = 'En Route to Final Destination.';
           // Launch navigation to final destination automatically
           if (_destinationCoords != null) {
-            _showNavigationOptions(_destinationCoords!, destination); 
+            _showNavigationOptions(_destinationCoords!, effectiveDropOff); 
           }
           break;
 
@@ -623,12 +634,9 @@ class _DriTripPageState extends State<DriTripPage> {
   String _getTripSegmentLabel() {
     // Provide user-friendly segment labels
     try {
-      final pickupDone = widget.tripDetails['pickupTripCompleted'] == true;
-      final returnDone = widget.tripDetails['returnTripCompleted'] == true;
-
-      // If pickup has already been completed but return hasn't, we're on the return leg
-      if (pickupDone && !returnDone) return 'Return Trip';
-
+      // If the overall status is ONGOING, we are on the return leg
+      if (widget.tripDetails['status']?.toUpperCase() == 'ONGOING') return 'Return Trip';
+      
       // Default: outbound / first-leg trip
       return 'Trip to First Destination';
     } catch (e) {
@@ -639,8 +647,11 @@ class _DriTripPageState extends State<DriTripPage> {
 
   @override
   Widget build(BuildContext context) {
-    final String destination = widget.tripDetails['destination'] ?? 'N/A';
+    // FIX: Use the effective destination (which is the return location for ONGOING status)
+    final String effectiveDropOff = widget.tripDetails['effectiveDestination'] ?? widget.tripDetails['destination'] ?? 'N/A';
+    
     final String requester = _requesterName; 
+    // pickupLocation correctly uses 'effectivePickupLocation' which is original destination for ONGOING
     final String pickupLocation = widget.tripDetails['effectivePickupLocation'] ?? widget.tripDetails['pickupLocation'] ?? 'N/A';
     final String requesterPhone = widget.tripDetails['phone'] ?? widget.tripDetails['requesterPhone'] ?? 'N/A';
     
@@ -685,7 +696,8 @@ class _DriTripPageState extends State<DriTripPage> {
                       Marker(
                         markerId: const MarkerId('destination'),
                         position: _destinationCoords!,
-                        infoWindow: InfoWindow(title: 'Destination: $destination'),
+                        // FIX: Use effectiveDropOff for the marker's info window title
+                        infoWindow: InfoWindow(title: 'Destination: $effectiveDropOff'), 
                         icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueRed),
                       ),
                     },
@@ -800,7 +812,8 @@ class _DriTripPageState extends State<DriTripPage> {
                         const SizedBox(height: 10),
                         
                         // Destination and Passenger
-                        _buildInfoRowWithIcon(Icons.flag_circle, 'Final Destination', destination),
+                        // FIX: Use effectiveDropOff
+                        _buildInfoRowWithIcon(Icons.flag_circle, 'Final Destination', effectiveDropOff),
                         _buildInfoRowWithIcon(Icons.person, 'Passenger Name', requester),
                         
                         const SizedBox(height: 15),
@@ -810,8 +823,10 @@ class _DriTripPageState extends State<DriTripPage> {
                           'Route:',
                           style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15, color: Colors.black87),
                         ),
+                        // pickupLocation already uses effectivePickupLocation
                         _buildRouteInfo(Icons.arrow_circle_up_rounded, 'Pick Up', pickupLocation, Colors.green),
-                        _buildRouteInfo(Icons.arrow_circle_down_rounded, 'Drop Off', destination, Colors.red),
+                        // FIX: Use effectiveDropOff
+                        _buildRouteInfo(Icons.arrow_circle_down_rounded, 'Drop Off', effectiveDropOff, Colors.red),
                         
                         const SizedBox(height: 20),
 

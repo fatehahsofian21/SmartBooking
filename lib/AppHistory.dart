@@ -16,6 +16,7 @@ const Color kPendingColor = Color(0xFFF39F21);    // Orange
 const Color kRejectColor = Color(0xFFdc3545);     // Red
 const Color kCompleteColor = Color(0xFF28a745);   // Standardized green for Completed
 const Color kWarningColor = Color(0xFFFFC107);    // Amber/Warning for HOLIDAY/Warning status
+const Color kOngoingColor = kPrimaryColor;        // Primary blue for Ongoing status
 
 // =========================================================================
 // 1. UPDATED BOOKING MODEL (FIXED FOR DOCUMENT RETRIEVAL ROBUSTNESS)
@@ -100,14 +101,14 @@ class Booking {
 
   // --- SORTING LOGIC: Determine "Recent Activity" ---
   DateTime get lastActivityDate {
-    // 1. If Approved or Rejected, use the Approval/Decision Time
-    if (status == 'APPROVED' || status == 'REJECTED') {
+    // 1. If Approved, Rejected, or ONGOING, use the Approval/Decision Time (if available)
+    if (status == 'APPROVED' || status == 'REJECTED' || status == 'ONGOING') {
       final decisionTime = _parseDate(approvalDateTime);
       if (decisionTime != null) return decisionTime;
     }
     
     // 2. If Completed, use the Return Date (recently finished)
-    if (status == 'COMPLETED') {
+    if (status == 'COMPLETED' || status == 'COMPLETE') { // Check for COMPLETE here too
       final returnTime = _parseDate(rawReturnDate);
       if (returnTime != null) return returnTime;
     }
@@ -140,7 +141,7 @@ class Booking {
       returnLocation: data['returnLocation'] ?? 'N/A',
       pax: (data['pax'] is int) ? data['pax'] : int.tryParse(data['pax']?.toString() ?? '0') ?? 0,
       purpose: data['purpose'] ?? 'N/A',
-      status: (data['status'] as String? ?? 'PENDING').toUpperCase(),
+      status: (data['status'] as String? ?? 'PENDING').trim().toUpperCase(), // Ensure status is clean and uppercase on creation
       requireDriver: data['requireDriver'] ?? false,
       driverName: data['assignedDriver'] ?? data['driverName'],
       rejectionReason: data['rejectionReason'],
@@ -191,7 +192,7 @@ class Booking {
 }
 
 // =========================================================================
-// 2. HISTORY PAGE UI (NO LOGIC CHANGES)
+// 2. HISTORY PAGE UI (COMPLETED FILTER FIX APPLIED)
 // =========================================================================
 class AppHistoryPage extends StatefulWidget {
   const AppHistoryPage({super.key});
@@ -204,7 +205,8 @@ class _AppHistoryPageState extends State<AppHistoryPage> with SingleTickerProvid
   final int _bottomNavIndex = 2;
   late TabController _tabController;
 
-  final List<String> _filterCategories = ['All', 'PENDING', 'APPROVED', 'COMPLETED', 'REJECTED'];
+  // FIX: Added 'ONGOING' and kept 'COMPLETED'
+  final List<String> _filterCategories = ['All', 'PENDING', 'APPROVED', 'ONGOING', 'COMPLETED', 'REJECTED'];
 
   // ** START: SEARCH FUNCTIONALITY VARIABLES **
   bool _isSearching = false;
@@ -349,7 +351,16 @@ class _AppHistoryPageState extends State<AppHistoryPage> with SingleTickerProvid
               List<Booking> filteredList;
               if (status == 'All') {
                 filteredList = allBookings;
-              } else {
+              } 
+              // FIX: Explicitly check for both 'COMPLETED' and 'COMPLETE' when filtering the COMPLETED tab.
+              else if (status == 'COMPLETED') { 
+                 filteredList = allBookings.where((b) => 
+                     b.status == 'COMPLETED' || b.status == 'COMPLETE'
+                 ).toList();
+              }
+              else {
+                // For all other singular statuses (PENDING, APPROVED, ONGOING, REJECTED)
+                // b.status is already cleaned and uppercased in the Booking factory
                 filteredList = allBookings.where((b) => b.status == status).toList();
               }
 
@@ -398,7 +409,7 @@ class _AppHistoryPageState extends State<AppHistoryPage> with SingleTickerProvid
 }
 
 // =========================================================================
-// 3. WIDGETS (NO LOGIC CHANGES)
+// 3. WIDGETS
 // =========================================================================
 
 class _BookingList extends StatelessWidget {
@@ -440,21 +451,25 @@ class _BookingList extends StatelessWidget {
   }
 }
 
-// --- HISTORY CARD: NO LOGIC CHANGES ---
+// --- HISTORY CARD: COLOR FIX APPLIED ---
 class _HistoryCard extends StatelessWidget {
   final Booking booking;
   final String searchQuery; // New parameter
   
   const _HistoryCard({required this.booking, required this.searchQuery}); // Updated constructor
 
-  // *** STANDARDIZED STATUS COLOR LOGIC (NO CHANGE) ***
+  // *** STANDARDIZED STATUS COLOR LOGIC (NOW ROBUSTLY TRIMS/UPPERCASES, INCLUDES ONGOING) ***
   Color _getStatusColor(String status) {
-    switch (status) {
+    // FIX: Trim whitespace and convert to uppercase for robust matching
+    final String cleanStatus = status.trim().toUpperCase();
+    
+    switch (cleanStatus) {
       case 'PENDING': return kPendingColor; 
-      case 'APPROVED': return kPrimaryColor; 
+      case 'APPROVED': return kApproveColor; 
+      case 'ONGOING': return kOngoingColor; 
+      case 'COMPLETE': 
       case 'COMPLETED': return kCompleteColor; 
       case 'REJECTED': return kRejectColor; 
-      case 'APPROVED': return kPrimaryColor; 
       case 'HOLIDAY': return kWarningColor; 
       default: return Colors.grey.shade700;
     }
