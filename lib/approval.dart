@@ -50,7 +50,8 @@ class _ApprovalPageState extends State<ApprovalPage> {
 
   @override
   Widget build(BuildContext context) {
-    // 1. QUERY: Get ALL 'Pending' bookings
+    // 1. QUERY: Get ALL 'Pending' bookings across ALL users using collectionGroup
+    // This allows fetching pending bookings regardless of which user subcollection they reside in.
     final Query pendingQuery = FirebaseFirestore.instance
         .collectionGroup('bookings')
         .where('status', isEqualTo: 'Pending');
@@ -146,6 +147,7 @@ class _ApprovalPageState extends State<ApprovalPage> {
                           final doc = docs[index];
                           final data = doc.data() as Map<String, dynamic>;
                           data['docId'] = doc.id; 
+                          // The `userId` is available in `data` implicitly
                           return _BookingApprovalCard(booking: data);
                         },
                       ),

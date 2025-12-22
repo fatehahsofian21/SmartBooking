@@ -1,20 +1,101 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-// Original import is no longer needed for this button's primary navigation
-// import 'package:ibooking/Vcalendar'; 
-import 'dashboard2.dart'; // NEW: Import for Dashboard2Screen
+import 'package:cloud_firestore/cloud_firestore.dart'; // NEW: Firebase Firestore
+import 'package:intl/intl.dart'; // NEW: For date and time formatting
+
+import 'dashboard2.dart';
 import 'main.dart';
-import 'profile.dart'; // NEW: Import the actual ProfileScreen
+import 'profile.dart'; 
 
 // --- Brand Guideline Colors ---
 const Color kPrimaryColor = Color(0xFF007DC5);
 const Color kBackgroundColor = Color(0xFFF5F5F5); // The standard light gray background
 
-// REMOVED: Temporary ProfileScreen Stub (Now imported from 'profile.dart')
+// --- New: Booking Data Model ---
+class Booking {
+  final String resourceName;
+  final DateTime startTime;
+  final DateTime endTime;
+  final String resourceType;
+  final String bookingId;
 
+  Booking({
+    required this.resourceName,
+    required this.startTime,
+    required this.endTime,
+    required this.resourceType,
+    required this.bookingId,
+  });
+}
 
-class DashboardScreen extends StatelessWidget {
+// --- New: Convert to StatefulWidget for Firebase Async Data Loading ---
+class DashboardScreen extends StatefulWidget {
   const DashboardScreen({super.key});
+
+  @override
+  State<DashboardScreen> createState() => _DashboardScreenState();
+}
+
+class _DashboardScreenState extends State<DashboardScreen> {
+  Future<List<Booking>>? _todayBookingsFuture;
+
+  @override
+  void initState() {
+    super.initState();
+    // Start fetching data immediately
+    _todayBookingsFuture = _fetchTodayBookings();
+  }
+
+  // --- Firebase Fetching Logic ---
+  Future<List<Booking>> _fetchTodayBookings() async {
+    // 1. Define today's boundaries
+    final now = DateTime.now();
+    final startOfToday = DateTime(now.year, now.month, now.day);
+    final startOfTomorrow = DateTime(now.year, now.month, now.day + 1);
+
+    try {
+      // Assuming a 'bookings' collection and a 'startTime' Timestamp field
+      Query query = FirebaseFirestore.instance
+          .collection('bookings')
+          // Filter by date: startTime must be today
+          .where('startTime', isGreaterThanOrEqualTo: startOfToday)
+          .where('startTime', isLessThan: startOfTomorrow)
+          // Order by time to get the most upcoming one first
+          .orderBy('startTime', descending: false);
+
+      // NOTE: You must add a filter here for the current logged-in user's ID
+      // e.g., .where('userId', isEqualTo: currentUser.uid)
+      
+      final snapshot = await query.get();
+
+      // 2. Map documents to Booking model
+      return snapshot.docs.map((doc) {
+        final data = doc.data() as Map<String, dynamic>;
+
+        // Basic error handling for missing fields, defaulting to safe values
+        final Timestamp? startTimeStamp = data['startTime'] as Timestamp?;
+        final Timestamp? endTimeStamp = data['endTime'] as Timestamp?;
+        
+        // Ensure required timestamp fields exist
+        if (startTimeStamp == null || endTimeStamp == null) {
+          throw Exception('Booking document missing startTime or endTime.');
+        }
+
+        return Booking(
+          bookingId: doc.id,
+          resourceName: data['resourceName'] as String? ?? 'Unknown Asset',
+          startTime: startTimeStamp.toDate(),
+          endTime: endTimeStamp.toDate(),
+          resourceType: data['resourceType'] as String? ?? 'Asset',
+        );
+      }).toList();
+    } catch (e) {
+      // In a real app, use a proper logging system or show a SnackBar/Toast
+      print('Error fetching today\'s bookings: $e');
+      return []; // Return an empty list on error
+    }
+  }
+
 
   // --- Logout Logic (Remains the same) ---
   Future<void> _confirmLogout(BuildContext context) async {
@@ -45,8 +126,78 @@ class DashboardScreen extends StatelessWidget {
     }
   }
 
+  // --- UI Builder for Upcoming Booking Section ---
+  Widget _buildUpcomingBookingSection() {
+    return FutureBuilder<List<Booking>>(
+      future: _todayBookingsFuture,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          // Show a simple loading indicator
+          return const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 36.0),
+            child: LinearProgressIndicator(color: kPrimaryColor),
+          );
+        }
+
+        if (snapshot.hasError || snapshot.data == null || snapshot.data!.isEmpty) {
+          // Display the required message if no data or error
+          String message = snapshot.hasError 
+              ? 'Error fetching booking data.' 
+              : 'You don\'t have a booking today.';
+          
+          return _NoBookingCard(message: message);
+        }
+
+        // Get the first (most upcoming) booking
+        final booking = snapshot.data!.first;
+        final timeFormatter = DateFormat('h:mm a');
+        final date = DateFormat('dd MMM yyyy (E)').format(booking.startTime);
+        final timeRange = '${timeFormatter.format(booking.startTime)} – ${timeFormatter.format(booking.endTime)}';
+        
+        // Determine icon based on resource type (simplified logic)
+        final icon = booking.resourceType.toLowerCase().contains('room') 
+            ? Icons.meeting_room 
+            : Icons.directions_car;
+
+        // Display the booking details
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 36.0),
+          child: Container(
+            width: double.infinity,
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(14),
+              boxShadow: [BoxShadow(color: Colors.grey.withOpacity(0.1), blurRadius: 10, offset: const Offset(0, 4))],
+            ),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Icon(icon, size: 32, color: kPrimaryColor),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(booking.resourceName, style: const TextStyle(color: Colors.black87, fontSize: 15, fontWeight: FontWeight.bold)),
+                      const SizedBox(height: 2),
+                      Text('$date • $timeRange', style: TextStyle(color: Colors.grey[700], fontSize: 13)),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  // --- Main Build Method (using State for context) ---
   @override
   Widget build(BuildContext context) {
+    // The rest of the build method is largely unchanged, 
+    // but now calls _buildUpcomingBookingSection()
     return Scaffold(
       body: AnnotatedRegion<SystemUiOverlayStyle>(
         value: SystemUiOverlayStyle.dark.copyWith(
@@ -104,7 +255,6 @@ class DashboardScreen extends StatelessWidget {
                           _DashboardButton(
                             iconData: Icons.directions_car,
                             label: 'Vehicle',
-                            // --- The onTap navigation remains the same ---
                             onTap: () {
                               Navigator.push(
                                 context,
@@ -124,48 +274,23 @@ class DashboardScreen extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(height: 12),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 36.0),
-                      child: Container(
-                        width: double.infinity,
-                        decoration: BoxDecoration(
-                          color: Colors.white,
-                          borderRadius: BorderRadius.circular(14),
-                          boxShadow: [BoxShadow(color: Colors.grey.withOpacity(0.1), blurRadius: 10, offset: const Offset(0, 4))],
-                        ),
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.center,
-                          children: [
-                            const Icon(Icons.directions_car, size: 32, color: kPrimaryColor),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  const Text('Toyota Vellfire', style: TextStyle(color: Colors.black87, fontSize: 15, fontWeight: FontWeight.bold)),
-                                  const SizedBox(height: 2),
-                                  Text('30 Oct 2025 (Thu) • 10:00 AM – 3:00 PM', style: TextStyle(color: Colors.grey[700], fontSize: 13)),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
+                    
+                    // --- REPLACED DUMMY CONTENT WITH FUTUREBUILDER ---
+                    _buildUpcomingBookingSection(), 
+                    // --- END OF REPLACEMENT ---
+
                     const SizedBox(height: 24),
                   ],
                 ),
               ),
 
-              // Layer 4: Menu Button (Unchanged from previous modification)
+              // Layer 4: Menu Button (Unchanged)
               Positioned(
                 top: 40,
                 right: 16,
                 child: PopupMenuButton<String>(
                   onSelected: (String result) {
                     if (result == 'profile') {
-                      // **FIXED NAVIGATION:** Uses the imported ProfileScreen
                       Navigator.push(
                         context,
                         MaterialPageRoute(builder: (context) => const ProfileScreen()),
@@ -193,7 +318,7 @@ class DashboardScreen extends StatelessWidget {
                         children: [
                           const Icon(Icons.power_settings_new, color: Colors.red),
                           const SizedBox(width: 8),
-                          const Text('Logout', style: TextStyle(color: Colors.red)), // Logout text in red
+                          const Text('Logout', style: TextStyle(color: Colors.red)), 
                         ],
                       ),
                     ),
@@ -244,6 +369,35 @@ class _DashboardButton extends StatelessWidget {
           const SizedBox(height: 8),
           Text(label, style: const TextStyle(color: Colors.black87, fontSize: 15, fontWeight: FontWeight.w600)),
         ],
+      ),
+    );
+  }
+}
+
+// --- New: Widget for the "No Booking" state ---
+class _NoBookingCard extends StatelessWidget {
+  final String message;
+  const _NoBookingCard({required this.message});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 36.0),
+      child: Container(
+        width: double.infinity,
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(14),
+          boxShadow: [BoxShadow(color: Colors.grey.withOpacity(0.1), blurRadius: 10, offset: const Offset(0, 4))],
+        ),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
+        child: Center(
+          child: Text(
+            message,
+            textAlign: TextAlign.center,
+            style: TextStyle(color: Colors.grey[600], fontSize: 15, fontStyle: FontStyle.italic),
+          ),
+        ),
       ),
     );
   }

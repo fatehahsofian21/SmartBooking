@@ -451,7 +451,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
 
 
   // =========================================================
-  // LOGIC: APPROVAL / REJECTION DIALOGS
+  // LOGIC: APPROVAL / REJECTION DIALOGS (FIXES CONFIRMED)
   // =========================================================
 
   Future<void> _showRejectDialog() async {
@@ -491,19 +491,29 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                     String userId = bookingData['userId'];
 
                     if (userId.isEmpty) throw "User ID missing";
+                    
+                    // Fields for update
+                    Map<String, dynamic> rejectUpdateData = {
+                          'status': 'REJECTED',
+                          'rejectionReason': reasonController.text,
+                          'rejectedBy': FirebaseAuth.instance.currentUser?.uid ?? 'Admin',
+                          'rejectionDateTime': FieldValue.serverTimestamp(),
+                    };
 
+                    // 1. Update the original user booking
                     await FirebaseFirestore.instance
                         .collection('user')
                         .doc(userId)
                         .collection('bookings')
                         .doc(bookingId)
-                        .update({
-                          'status': 'REJECTED',
-                          'rejectionReason': reasonController.text,
-                          'rejectedBy': FirebaseAuth.instance.currentUser?.uid ?? 'Admin',
-                          'rejectionDateTime': FieldValue.serverTimestamp(),
-                        });
+                        .update(rejectUpdateData);
                     
+                    // 2. Update the document in the central approval_status collection (CONFIRMED FIX)
+                    await FirebaseFirestore.instance
+                        .collection('approval_status')
+                        .doc(bookingId) // Assuming bookingId is the Doc ID
+                        .update(rejectUpdateData);
+
                     if (mounted) {
                       Navigator.pop(dialogContext);
                       _showConfirmationDialog(
@@ -692,20 +702,38 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                             .doc(bookingId)
                             .update(updateData);
 
-                        // 2. Create document in the driver's assigned_trip subcollection (Status APPROVED for driver)
+                        // 2. Update the document in the central approval_status collection (CONFIRMED FIX)
+                        await FirebaseFirestore.instance
+                            .collection('approval_status')
+                            .doc(bookingId) // Assuming bookingId is the Doc ID
+                            .update(updateData); 
+                            
+                        // 3. Create document in the driver's assigned_trip subcollection 
                         if (isDriverAssigned) {
-                            // 2a. Create a base map from the original details
+                            // 3a. Create a base map from the original details and remove non-Firestore-safe fields
                             Map<String, dynamic> assignedTripData = Map.from(widget.bookingDetails);
                             
-                            // 2b. Apply the approval/assignment updates, but filter out FieldValue.delete()
-                            // This prevents the "FieldValue.delete() can only be used with update()" error on .set()
+                            // *** CORE FIX APPLIED HERE: Remove fields added by _convertBookingDocToMap in AppDash/ApprovalPage ***
+                            assignedTripData.remove('icon');
+                            assignedTripData.remove('title');
+                            assignedTripData.remove('subtitle1');
+                            assignedTripData.remove('subtitle2');
+                            assignedTripData.remove('requester');
+                            assignedTripData.remove('department');
+                            assignedTripData.remove('model');
+                            assignedTripData.remove('plate');
+                            assignedTripData.remove('pickupDate');
+                            assignedTripData.remove('returnDate');
+                            assignedTripData.remove('pickupDateTimeObject'); 
+                            
+                            // 3b. Apply the approval/assignment updates, but filter out FieldValue.delete()
                             Map<String, dynamic> updatesForDriver = Map.from(updateData);
                             updatesForDriver.removeWhere((key, value) => value == FieldValue.delete());
 
-                            // 2c. Merge the filtered updates
+                            // 3c. Merge the filtered updates
                             assignedTripData.addAll(updatesForDriver);
                             
-                            // 2d. Ensure the status for the driver is explicitly APPROVED
+                            // 3d. Ensure the status for the driver is explicitly APPROVED
                             assignedTripData['status'] = 'APPROVED'; 
                             assignedTripData['bookingId'] = bookingId; 
                             
@@ -728,6 +756,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                         }
 
                       } catch (e) {
+                         debugPrint('Error approving: $e'); 
                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error approving: $e')));
                       }
                     }
@@ -753,7 +782,8 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
           TextButton(
             onPressed: () {
               Navigator.pop(dialogContext);
-              Navigator.pop(context); // Return to list
+              // Pop the detail page, returning to the list (AppDash/ApprovalPage)
+              Navigator.pop(context); 
             },
             child: const Text('OK'),
           )

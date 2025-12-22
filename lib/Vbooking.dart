@@ -370,6 +370,7 @@ class _VBookingPageState extends State<VBookingPage> {
         'timestamp': FieldValue.serverTimestamp(),
       };
 
+      // 1. Save booking to user's personal booking history (Existing logic)
       await FirebaseFirestore.instance
           .collection('user') 
           .doc(currentUserId) 
@@ -377,6 +378,12 @@ class _VBookingPageState extends State<VBookingPage> {
           .doc(bookingId) 
           .set(bookingData);
 
+      // 2. NEW: Save a copy to the approval_status collection for approval tracking (Requested fix)
+      await FirebaseFirestore.instance
+          .collection('approval_status') 
+          .doc(bookingId) 
+          .set(bookingData); 
+          
       if (!mounted) return;
       Navigator.of(context).pop(); // Pop the loading dialog successfully
 
