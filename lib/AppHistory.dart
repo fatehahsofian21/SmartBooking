@@ -11,7 +11,7 @@ const Color kPrimaryColor = Color(0xFF007DC5);
 const Color kBackgroundColor = Color(0xFFF5F5F5);
 
 // *** Standardized Status Colors ***
-const Color kApproveColor = Color(0xFF28a745);    // Green
+const Color kApprovedColor = Color(0xFF28a745);    // Green
 const Color kPendingColor = Color(0xFFF39F21);    // Orange
 const Color kRejectColor = Color(0xFFdc3545);     // Red
 const Color kCompleteColor = Color(0xFF28a745);   // Standardized green for Completed
@@ -465,7 +465,7 @@ class _HistoryCard extends StatelessWidget {
     
     switch (cleanStatus) {
       case 'PENDING': return kPendingColor; 
-      case 'APPROVED': return kApproveColor; 
+      case 'APPROVED': return kApprovedColor; 
       case 'ONGOING': return kOngoingColor; 
       case 'COMPLETE': 
       case 'COMPLETED': return kCompleteColor; 

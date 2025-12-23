@@ -1,23 +1,26 @@
+// DashboardScreen.dart
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:cloud_firestore/cloud_firestore.dart'; // NEW: Firebase Firestore
-import 'package:intl/intl.dart'; // NEW: For date and time formatting
+import 'package:cloud_firestore/cloud_firestore.dart'; 
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:intl/intl.dart'; 
 
 import 'dashboard2.dart';
 import 'main.dart';
 import 'profile.dart'; 
+import 'myBooking2.dart'; 
 
-// --- Brand Guideline Colors ---
 const Color kPrimaryColor = Color(0xFF007DC5);
-const Color kBackgroundColor = Color(0xFFF5F5F5); // The standard light gray background
+const Color kBackgroundColor = Color(0xFFF5F5F5);
 
-// --- New: Booking Data Model ---
 class Booking {
   final String resourceName;
   final DateTime startTime;
   final DateTime endTime;
   final String resourceType;
   final String bookingId;
+  final Map<String, dynamic> fullData; 
 
   Booking({
     required this.resourceName,
@@ -25,10 +28,10 @@ class Booking {
     required this.endTime,
     required this.resourceType,
     required this.bookingId,
+    required this.fullData,
   });
 }
 
-// --- New: Convert to StatefulWidget for Firebase Async Data Loading ---
 class DashboardScreen extends StatefulWidget {
   const DashboardScreen({super.key});
 
@@ -42,62 +45,98 @@ class _DashboardScreenState extends State<DashboardScreen> {
   @override
   void initState() {
     super.initState();
-    // Start fetching data immediately
     _todayBookingsFuture = _fetchTodayBookings();
   }
 
-  // --- Firebase Fetching Logic ---
+  // Robust helper to parse Firestore date fields
+  DateTime? _parseFirestoreDate(dynamic date) {
+    if (date == null) return null;
+    if (date is Timestamp) return date.toDate();
+    if (date is String) return DateTime.tryParse(date);
+    return null;
+  }
+
   Future<List<Booking>> _fetchTodayBookings() async {
-    // 1. Define today's boundaries
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) return [];
+
     final now = DateTime.now();
-    final startOfToday = DateTime(now.year, now.month, now.day);
-    final startOfTomorrow = DateTime(now.year, now.month, now.day + 1);
+    final gracePeriodLimit = now.subtract(const Duration(minutes: 30));
+    final String todayPrefix = DateFormat('yyyy-MM-dd').format(now);
 
     try {
-      // Assuming a 'bookings' collection and a 'startTime' Timestamp field
-      Query query = FirebaseFirestore.instance
+      final snapshot = await FirebaseFirestore.instance
+          .collection('user')
+          .doc(user.uid)
           .collection('bookings')
-          // Filter by date: startTime must be today
-          .where('startTime', isGreaterThanOrEqualTo: startOfToday)
-          .where('startTime', isLessThan: startOfTomorrow)
-          // Order by time to get the most upcoming one first
-          .orderBy('startTime', descending: false);
+          .where('status', isEqualTo: 'APPROVED')
+          .get();
 
-      // NOTE: You must add a filter here for the current logged-in user's ID
-      // e.g., .where('userId', isEqualTo: currentUser.uid)
-      
-      final snapshot = await query.get();
-
-      // 2. Map documents to Booking model
-      return snapshot.docs.map((doc) {
-        final data = doc.data() as Map<String, dynamic>;
-
-        // Basic error handling for missing fields, defaulting to safe values
-        final Timestamp? startTimeStamp = data['startTime'] as Timestamp?;
-        final Timestamp? endTimeStamp = data['endTime'] as Timestamp?;
+      List<Booking> results = [];
+      for (var doc in snapshot.docs) {
+        final data = doc.data();
         
-        // Ensure required timestamp fields exist
-        if (startTimeStamp == null || endTimeStamp == null) {
-          throw Exception('Booking document missing startTime or endTime.');
-        }
+        // FIX: Safe parsing of dates
+        DateTime? pickupDt = _parseFirestoreDate(data['pickupDateTime']);
+        DateTime? returnDt = _parseFirestoreDate(data['returnDateTime']);
 
-        return Booking(
-          bookingId: doc.id,
-          resourceName: data['resourceName'] as String? ?? 'Unknown Asset',
-          startTime: startTimeStamp.toDate(),
-          endTime: endTimeStamp.toDate(),
-          resourceType: data['resourceType'] as String? ?? 'Asset',
-        );
-      }).toList();
+        if (pickupDt != null && returnDt != null) {
+          // Check if it's for today
+          String pickupStr = DateFormat('yyyy-MM-dd').format(pickupDt);
+          if (pickupStr == todayPrefix && pickupDt.isAfter(gracePeriodLimit)) {
+            results.add(Booking(
+              bookingId: doc.id,
+              resourceName: data['vehicleModel'] ?? data['purpose'] ?? 'Vehicle Booking',
+              startTime: pickupDt,
+              endTime: returnDt,
+              resourceType: data['vehicleType'] ?? 'Car',
+              fullData: data, 
+            ));
+          }
+        }
+      }
+      results.sort((a, b) => a.startTime.compareTo(b.startTime));
+      return results;
     } catch (e) {
-      // In a real app, use a proper logging system or show a SnackBar/Toast
-      print('Error fetching today\'s bookings: $e');
-      return []; // Return an empty list on error
+      debugPrint('Error: $e');
+      return [];
     }
   }
 
+  void _navigateToDetails(Booking booking) {
+    // Pass raw data; we will handle types inside BookingDetailsPage
+    final Map<String, dynamic> bookingMap = {
+      'id': booking.bookingId,
+      'vehicle': booking.fullData['vehicleType'] ?? 'N/A',
+      'plate': booking.fullData['vehiclePlate'] ?? 'N/A',
+      'status': booking.fullData['status'] ?? 'APPROVED',
+      'pickupDate': booking.fullData['pickupDateTime'], // Might be Timestamp or String
+      'returnDate': booking.fullData['returnDateTime'],
+      'model': booking.fullData['vehicleModel'] ?? 'N/A',
+      'pax': booking.fullData['pax'] ?? 0,
+      'requireDriver': booking.fullData['requireDriver'] ?? false,
+      'destination': booking.fullData['destination'] ?? 'N/A',
+      'pickupLocation': booking.fullData['pickupLocation'] ?? 'N/A',
+      'returnLocation': booking.fullData['returnLocation'] ?? 'N/A',
+      'estimatedKm': booking.fullData['estimatedKm'],
+      'purpose': booking.fullData['purpose'] ?? 'N/A',
+      'uploadedDocName': booking.fullData['uploadedDocumentName'],
+      'uploadedDocumentBase64': booking.fullData['uploadedDocumentBase64'],
+      'assignedDriver': booking.fullData['assignedDriver'],
+      'approvalDateTime': booking.fullData['approvalDateTime'],
+      'rejectionReason': booking.fullData['rejectionReason'],
+      'rejectedBy': booking.fullData['rejectedBy'],
+      'rejectionDateTime': booking.fullData['rejectionDateTime'],
+    };
 
-  // --- Logout Logic (Remains the same) ---
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (context) => BookingDetailsPage(booking: bookingMap),
+      ),
+    );
+  }
+
   Future<void> _confirmLogout(BuildContext context) async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -110,14 +149,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
         ],
       ),
     );
-
-    if (confirmed == true) {
-      // ignore: use_build_context_synchronously
-      await _logout(context);
-    }
+    if (confirmed == true) await _logout(context);
   }
 
   Future<void> _logout(BuildContext context) async {
+    await FirebaseAuth.instance.signOut();
     if (context.mounted) {
       Navigator.of(context).pushAndRemoveUntil(
         MaterialPageRoute(builder: (context) => const LoginPage()),
@@ -126,90 +162,117 @@ class _DashboardScreenState extends State<DashboardScreen> {
     }
   }
 
-  // --- UI Builder for Upcoming Booking Section ---
   Widget _buildUpcomingBookingSection() {
     return FutureBuilder<List<Booking>>(
       future: _todayBookingsFuture,
       builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
-          // Show a simple loading indicator
-          return const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 36.0),
-            child: LinearProgressIndicator(color: kPrimaryColor),
-          );
-        }
+        final bookings = snapshot.data ?? [];
+        final bool isLoading = snapshot.connectionState == ConnectionState.waiting;
 
-        if (snapshot.hasError || snapshot.data == null || snapshot.data!.isEmpty) {
-          // Display the required message if no data or error
-          String message = snapshot.hasError 
-              ? 'Error fetching booking data.' 
-              : 'You don\'t have a booking today.';
-          
-          return _NoBookingCard(message: message);
-        }
-
-        // Get the first (most upcoming) booking
-        final booking = snapshot.data!.first;
-        final timeFormatter = DateFormat('h:mm a');
-        final date = DateFormat('dd MMM yyyy (E)').format(booking.startTime);
-        final timeRange = '${timeFormatter.format(booking.startTime)} – ${timeFormatter.format(booking.endTime)}';
-        
-        // Determine icon based on resource type (simplified logic)
-        final icon = booking.resourceType.toLowerCase().contains('room') 
-            ? Icons.meeting_room 
-            : Icons.directions_car;
-
-        // Display the booking details
-        return Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 36.0),
-          child: Container(
-            width: double.infinity,
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(14),
-              boxShadow: [BoxShadow(color: Colors.grey.withOpacity(0.1), blurRadius: 10, offset: const Offset(0, 4))],
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 36.0),
+              child: Row(
+                children: [
+                  Text(
+                    'Upcoming Booking (${bookings.length})',
+                    style: TextStyle(
+                      color: Colors.black.withOpacity(0.8),
+                      fontSize: 17,
+                      fontWeight: FontWeight.bold,
+                      letterSpacing: 0.5,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  if (bookings.isNotEmpty) const _PulsingDot(),
+                ],
+              ),
             ),
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                Icon(icon, size: 32, color: kPrimaryColor),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(booking.resourceName, style: const TextStyle(color: Colors.black87, fontSize: 15, fontWeight: FontWeight.bold)),
-                      const SizedBox(height: 2),
-                      Text('$date • $timeRange', style: TextStyle(color: Colors.grey[700], fontSize: 13)),
-                    ],
+            const SizedBox(height: 12),
+            
+            if (isLoading)
+              const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 36.0),
+                child: LinearProgressIndicator(color: kPrimaryColor),
+              )
+            else if (bookings.isEmpty)
+              const Center(
+                child: Padding(
+                  padding: EdgeInsets.only(top: 20.0),
+                  child: Text(
+                    'Nothing for today.',
+                    style: TextStyle(color: Colors.grey, fontSize: 15),
                   ),
                 ),
-              ],
-            ),
-          ),
+              )
+            else
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 36.0),
+                child: Column(
+                  children: bookings.map((booking) {
+                    final timeFormatter = DateFormat('h:mm a');
+                    final date = DateFormat('dd MMM yyyy (E)').format(booking.startTime);
+                    final timeRange = '${timeFormatter.format(booking.startTime)} – ${timeFormatter.format(booking.endTime)}';
+                    
+                    final icon = booking.resourceType.toLowerCase().contains('bus') 
+                        ? Icons.directions_bus 
+                        : Icons.directions_car;
+
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 12.0),
+                      child: InkWell(
+                        onTap: () => _navigateToDetails(booking),
+                        borderRadius: BorderRadius.circular(14),
+                        child: Container(
+                          width: double.infinity,
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(14),
+                            boxShadow: [BoxShadow(color: Colors.grey.withOpacity(0.1), blurRadius: 10, offset: const Offset(0, 4))],
+                          ),
+                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                          child: Row(
+                            children: [
+                              Icon(icon, size: 32, color: kPrimaryColor),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(booking.resourceName, style: const TextStyle(color: Colors.black87, fontSize: 15, fontWeight: FontWeight.bold)),
+                                    const SizedBox(height: 2),
+                                    Text('$date • $timeRange', style: TextStyle(color: Colors.grey[700], fontSize: 13)),
+                                  ],
+                                ),
+                              ),
+                              const Icon(Icons.chevron_right, color: Colors.grey),
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  }).toList(),
+                ),
+              ),
+          ],
         );
       },
     );
   }
 
-  // --- Main Build Method (using State for context) ---
   @override
   Widget build(BuildContext context) {
-    // The rest of the build method is largely unchanged, 
-    // but now calls _buildUpcomingBookingSection()
     return Scaffold(
       body: AnnotatedRegion<SystemUiOverlayStyle>(
-        value: SystemUiOverlayStyle.dark.copyWith(
-          statusBarColor: Colors.transparent,
-        ),
+        value: SystemUiOverlayStyle.dark.copyWith(statusBarColor: Colors.transparent),
         child: Container(
           width: double.infinity,
           height: double.infinity,
           color: kBackgroundColor,
           child: Stack(
             children: [
-              // Layer 1: Header Image (Unchanged)
               SizedBox(
                 width: double.infinity,
                 height: 260,
@@ -218,9 +281,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   child: Image.asset('assets/bangunan.jpg', fit: BoxFit.cover, alignment: Alignment.topCenter),
                 ),
               ),
-              
-              // Layer 2: Profile Picture (Unchanged)
-              Positioned(
+              const Positioned(
                 top: 220,
                 left: 0,
                 right: 0,
@@ -228,17 +289,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   child: CircleAvatar(
                     radius: 48,
                     backgroundColor: Colors.white,
-                    backgroundImage: const AssetImage('assets/profile.png'),
+                    backgroundImage: AssetImage('assets/profile.png'),
                   ),
                 ),
               ),
-
-              // Layer 3: Scrollable Content
               SingleChildScrollView(
                 child: Column(
                   children: [
                     const SizedBox(height: 330),
-                    const Text('Nor Fatehah Binti Sofian', style: TextStyle(color: Colors.black87, fontSize: 20, fontWeight: FontWeight.bold), textAlign: TextAlign.center),
+                    const Text('Nor Fatehah Binti Sofian', style: TextStyle(color: Colors.black87, fontSize: 20, fontWeight: FontWeight.bold)),
                     const SizedBox(height: 4),
                     Text('Bahagian Strategi dan Transformasi & ICT', style: TextStyle(color: Colors.grey[700], fontSize: 14, fontWeight: FontWeight.w600), textAlign: TextAlign.center),
                     const SizedBox(height: 45),
@@ -247,81 +306,30 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                         children: [
-                          _DashboardButton(
-                            iconData: Icons.meeting_room,
-                            label: 'Meeting Room',
-                            onTap: () {},
-                          ),
-                          _DashboardButton(
-                            iconData: Icons.directions_car,
-                            label: 'Vehicle',
-                            onTap: () {
-                              Navigator.push(
-                                context,
-                                MaterialPageRoute(builder: (_) => const Dashboard2Screen()),
-                              );
-                            },
-                          ),
+                          _DashboardButton(iconData: Icons.meeting_room, label: 'Meeting Room', onTap: () {}),
+                          _DashboardButton(iconData: Icons.directions_car, label: 'Vehicle', onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const Dashboard2Screen()))),
                         ],
                       ),
                     ),
-                    const SizedBox(height: 85),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 36.0),
-                      child: Align(
-                        alignment: Alignment.centerLeft,
-                        child: Text('Upcoming Booking', style: TextStyle(color: Colors.black.withOpacity(0.8), fontSize: 17, fontWeight: FontWeight.bold, letterSpacing: 0.5)),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    
-                    // --- REPLACED DUMMY CONTENT WITH FUTUREBUILDER ---
+                    const SizedBox(height: 50),
                     _buildUpcomingBookingSection(), 
-                    // --- END OF REPLACEMENT ---
-
-                    const SizedBox(height: 24),
+                    const SizedBox(height: 40),
                   ],
                 ),
               ),
-
-              // Layer 4: Menu Button (Unchanged)
               Positioned(
                 top: 40,
                 right: 16,
                 child: PopupMenuButton<String>(
-                  onSelected: (String result) {
-                    if (result == 'profile') {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(builder: (context) => const ProfileScreen()),
-                      );
-                    } else if (result == 'logout') {
-                      _confirmLogout(context);
-                    }
+                  onSelected: (res) {
+                    if (res == 'profile') {
+                      Navigator.push(context, MaterialPageRoute(builder: (_) => const ProfileScreen()));
+                    } else if (res == 'logout') _confirmLogout(context);
                   },
                   icon: const Icon(Icons.more_vert, color: Colors.white, size: 28),
-                  tooltip: 'Menu',
-                  itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
-                    const PopupMenuItem<String>(
-                      value: 'profile',
-                      child: Row(
-                        children: [
-                          Icon(Icons.person, color: kPrimaryColor),
-                          SizedBox(width: 8),
-                          Text('Profile'),
-                        ],
-                      ),
-                    ),
-                    PopupMenuItem<String>(
-                      value: 'logout',
-                      child: Row(
-                        children: [
-                          const Icon(Icons.power_settings_new, color: Colors.red),
-                          const SizedBox(width: 8),
-                          const Text('Logout', style: TextStyle(color: Colors.red)), 
-                        ],
-                      ),
-                    ),
+                  itemBuilder: (ctx) => [
+                    const PopupMenuItem(value: 'profile', child: Row(children: [Icon(Icons.person, color: kPrimaryColor), SizedBox(width: 8), Text('Profile')])),
+                    const PopupMenuItem(value: 'logout', child: Row(children: [Icon(Icons.power_settings_new, color: Colors.red), SizedBox(width: 8), Text('Logout', style: TextStyle(color: Colors.red))])),
                   ],
                 ),
               ),
@@ -333,72 +341,45 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 }
 
-// --- Helper Widgets (Unchanged) ---
-class _StraightHeaderClipper extends CustomClipper<Path> {
+// Helper classes remain same...
+class _PulsingDot extends StatefulWidget {
+  const _PulsingDot();
   @override
-  Path getClip(Size size) {
-    final path = Path()..lineTo(0, size.height)..lineTo(size.width, size.height)..lineTo(size.width, 0)..close();
-    return path;
+  State<_PulsingDot> createState() => _PulsingDotState();
+}
+
+class _PulsingDotState extends State<_PulsingDot> with SingleTickerProviderStateMixin {
+  late AnimationController _animationController;
+  late Animation<double> _animation;
+  @override
+  void initState() {
+    super.initState();
+    _animationController = AnimationController(vsync: this, duration: const Duration(milliseconds: 1000))..repeat(reverse: true);
+    _animation = Tween<double>(begin: 0.0, end: 1.0).animate(CurvedAnimation(parent: _animationController, curve: Curves.easeInOut));
   }
   @override
-  bool shouldReclip(covariant CustomClipper<Path> oldClipper) => false;
+  void dispose() { _animationController.dispose(); super.dispose(); }
+  @override
+  Widget build(BuildContext context) {
+    return FadeTransition(opacity: _animation, child: Container(width: 10, height: 10, decoration: const BoxDecoration(color: Colors.red, shape: BoxShape.circle)));
+  }
+}
+
+class _StraightHeaderClipper extends CustomClipper<Path> {
+  @override Path getClip(Size size) => Path()..lineTo(0, size.height)..lineTo(size.width, size.height)..lineTo(size.width, 0)..close();
+  @override bool shouldReclip(covariant CustomClipper<Path> oldClipper) => false;
 }
 
 class _DashboardButton extends StatelessWidget {
-  final IconData? iconData;
-  final String label;
-  final VoidCallback onTap;
+  final IconData? iconData; final String label; final VoidCallback onTap;
   const _DashboardButton({this.iconData, required this.label, required this.onTap});
-
-  @override
-  Widget build(BuildContext context) {
+  @override Widget build(BuildContext context) {
     return GestureDetector(
       onTap: onTap,
-      child: Column(
-        children: [
-          Container(
-            height: 85,
-            width: 85,
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(20),
-              boxShadow: [BoxShadow(color: Colors.grey.withOpacity(0.1), blurRadius: 10, offset: const Offset(0, 4))],
-            ),
-            child: Icon(iconData, size: 42, color: kPrimaryColor),
-          ),
-          const SizedBox(height: 8),
-          Text(label, style: const TextStyle(color: Colors.black87, fontSize: 15, fontWeight: FontWeight.w600)),
-        ],
-      ),
-    );
-  }
-}
-
-// --- New: Widget for the "No Booking" state ---
-class _NoBookingCard extends StatelessWidget {
-  final String message;
-  const _NoBookingCard({required this.message});
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 36.0),
-      child: Container(
-        width: double.infinity,
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(14),
-          boxShadow: [BoxShadow(color: Colors.grey.withOpacity(0.1), blurRadius: 10, offset: const Offset(0, 4))],
-        ),
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
-        child: Center(
-          child: Text(
-            message,
-            textAlign: TextAlign.center,
-            style: TextStyle(color: Colors.grey[600], fontSize: 15, fontStyle: FontStyle.italic),
-          ),
-        ),
-      ),
+      child: Column(children: [
+          Container(height: 85, width: 85, decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(20), boxShadow: [BoxShadow(color: Colors.grey.withOpacity(0.1), blurRadius: 10, offset: const Offset(0, 4))]), child: Icon(iconData, size: 42, color: kPrimaryColor)),
+          const SizedBox(height: 8), Text(label, style: const TextStyle(color: Colors.black87, fontSize: 15, fontWeight: FontWeight.w600)),
+      ]),
     );
   }
 }

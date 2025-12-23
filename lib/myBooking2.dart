@@ -134,14 +134,13 @@ const Color kPending = Color(0xFFF39F21);
 const Color kWarning = Color(0xFFA82525);
 const Color kComplete = Color(0xFF2ECC71);
 const Color kBorder = Color(0xFFCFD6DE);
-const Color kApproveColor = Color(0xFF28a745); 
+const Color kApprovedColor = Color(0xFF007DC5); 
 
 Color _statusColor(String status) {
   switch (status) {
     case 'ONGOING': return kPrimaryColor;
     case 'PENDING': return kPending;
-    case 'APPROVED': return kApproved;
-    case 'APPROVED': return kApproveColor; 
+    case 'APPROVED': return kApprovedColor; 
     case 'HOLIDAY': return kWarning;
     case 'COMPLETE': return kComplete;
     case 'REJECTED':
@@ -150,14 +149,24 @@ Color _statusColor(String status) {
   }
 }
 
-String _formatDateTime(String? dt) {
-  if (dt == null || dt.isEmpty) return 'N/A';
-  try {
-    final d = DateTime.parse(dt);
-    return DateFormat('dd/MM/yyyy HH:mm').format(d);
-  } catch (_) {
-    return dt ?? 'N/A';
+// FIX: Updated to dynamic to handle both String and Timestamp from Dashboard
+String _formatDateTime(dynamic dt) {
+  if (dt == null) return 'N/A';
+  
+  if (dt is Timestamp) {
+    return DateFormat('dd/MM/yyyy HH:mm').format(dt.toDate());
+  } else if (dt is String) {
+    if (dt.isEmpty || dt == 'N/A') return 'N/A';
+    try {
+      final d = DateTime.parse(dt);
+      return DateFormat('dd/MM/yyyy HH:mm').format(d);
+    } catch (_) {
+      return dt;
+    }
+  } else if (dt is DateTime) {
+    return DateFormat('dd/MM/yyyy HH:mm').format(dt);
   }
+  return 'N/A';
 }
 
 String _formatTimeFromObject(DateTime? dt) {
@@ -294,7 +303,7 @@ class BookingDetailsPage extends StatelessWidget {
     );
   }
 
-  Widget _buildApprovedByInfoRow(String? approvedBy, String? approvalDateTime) {
+  Widget _buildApprovedByInfoRow(String? approvedBy, dynamic approvalDateTime) {
     if (approvedBy == null || approvedBy.trim().isEmpty || approvedBy.toUpperCase() == 'N/A') {
       return const SizedBox.shrink();
     }
@@ -303,28 +312,28 @@ class BookingDetailsPage extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
-          color: kApproveColor.withOpacity(0.05),
+          color: kApprovedColor.withOpacity(0.05),
           borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: kApproveColor.withOpacity(0.3)),
+          border: Border.all(color: kApprovedColor.withOpacity(0.3)),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('APPROVAL DETAILS', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: kApproveColor)),
+            const Text('APPROVAL DETAILS', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: kApprovedColor)),
             const Divider(height: 12, color: Colors.transparent),
             Row(
               children: [
-                const Icon(Icons.person_pin, size: 18, color: kApproveColor),
+                const Icon(Icons.person_pin, size: 18, color: kApprovedColor),
                 const SizedBox(width: 8),
-                Expanded(child: Text('Approved by: $approvedBy', style: const TextStyle(fontSize: 15, color: kApproveColor, fontWeight: FontWeight.w500))),
+                Expanded(child: Text('Approved by: $approvedBy', style: const TextStyle(fontSize: 15, color: kApprovedColor, fontWeight: FontWeight.w500))),
               ],
             ),
             const SizedBox(height: 8),
             Row(
               children: [
-                const Icon(Icons.access_time_filled, size: 18, color: kApproveColor),
+                const Icon(Icons.access_time_filled, size: 18, color: kApprovedColor),
                 const SizedBox(width: 8),
-                Expanded(child: Text('Date/Time: ${_formatDateTime(approvalDateTime)}', style: const TextStyle(fontSize: 15, color: kApproveColor, fontWeight: FontWeight.w500))),
+                Expanded(child: Text('Date/Time: ${_formatDateTime(approvalDateTime)}', style: const TextStyle(fontSize: 15, color: kApprovedColor, fontWeight: FontWeight.w500))),
               ],
             ),
           ],
@@ -333,7 +342,7 @@ class BookingDetailsPage extends StatelessWidget {
     );
   }
 
-  Widget _buildRejectedByInfoRow(String? rejectedBy, String? rejectionDateTime) {
+  Widget _buildRejectedByInfoRow(String? rejectedBy, dynamic rejectionDateTime) {
     if (rejectedBy == null || rejectedBy.trim().isEmpty || rejectedBy.toUpperCase() == 'N/A') {
       return const SizedBox.shrink();
     }
@@ -615,9 +624,10 @@ class BookingDetailsPage extends StatelessWidget {
     final bool showRejectedDetails = status == 'REJECTED';
     
     final String assignedDriver = booking['assignedDriver'] ?? 'N/A'; 
-    final String approvalDateTime = booking['approvalDateTime'] ?? '';
+    // FIX: Using dynamic to handle Timestamps or Strings from Dashboard navigation
+    final dynamic approvalDateTime = booking['approvalDateTime'];
     final String rejectedBy = booking['rejectedBy'] ?? 'N/A';
-    final String rejectionDateTime = booking['rejectionDateTime'] ?? '';
+    final dynamic rejectionDateTime = booking['rejectionDateTime'];
     final String? estimatedKm = booking['estimatedKm']; 
 
     return Scaffold(
@@ -684,7 +694,7 @@ class BookingDetailsPage extends StatelessWidget {
                       
                     _buildInfoRow('Purpose of Booking', booking['purpose']),
                     
-                    // MODIFIED: Document with preview
+                    // Document with preview
                     _buildDownloadableInfoRow(context, 'Supported Document', booking['uploadedDocName']),
                     
                     if (status == 'REJECTED' && booking['rejectionReason'] != null)
@@ -778,7 +788,6 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
         final booking = Booking.fromFirestore(doc.data());
         
         if (booking.status != 'PENDING' && 
-            booking.status != 'APPROVED' && 
             booking.status != 'APPROVED') {
           continue;
         }
@@ -899,12 +908,12 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
         'estimatedKm': booking.estimatedKm, 
         'purpose': booking.purpose,
         'uploadedDocName': booking.uploadedDocument,
-        'uploadedDocumentBase64': booking.uploadedDocumentBase64, // PASS THE FILE DATA
+        'uploadedDocumentBase64': booking.uploadedDocumentBase64, 
         'assignedDriver': booking.assignedDriver,
-        'approvalDateTime': booking.approvalDateTime?.toIso8601String(), 
+        'approvalDateTime': booking.approvalDateTime, 
         'rejectionReason': booking.rejectionReason,
         'rejectedBy': booking.rejectedBy,
-        'rejectionDateTime': booking.rejectionDateTime?.toIso8601String(),
+        'rejectionDateTime': booking.rejectionDateTime,
     };
 
     Navigator.push(
@@ -913,39 +922,31 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
     );
   }
 
-  // FIX APPLIED HERE: Logic gate for different accounts on 'Home' tap (index 0)
   void _onItemTapped(int index) {
-    if (index == 3) return; // Do nothing if tapping the current screen (My Booking is now index 3)
+    if (index == 3) return; 
 
-    if (index == 0) { // Home (Index 0)
+    if (index == 0) { 
       final currentUserEmail = FirebaseAuth.instance.currentUser?.email ?? '';
       Widget targetScreen;
       
-      // Determine the correct Home dashboard based on the logged-in user's role
       if (currentUserEmail.startsWith("approver@")) {
-        // Approver role
         targetScreen = const AppDash();
       } else if (currentUserEmail.startsWith("driver@")) {
-        // FIX: Driver role now goes to dedicated DriDash
         targetScreen = const DriDash(); 
       } else {
-        // Default to the regular user dashboard for others
         targetScreen = const DashboardScreen();
       }
       
-      // Navigate to the correct home screen and clear the navigation stack
       Navigator.of(context).pushAndRemoveUntil(
         MaterialPageRoute(builder: (_) => targetScreen), 
-        (Route<dynamic> route) => false, // Clear all routes below targetScreen
+        (Route<dynamic> route) => false, 
       );
-    } else if (index == 1) { // Vehicle (Index 1)
-      // Navigating to another major screen, use pushReplacement to maintain the correct back stack
+    } else if (index == 1) { 
       Navigator.pushReplacement(
         context,
         MaterialPageRoute(builder: (_) => const Dashboard2Screen()),
       );
-    } else if (index == 2) { // Book Vehicle (Index 2)
-      // Pushing a new screen over the top
+    } else if (index == 2) { 
       Navigator.push(
         context,
         MaterialPageRoute(builder: (_) => const VBookingPage()),
@@ -1024,22 +1025,17 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
           ),
         ),
       ),
-      // MODIFIED: Bottom Navigation Bar
       bottomNavigationBar: BottomNavigationBar(
-        currentIndex: 3, // Set to 3 for 'My Booking'
+        currentIndex: 3, 
         onTap: _onItemTapped,
         type: BottomNavigationBarType.fixed,
         backgroundColor: kPrimaryColor,
         selectedItemColor: Colors.white,
         unselectedItemColor: Colors.white70,
         items: const [
-          // NEW: Home Item (Index 0)
           BottomNavigationBarItem(icon: Icon(Icons.home_filled), label: 'Home'),
-          // MODIFIED: Vehicle Item (Index 1)
           BottomNavigationBarItem(icon: Icon(Icons.directions_car), label: 'Vehicle'),
-          // Book Vehicle Item (Index 2)
           BottomNavigationBarItem(icon: Icon(Icons.add), label: 'Book Vehicle'),
-          // My Booking Item (Index 3)
           BottomNavigationBarItem(icon: Icon(Icons.calendar_today_outlined), label: 'My Bookings'),
         ],
       ),

@@ -11,7 +11,7 @@ import 'package:smartbooking/AppHistory.dart';
 // --- Brand Guideline Colors ---
 const Color kPrimaryColor = Color(0xFF007DC5);
 const Color kBackgroundColor = Color(0xFFF5F5F5);
-const Color kApproveColor = Color(0xFF28a745);
+const Color kApprovedColor = Color(0xFF28a745);
 const Color kRejectColor = Color(0xFFdc3545);
 const Color kCompletedColor = Color(0xFF28a745);
 
@@ -193,11 +193,11 @@ class _ApprovedWeeklyCard extends StatelessWidget {
       stream: approvedQuery.snapshots(),
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
-           return const _StatCard(count: 0, label: 'Approved This Week', color: kApproveColor);
+           return const _StatCard(count: 0, label: 'Approved This Week', color: kApprovedColor);
         }
 
         if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
-          return const _StatCard(count: 0, label: 'Approved This Week', color: kApproveColor);
+          return const _StatCard(count: 0, label: 'Approved This Week', color: kApprovedColor);
         }
 
         final docs = snapshot.data!.docs;
@@ -242,7 +242,7 @@ class _ApprovedWeeklyCard extends StatelessWidget {
         return _StatCard(
           count: weeklyCount, 
           label: 'Approved This Week', 
-          color: kApproveColor
+          color: kApprovedColor
         );
       },
     );
@@ -378,8 +378,8 @@ class _BookingApprovalCard extends StatelessWidget {
                       badgeColor = Colors.orange.shade50;
                       textColor = Colors.orange.shade800;
                     } else if (status.toUpperCase() == 'APPROVED' || status.toUpperCase() == 'APPROVE') {
-                      badgeColor = kApproveColor.withOpacity(0.12);
-                      textColor = kApproveColor;
+                      badgeColor = kApprovedColor.withOpacity(0.12);
+                      textColor = kApprovedColor;
                     } else if (status.toUpperCase() == 'COMPLETED') {
                       badgeColor = kCompletedColor.withOpacity(0.12);
                       textColor = kCompletedColor;

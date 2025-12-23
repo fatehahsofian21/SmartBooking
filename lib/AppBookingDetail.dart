@@ -69,7 +69,7 @@ class SuperBooking {
 
 const Color kPrimaryColor = Color(0xFF007DC5);
 const Color kBackgroundColor = Color(0xFFF5F5F5);
-const Color kApproveColor = Color(0xFF28a745);
+const Color kApprovedColor = Color(0xFF007DC5);
 const Color kRejectColor = Color(0xFFdc3545);
 const Color kPending = Color(0xFFF39F21);
 const Color kWarning = Color(0xFFA82525);
@@ -82,7 +82,7 @@ Color _statusColor(String? status) {
   switch (status?.toUpperCase()) {
     case 'PENDING': return kPending;
     case 'ONGOING': return kPrimaryColor;
-    case 'APPROVED': return kApproveColor;
+    case 'APPROVED': return kApprovedColor;
     case 'COMPLETE': // FIX APPLIED HERE
     case 'COMPLETED': return kCompletedColor; 
     case 'REJECTED': return kRejectColor;
@@ -375,7 +375,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('$docName saved temporarily. Check your share dialog to save it permanently.'),
-            backgroundColor: kApproveColor,
+            backgroundColor: kApprovedColor,
             duration: const Duration(seconds: 4),
           ),
         );
@@ -439,7 +439,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
             
             // Download Button (Requested)
             TextButton.icon(
-              icon: const Icon(Icons.download, color: kApproveColor),
+              icon: const Icon(Icons.download, color: kApprovedColor),
               label: const Text('Download'),
               onPressed: () => _downloadDocumentDirectly(dialogContext, docName, base64Data),
             ),
@@ -656,7 +656,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                   child: const Text('Cancel'),
                 ),
                 ElevatedButton(
-                  style: ElevatedButton.styleFrom(backgroundColor: kApproveColor),
+                  style: ElevatedButton.styleFrom(backgroundColor: kApprovedColor),
                   onPressed: () async {
                     if (formKey.currentState!.validate()) {
                       try {
@@ -969,7 +969,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
               style: TextStyle(color: hasRequesterNumber ? kPrimaryColor : kRejectColor)
             ),
             // Add a call icon on the right if number is present
-            trailing: hasRequesterNumber ? const Icon(Icons.call, color: kApproveColor) : null,
+            trailing: hasRequesterNumber ? const Icon(Icons.call, color: kApprovedColor) : null,
             contentPadding: EdgeInsets.zero,
             dense: true,
           ),
@@ -1092,18 +1092,18 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
       child: Container(
         padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
-          color: kApproveColor.withOpacity(0.05),
+          color: kApprovedColor.withOpacity(0.05),
           borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: kApproveColor.withOpacity(0.3)),
+          border: Border.all(color: kApprovedColor.withOpacity(0.3)),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('APPROVAL DETAILS', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: kApproveColor)),
+            Text('APPROVAL DETAILS', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: kApprovedColor)),
             const Divider(height: 12, color: Colors.transparent),
-            Text('Approved by: $approvedBy', style: const TextStyle(fontSize: 15, color: kApproveColor)),
+            Text('Approved by: $approvedBy', style: const TextStyle(fontSize: 15, color: kApprovedColor)),
             const SizedBox(height: 4),
-            Text('Date: ${approvalDateTime ?? 'N/A'}', style: const TextStyle(fontSize: 15, color: kApproveColor)),
+            Text('Date: ${approvalDateTime ?? 'N/A'}', style: const TextStyle(fontSize: 15, color: kApprovedColor)),
           ],
         ),
       ),
@@ -1122,7 +1122,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
               label: const Text('Approve'),
               onPressed: _isLoadingDrivers ? null : _showApproveDialog, // Disable if drivers are loading
               style: ElevatedButton.styleFrom(
-                backgroundColor: kApproveColor,
+                backgroundColor: kApprovedColor,
                 foregroundColor: Colors.white,
                 padding: const EdgeInsets.symmetric(vertical: 14),
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),

@@ -15,7 +15,7 @@ const String kGoogleMapsApiKey = 'AIzaSyCARTrKnNBreG5gSj6ObaatLEaxZ9a0rekoi';
 const Color kPrimaryColor = Color(0xFF007DC5);
 const Color kBackgroundColor = Color(0xFFF5F5F5);
 const Color kRejectColor = Color(0xFFdc3545); // For Emergency
-const Color kApproveColor = kPrimaryColor; 
+const Color kApprovedColor = kPrimaryColor; 
 const Color kCompletedColor = Color(0xFF28a745); 
 
 // Status text is dynamic
@@ -621,7 +621,7 @@ class _DriTripPageState extends State<DriTripPage> {
       case TripStage.arrivedAtPickup: 
         return {'text': 'START TRIP', 'color': kPrimaryColor}; 
       case TripStage.enRouteToDestination: 
-        return {'text': 'ARRIVED AT DESTINATION', 'color': kApproveColor};
+        return {'text': 'ARRIVED AT DESTINATION', 'color': kApprovedColor};
       case TripStage.arrivedAtDestination: 
         return {'text': 'COMPLETE TRIP', 'color': kCompletedColor};
       case TripStage.completed:
@@ -755,7 +755,7 @@ class _DriTripPageState extends State<DriTripPage> {
                               height: 8,
                               // ⭐ FIX: Combined color and shape into BoxDecoration
                               decoration: BoxDecoration(
-                                color: _currentTripStage == TripStage.enRouteToPickup ? Colors.orange : kApproveColor, 
+                                color: _currentTripStage == TripStage.enRouteToPickup ? Colors.orange : kApprovedColor, 
                                 shape: BoxShape.circle,
                               ),
                             ),
@@ -849,7 +849,7 @@ class _DriTripPageState extends State<DriTripPage> {
                             _buildActionPill(
                               Icons.phone_in_talk_rounded, 
                               'Call', 
-                              kApproveColor, 
+                              kApprovedColor, 
                               () => DriverActions.callRequester(requesterPhone),
                             ),
                             
