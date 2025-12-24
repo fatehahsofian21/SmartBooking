@@ -1,4 +1,4 @@
-// DriDash.dart
+// DriDash.dart (with fix for .toDate error)
 
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -25,54 +25,99 @@ class _DriDashState extends State<DriDash> {
   bool _isTripStackExpanded = false;
   final String? userId = FirebaseAuth.instance.currentUser?.uid;
 
+  // =====================================================================
+  // FIX: New Helper function to safely convert value to DateTime
+  // Handles String, Timestamp, and null/other types
+  // =====================================================================
+  DateTime? _getDateTimeFromData(dynamic value) {
+    if (value == null) return null;
+
+    if (value is Timestamp) {
+      return value.toDate();
+    } else if (value is String) {
+      return DateTime.tryParse(value);
+    }
+    // If it's already a DateTime (less common from Firestore)
+    if (value is DateTime) return value;
+    
+    // ignore: avoid_print
+    print('Warning: pickupDateTime is neither String nor Timestamp: ${value.runtimeType}');
+    return null;
+  }
+
+  // =====================================================================
+  // FIX: Updated logic for 'Upcoming Trip' (from trip_status)
+  // =====================================================================
   bool _shouldShowTrip(Map<String, dynamic> data) {
     String status = (data['status'] ?? "").toString().toLowerCase();
+    
+    // 1. Check Status: Must be ongoing OR approved
     if (status != "ongoing" && status != "approved") return false;
 
-    String? pickupStr = data['pickupDateTime'];
+    // FIX: Use the new helper function
+    DateTime? pickup = _getDateTimeFromData(data['pickupDateTime']);
+    if (pickup == null) return false;
+    
     DateTime now = DateTime.now();
-    final latenessLimit = now.subtract(const Duration(hours: 1));
 
-    if (pickupStr != null) {
-      DateTime? pickup = DateTime.tryParse(pickupStr);
-      if (pickup != null) {
-        bool isToday = pickup.year == now.year && pickup.month == now.month && pickup.day == now.day;
-        if (isToday && pickup.isAfter(latenessLimit)) return true;
-      }
-    }
-    return false;
+    // 2. Check Date: Must be today
+    bool isToday = pickup.year == now.year && pickup.month == now.month && pickup.day == now.day;
+    if (!isToday) return false;
+
+    // 3. Check Time: Pickup time should not have passed by more than 30 minutes
+    final timeWindowEnd = pickup.add(const Duration(minutes: 30));
+    
+    return now.isBefore(timeWindowEnd);
   }
 
+  // =====================================================================
+  // FIX: Updated logic for 'Upcoming Booking' (from user/bookings)
+  // =====================================================================
   bool _shouldShowBooking(Map<String, dynamic> data) {
     String status = (data['status'] ?? "").toString().toUpperCase();
+    
+    // 1. Check Status: Must be APPROVED
     if (status != "APPROVED") return false;
 
-    String? pickupStr = data['pickupDateTime'];
-    if (pickupStr == null) return false;
-
-    DateTime now = DateTime.now();
-    DateTime? pickup = DateTime.tryParse(pickupStr);
+    // FIX: Use the new helper function
+    DateTime? pickup = _getDateTimeFromData(data['pickupDateTime']);
     if (pickup == null) return false;
 
+    DateTime now = DateTime.now();
+
+    // 2. Check Date: Must be today
     bool isToday = pickup.year == now.year && pickup.month == now.month && pickup.day == now.day;
-    return isToday && pickup.isAfter(now.subtract(const Duration(hours: 1)));
+    if (!isToday) return false;
+    
+    // 3. Check Time: Pickup time should not have passed by more than 30 minutes
+    final timeWindowEnd = pickup.add(const Duration(minutes: 30));
+    
+    return now.isBefore(timeWindowEnd);
   }
 
+  // =====================================================================
+  // FIX: Updated logic for subtitle formatting
+  // =====================================================================
   String _formatBookingSubtitle(Map<String, dynamic> data) {
     try {
-      final pDate = DateTime.tryParse(data['pickupDateTime'] ?? '');
-      final rDate = DateTime.tryParse(data['returnDateTime'] ?? '');
+      // FIX: Use the new helper function
+      final pDate = _getDateTimeFromData(data['pickupDateTime']);
+      final rDate = _getDateTimeFromData(data['returnDateTime']);
+      
       if (pDate == null) return "N/A";
       final String datePart = DateFormat('dd MMM yyyy (E)').format(pDate);
       final String pTime = DateFormat('h:mm a').format(pDate);
       final String rTime = rDate != null ? DateFormat('h:mm a').format(rDate) : "End";
       return '$datePart • $pTime – $rTime';
     } catch (e) {
+      // ignore: avoid_print
+      print('Error formatting date: $e');
       return "N/A";
     }
   }
 
   Future<void> _confirmLogout(BuildContext context) async {
+    // ... (Logout logic remains the same)
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -206,7 +251,7 @@ class _DriDashState extends State<DriDash> {
                 stream: FirebaseFirestore.instance
                     .collection('user')
                     .doc(userId)
-                    .collection('bookings')
+                    .collection('assigned_trip')
                     .where('status', isEqualTo: 'APPROVED')
                     .snapshots(),
                 builder: (context, snapshot) {
@@ -240,6 +285,8 @@ class _DriDashState extends State<DriDash> {
     );
   }
 }
+
+// --- WIDGET CLASSES BELOW ARE NOT MODIFIED ---
 
 class _CollapsibleCardStack extends StatelessWidget {
   final String title; final List<Map<String, dynamic>> items; final bool isExpanded;
@@ -296,8 +343,6 @@ class _CollapsibleCardStack extends StatelessWidget {
   }
 }
 
-// --- KEEPING YOUR PREVIOUS WIDGETS BELOW ---
-
 class _TripInfoCard extends StatelessWidget {
   final Map<String, dynamic> item;
   final VoidCallback onTap;
@@ -327,6 +372,12 @@ class _TripInfoCard extends StatelessWidget {
                     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                     decoration: BoxDecoration(color: Colors.green.shade100, borderRadius: BorderRadius.circular(4)),
                     child: const Text("ONGOING", style: TextStyle(color: Colors.green, fontSize: 10, fontWeight: FontWeight.bold)),
+                  )
+                else if (status == "APPROVED")
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(color: kPrimaryColor.withOpacity(0.1), borderRadius: BorderRadius.circular(4)),
+                    child: Text("APPROVED", style: TextStyle(color: kPrimaryColor, fontSize: 10, fontWeight: FontWeight.bold)),
                   ),
               ],
             ),

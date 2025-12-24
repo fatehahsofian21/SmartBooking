@@ -3,6 +3,11 @@
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:image_picker/image_picker.dart'; // For Gallery/Camera
+import 'package:file_picker/file_picker.dart'; // For File (PDF/DOC)
+import 'dart:convert'; // For base64 encoding/decoding
+import 'dart:typed_data'; // For Uint8List
+import 'package:intl/intl.dart'; // For date formatting
 
 // --- Brand Guideline Colors (Re-defined for standalone page) ---
 const Color kPrimaryColor = Color(0xFF007DC5);
@@ -25,14 +30,19 @@ class _ProfileScreenState extends State<ProfileScreen> {
   String _userDepartment = 'Loading...';
   String _userEmail = 'Loading...';
   String? _userPhoneNumber; 
+  String? _userLicenseBase64; 
+  DateTime? _licenseExpiryDate; // Expiry date state
+  String? _licenseFileName; // To show file name if not image
 
   final _formKey = GlobalKey<FormState>();
   final TextEditingController _nameController = TextEditingController();
   final TextEditingController _departmentController = TextEditingController();
   final TextEditingController _emailController = TextEditingController();
   final TextEditingController _phoneController = TextEditingController();
+  final TextEditingController _licenseExpiryController = TextEditingController(); 
   
   bool _isLoading = false;
+  final ImagePicker _imagePicker = ImagePicker();
 
   @override
   void initState() {
@@ -40,30 +50,32 @@ class _ProfileScreenState extends State<ProfileScreen> {
     _fetchUserData();
   }
 
-  /// Helper function to convert an email address (e.g., john.doe@example.com) 
-  /// into a display name (e.g., John Doe).
+  @override
+  void dispose() {
+    _nameController.dispose();
+    _departmentController.dispose();
+    _emailController.dispose();
+    _phoneController.dispose();
+    _licenseExpiryController.dispose();
+    super.dispose();
+  }
+
   String _displayNameFromEmail(String email) {
     if (email.isEmpty || !email.contains('@')) {
       return 'User';
     }
 
-    // 1. Get the part before '@'
     String localPart = email.split('@')[0];
-
-    // 2. Replace common separators (., _, -) with a space
     String spacedString = localPart.replaceAll(RegExp(r'[._-]'), ' ');
 
-    // 3. Split by space, capitalize each word, and rejoin
     String displayName = spacedString.split(' ')
         .map((word) {
           if (word.isEmpty) return '';
-          // Ensure the first letter of the word is capitalized
           return word.isNotEmpty ? word[0].toUpperCase() + word.substring(1).toLowerCase() : '';
         })
-        .where((word) => word.isNotEmpty) // Remove empty strings from mapping
+        .where((word) => word.isNotEmpty) 
         .join(' ');
         
-    // Fallback if derivation results in an empty string
     if (displayName.isEmpty) {
       return localPart.toUpperCase();
     }
@@ -71,7 +83,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
     return displayName;
   }
 
-  // Logic for fetching read-only data (Perkeso/Auth) and the editable phone number (Firestore)
   void _fetchUserData() async {
     final user = FirebaseAuth.instance.currentUser;
     if (user == null) {
@@ -90,29 +101,37 @@ class _ProfileScreenState extends State<ProfileScreen> {
       final userDoc = await FirebaseFirestore.instance.collection('user').doc(user.uid).get();
       final data = userDoc.data();
 
-      // **IMPORTANT: Set non-editable fields here, likely from your integrated database logic**
-      final fetchedEmail = user.email ?? 'N/A'; // Email comes from Firebase Auth
+      final fetchedEmail = user.email ?? 'N/A';
       final String derivedName = _displayNameFromEmail(fetchedEmail);
-
-      // Use name from Firestore if available, otherwise derive from email (replacing the hardcoded name)
       final fetchedName = data?['name'] ?? derivedName; 
-      
       final fetchedDept = data?['department'] ?? 'Bahagian Strategi dan Transformasi & ICT';
 
-      // Fetch the phone number ONLY from the Firestore document tied to the user.uid
+      // Fetch license data
+      final Timestamp? expiryTimestamp = data?['licenseExpiryDate'];
+      final DateTime? fetchedExpiryDate = expiryTimestamp?.toDate();
+      final String? fetchedLicenseName = data?['licenseFileName'];
+
+
       setState(() {
         _userName = fetchedName;
         _userDepartment = fetchedDept;
         _userEmail = fetchedEmail;
         _userPhoneNumber = data?['phoneNumber']; 
+        _userLicenseBase64 = data?['licenseImageBase64']; 
+        _licenseExpiryDate = fetchedExpiryDate; 
+        _licenseFileName = fetchedLicenseName;
       });
 
       // Update controllers for display
       _nameController.text = _userName;
       _departmentController.text = _userDepartment;
       _emailController.text = _userEmail;
-      // If phoneNumber is null (first login), the field is empty, ready for update
       _phoneController.text = _userPhoneNumber ?? ''; 
+      
+      // Update Expiry Date Controller
+      if (_licenseExpiryDate != null) {
+        _licenseExpiryController.text = DateFormat('dd MMM yyyy').format(_licenseExpiryDate!);
+      }
 
     } catch (e) {
       print('Error fetching user data: $e');
@@ -127,10 +146,261 @@ class _ProfileScreenState extends State<ProfileScreen> {
     }
   }
 
-  // Logic for updating the phone number field in Firestore
+  /// Function to pick an image/file and encode it to Base64
+  Future<void> _handleFileSelection(ImageSource? imageSource, {bool isFilePicker = false}) async {
+    if (_isLoading) return; 
+
+    setState(() { _isLoading = true; });
+    XFile? pickedImage;
+    PlatformFile? pickedFile;
+    Uint8List? fileBytes;
+    String fileName = 'License Document';
+
+    try {
+      if (imageSource != null) {
+        // Image Picker (Camera or Gallery)
+        pickedImage = await _imagePicker.pickImage(source: imageSource, imageQuality: 50);
+        if (pickedImage != null) {
+          fileBytes = await pickedImage.readAsBytes();
+          fileName = pickedImage.name;
+        }
+      } else if (isFilePicker) {
+        // File Picker (PDF, DOC, etc.)
+        FilePickerResult? result = await FilePicker.platform.pickFiles(
+          type: FileType.custom,
+          allowedExtensions: ['jpg', 'jpeg', 'png', 'pdf', 'doc', 'docx'],
+        );
+
+        if (result != null && result.files.single.bytes != null) {
+          pickedFile = result.files.single;
+          fileBytes = pickedFile.bytes;
+          fileName = pickedFile.name;
+        }
+      }
+
+      if (fileBytes != null) {
+        // Base64 encode the bytes into a string
+        final String base64Data = base64Encode(fileBytes);
+        
+        setState(() {
+          _userLicenseBase64 = base64Data;
+          _licenseFileName = fileName;
+        });
+
+        // ignore: use_build_context_synchronously
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('$fileName selected. Press "Update Profile" to save.')),
+        );
+      }
+    } catch (e) {
+      print('Error picking/encoding file: $e');
+      // ignore: use_build_context_synchronously
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Failed to process file.')),
+      );
+    } finally {
+      setState(() { _isLoading = false; });
+    }
+  }
+
+  /// Shows dialog for selecting the license source
+  void _showSourceSelectionDialog() {
+    showModalBottomSheet(
+      context: context,
+      builder: (BuildContext bc) {
+        return SafeArea(
+          child: Wrap(
+            children: <Widget>[
+              ListTile(
+                leading: const Icon(Icons.photo_library),
+                title: const Text('Gallery (Image)'),
+                onTap: () {
+                  Navigator.of(context).pop();
+                  _handleFileSelection(ImageSource.gallery);
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.camera_alt),
+                title: const Text('Camera (Image)'),
+                onTap: () {
+                  Navigator.of(context).pop();
+                  _handleFileSelection(ImageSource.camera);
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.insert_drive_file),
+                title: const Text('File (PDF/DOC/Image)'),
+                onTap: () {
+                  Navigator.of(context).pop();
+                  _handleFileSelection(null, isFilePicker: true);
+                },
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  // UPDATED: Function to display enlarged image view using Dialog with fixed header and height
+  void _showImageEnlarged(Uint8List imageBytes, String title) {
+    showDialog(
+      context: context,
+      builder: (BuildContext context) {
+        return Dialog(
+          backgroundColor: Colors.white,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          insetPadding: const EdgeInsets.all(20),
+          child: Container(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.of(context).size.height * 0.75, 
+              maxWidth: MediaQuery.of(context).size.width * 0.9,
+            ),
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16), // Padding adjusted for header
+            child: Column(
+              mainAxisSize: MainAxisSize.min, 
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // Header (Title and Close Button) - Using Row/Spacer for proper alignment
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    // Title
+                    Flexible(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 12.0), // Adds vertical padding around the title
+                        child: Text(
+                          title,
+                          style: const TextStyle(color: Colors.black87, fontSize: 16, fontWeight: FontWeight.bold),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                    // Close Button
+                    IconButton(
+                      icon: const Icon(Icons.close, color: Colors.black, size: 24),
+                      onPressed: () => Navigator.of(context).pop(),
+                      tooltip: 'Close',
+                    ),
+                  ],
+                ),
+                const Divider(height: 1, thickness: 1), // Separator line for a cleaner look
+                const SizedBox(height: 16),
+                
+                // Image/InteractiveViewer (takes remaining space)
+                Flexible( 
+                  child: Center(
+                    child: InteractiveViewer(
+                      panEnabled: true,
+                      boundaryMargin: const EdgeInsets.all(20),
+                      minScale: 0.5,
+                      maxScale: 4,
+                      child: Image.memory(
+                        imageBytes,
+                        fit: BoxFit.contain,
+                        width: double.infinity, 
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+
+  // NEW: Function to display non-image file info
+  void _showFileView(String fileName) {
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('File Information'),
+        content: Text('File Name: $fileName\n\nThis is a non-image file type. The file is saved as a base64 string. Viewing the content would require a dedicated viewer for the specific format (e.g., PDF viewer).'),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Close', style: TextStyle(color: kPrimaryColor)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // NEW: Function to delete the license image/file
+  void _deleteLicenseImage() async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null || _userLicenseBase64 == null) return;
+
+    // Show confirmation dialog
+    bool confirm = await showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Confirm Deletion'),
+        content: const Text('Are you sure you want to delete the uploaded license file? This action will remove it permanently from your profile.'),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel', style: TextStyle(color: kPrimaryColor)),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+            child: const Text('Delete', style: TextStyle(color: Colors.white)),
+          ),
+        ],
+      ),
+    ) ?? false;
+
+    if (!confirm) return;
+
+    setState(() { _isLoading = true; });
+
+    try {
+      // Delete fields from Firestore
+      await FirebaseFirestore.instance.collection('user').doc(user.uid).update({
+        'licenseImageBase64': FieldValue.delete(),
+        'licenseFileName': FieldValue.delete(),
+        'licenseExpiryDate': FieldValue.delete(), // Also delete the expiry date
+      });
+
+      // Clear local state
+      setState(() {
+        _userLicenseBase64 = null;
+        _licenseFileName = null;
+        _licenseExpiryDate = null;
+        _licenseExpiryController.text = ''; // Clear controller too
+      });
+
+      // ignore: use_build_context_synchronously
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('License file deleted successfully.'), 
+          backgroundColor: Colors.green,
+        ),
+      );
+    } catch (e) {
+      print('Error deleting license file: $e');
+      // ignore: use_build_context_synchronously
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Failed to delete license file.'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    } finally {
+      setState(() { _isLoading = false; });
+    }
+  }
+
+
+  // FIX APPLIED HERE: Logic for updating the profile fields in Firestore is modified.
+  // License/Expiry date is only required and saved if a license file is attached.
   void _updateProfile() async {
     final user = FirebaseAuth.instance.currentUser;
-    // Check if user is logged in AND form is valid
+    // Check if user is logged in AND phone number is valid
     if (user == null || !_formKey.currentState!.validate()) {
       return;
     }
@@ -142,44 +412,88 @@ class _ProfileScreenState extends State<ProfileScreen> {
     final newPhoneNumber = _phoneController.text.trim();
     
     try {
-      // Update the 'phoneNumber' field in the user's document using their UID
-      // This links the phone number to the logged-in user (email via Auth)
-      await FirebaseFirestore.instance.collection('user').doc(user.uid).set({
+      // 1. Base update data: Phone Number (guaranteed valid by formKey)
+      Map<String, dynamic> updateData = {
         'phoneNumber': newPhoneNumber,
-        // Using .set with SetOptions(merge: true) is safer than .update
-      }, SetOptions(merge: true));
+      };
 
-      // Update local state on success
-      setState(() {
-        _userPhoneNumber = newPhoneNumber;
-      });
+      // 2. Conditional License Update Logic:
+      bool licenseAttached = _userLicenseBase64 != null;
+      
+      if (licenseAttached) {
+        // If a file is attached (new or existing), a valid expiry date is mandatory.
+        if (_licenseExpiryDate == null) {
+            if (mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                        content: Text('A license file is attached. Please select the expiry date to save the license.'),
+                        backgroundColor: Colors.red,
+                    ),
+                );
+            }
+            if (mounted) setState(() { _isLoading = false; });
+            return;
+        }
+
+        // Check if the expiry date is in the past (before today's startOfDay)
+        if (_licenseExpiryDate!.isBefore(DateTime.now().startOfDay)) {
+            if (mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                        content: Text('License date is expired. Cannot save license data.'),
+                        backgroundColor: Colors.red,
+                    ),
+                );
+            }
+            if (mounted) setState(() { _isLoading = false; });
+            return; 
+        }
+
+        // Both file and valid date are present: Save all license fields.
+        updateData['licenseImageBase64'] = _userLicenseBase64;
+        updateData['licenseFileName'] = _licenseFileName;
+        updateData['licenseExpiryDate'] = Timestamp.fromDate(_licenseExpiryDate!);
+
+      }
+      // If licenseAttached is false, only 'phoneNumber' is in updateData, 
+      // which allows saving the phone number only.
+      
+      // Save data to Firestore (SetOptions(merge: true) is key)
+      await FirebaseFirestore.instance.collection('user').doc(user.uid).set(
+        updateData, 
+        SetOptions(merge: true)
+      );
 
       // Show success message
-      // ignore: use_build_context_synchronously
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Phone number updated successfully!'),
-          backgroundColor: Colors.green,
-        ),
-      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+                content: Text('Profile updated successfully!'), 
+                backgroundColor: Colors.green,
+            ),
+        );
+      }
 
     } catch (e) {
-      print('Error updating phone number: $e');
+      print('Error updating profile: $e');
       // Show error message
-      // ignore: use_build_context_synchronously
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Failed to update phone number. Check console for details.'),
-          backgroundColor: Colors.red,
-        ),
-      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+                content: Text('Failed to update profile. Check console for details.'),
+                backgroundColor: Colors.red,
+            ),
+        );
+      }
     } finally {
-      setState(() {
-        _isLoading = false;
-      });
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+        });
+      }
     }
   }
-
+  
   // Helper Widget for information rows (UNCHANGED)
   Widget _buildInfoField({
     required TextEditingController controller,
@@ -187,17 +501,21 @@ class _ProfileScreenState extends State<ProfileScreen> {
     required bool isEditable,
     TextInputType keyboardType = TextInputType.text,
     String? Function(String?)? validator,
+    void Function()? onTap, 
   }) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 16.0),
       child: TextFormField(
         controller: controller,
-        readOnly: !isEditable, 
+        readOnly: !isEditable || onTap != null,
         keyboardType: keyboardType,
         validator: validator,
+        onTap: onTap, 
         decoration: InputDecoration(
           labelText: label,
-          suffixIcon: isEditable ? const Icon(Icons.edit, color: kPrimaryColor) : null,
+          suffixIcon: isEditable 
+              ? (onTap != null ? const Icon(Icons.calendar_today, color: kPrimaryColor) : const Icon(Icons.edit, color: kPrimaryColor)) 
+              : null,
           border: const OutlineInputBorder(borderRadius: BorderRadius.all(Radius.circular(10))),
           enabledBorder: OutlineInputBorder(
             borderRadius: const BorderRadius.all(Radius.circular(10)),
@@ -210,6 +528,162 @@ class _ProfileScreenState extends State<ProfileScreen> {
       ),
     );
   }
+
+  /// Date Picker Logic for Expiry Date
+  Future<void> _selectExpiryDate(BuildContext context) async {
+    final DateTime? pickedDate = await showDatePicker(
+      context: context,
+      initialDate: _licenseExpiryDate ?? DateTime.now().add(const Duration(days: 365)),
+      // Allows selecting past dates
+      firstDate: DateTime.now().subtract(const Duration(days: 365 * 20)), 
+      lastDate: DateTime.now().add(const Duration(days: 365 * 10)), 
+      builder: (context, child) {
+        return Theme(
+          data: ThemeData.light().copyWith(
+            colorScheme: const ColorScheme.light(
+              primary: kPrimaryColor,
+              onPrimary: Colors.white,
+              onSurface: Colors.black,
+            ),
+          ),
+          child: child!,
+        );
+      },
+    );
+
+    if (pickedDate != null) {
+      setState(() {
+        _licenseExpiryDate = pickedDate;
+        _licenseExpiryController.text = DateFormat('dd MMM yyyy').format(pickedDate);
+      });
+    }
+  }
+
+
+  /// Widget to display and manage the license image/file
+  Widget _buildLicenseUploadField() {
+    bool isImage = (_licenseFileName ?? '').toLowerCase().endsWith('.jpg') || 
+                   (_licenseFileName ?? '').toLowerCase().endsWith('.jpeg') || 
+                   (_licenseFileName ?? '').toLowerCase().endsWith('.png');
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text(
+          'License/File Upload',
+          style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: kPrimaryColor),
+        ),
+        const Divider(height: 25),
+        
+        // Display Image/File Placeholder (with GestureDetector and Delete Button)
+        Center(
+          child: Stack(
+            alignment: Alignment.topRight,
+            children: [
+              GestureDetector( // <--- Added GestureDetector for click-to-view
+                onTap: _userLicenseBase64 != null
+                    ? () {
+                        if (isImage) {
+                          try {
+                            final bytes = base64Decode(_userLicenseBase64!);
+                            _showImageEnlarged(bytes, _licenseFileName ?? 'License Image');
+                          } catch (e) {
+                            print('Error decoding image for view: $e');
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(content: Text('Failed to view image.')),
+                            );
+                          }
+                        } else if (_userLicenseBase64 != null) {
+                          _showFileView(_licenseFileName ?? 'License Document');
+                        }
+                      }
+                    : null,
+                child: Container(
+                  margin: const EdgeInsets.only(bottom: 15),
+                  decoration: BoxDecoration(
+                    border: Border.all(color: Colors.grey.shade300),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  width: double.infinity,
+                  height: 150,
+                  child: _userLicenseBase64 != null
+                      ? (isImage
+                          ? ClipRRect(
+                              borderRadius: BorderRadius.circular(10),
+                              child: Image.memory(
+                                base64Decode(_userLicenseBase64!),
+                                fit: BoxFit.cover,
+                                errorBuilder: (context, error, stackTrace) => 
+                                    const Center(child: Text('Image Load Error')),
+                              ),
+                            )
+                          : Center(
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  const Icon(Icons.insert_drive_file, size: 40, color: kPrimaryColor),
+                                  const SizedBox(height: 8),
+                                  Text(
+                                    _licenseFileName ?? 'Document Uploaded',
+                                    textAlign: TextAlign.center,
+                                    style: const TextStyle(color: kPrimaryColor, fontWeight: FontWeight.bold),
+                                  ),
+                                  const Text('File saved as Base64 string.'),
+                                  const Text('Tap to view file info.', style: TextStyle(fontSize: 12, color: Colors.grey)), // Added hint
+                                ],
+                              ),
+                            )
+                        )
+                      : Center(
+                          child: Text(
+                            'No License File Uploaded (Optional)', // Added optional hint
+                            style: TextStyle(color: Colors.grey.shade500),
+                          ),
+                        ),
+                ),
+              ),
+              // Delete Button (appears only if a license is uploaded)
+              if (_userLicenseBase64 != null)
+                Positioned(
+                  top: 5,
+                  right: 5,
+                  child: IconButton(
+                    icon: const Icon(Icons.delete_forever, color: Colors.red, size: 30),
+                    onPressed: _isLoading ? null : _deleteLicenseImage, // Call the delete function
+                    tooltip: 'Delete License File',
+                    style: IconButton.styleFrom(
+                      backgroundColor: Colors.white.withOpacity(0.8),
+                      shape: const CircleBorder(),
+                    )
+                  ),
+                ),
+            ],
+          ),
+        ),
+
+        // Upload Button
+        SizedBox(
+          width: double.infinity,
+          child: OutlinedButton.icon(
+            onPressed: _isLoading ? null : _showSourceSelectionDialog,
+            icon: const Icon(Icons.upload_file),
+            label: Text(
+              _userLicenseBase64 == null ? 'Upload License File' : 'Change License File',
+              style: const TextStyle(fontSize: 16),
+            ),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: kPrimaryColor,
+              side: const BorderSide(color: kPrimaryColor),
+              padding: const EdgeInsets.symmetric(vertical: 15),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+          ),
+        ),
+        const SizedBox(height: 20),
+      ],
+    );
+  }
+
 
   @override
   Widget build(BuildContext context) {
@@ -226,31 +700,20 @@ class _ProfileScreenState extends State<ProfileScreen> {
               padding: const EdgeInsets.all(16.0),
               child: Column(
                 children: [
-                  // Profile Header Area (Similar to Dashboard)
+                  // Profile Header Area (FIXED: Removed duplicate Name/Department text)
                   Center(
                     child: Column(
                       children: [
                         const CircleAvatar(
                           radius: 50,
                           backgroundColor: Colors.white,
-                          backgroundImage: AssetImage('assets/profile.png'), 
+                          backgroundImage: AssetImage('assets/profile.png'), // <<< PROFILE IMAGE
                         ),
-                        const SizedBox(height: 12),
-                        Text(
-                          _userName, 
-                          style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: Colors.black87),
-                          textAlign: TextAlign.center,
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          _userDepartment, 
-                          style: TextStyle(fontSize: 16, color: Colors.grey[700]),
-                          textAlign: TextAlign.center,
-                        ),
-                        const SizedBox(height: 30),
+                        const SizedBox(height: 30), // Spacing before the form
                       ],
                     ),
                   ),
+                  // END Profile Header Area
 
                   // Profile Form
                   Form(
@@ -272,44 +735,39 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           const Divider(height: 25),
 
                           // Name (Read-only)
-                          _buildInfoField(
-                            controller: _nameController,
-                            label: 'Name',
-                            isEditable: false,
-                          ),
+                          _buildInfoField(controller: _nameController, label: 'Name', isEditable: false),
 
                           // Department (Read-only)
-                          _buildInfoField(
-                            controller: _departmentController,
-                            label: 'Department',
-                            isEditable: false,
-                          ),
+                          _buildInfoField(controller: _departmentController, label: 'Department', isEditable: false),
 
                           // Email (Read-only)
-                          _buildInfoField(
-                            controller: _emailController,
-                            label: 'Email',
-                            isEditable: false,
-                            keyboardType: TextInputType.emailAddress,
-                          ),
+                          _buildInfoField(controller: _emailController, label: 'Email', isEditable: false, keyboardType: TextInputType.emailAddress),
 
-                          // Phone Number (Editable and saved to Firebase)
+                          // Phone Number (Editable)
                           _buildInfoField(
                             controller: _phoneController,
-                            label: 'Phone Number',
+                            label: 'Phone Number ',
                             isEditable: true,
                             keyboardType: TextInputType.phone,
-                            validator: (value) {
-                              if (value == null || value.isEmpty) {
-                                return 'Please enter your phone number.';
-                              }
-                              // Simple check for phone number format (optional)
-                              if (!RegExp(r'^[0-9+ ]+$').hasMatch(value)) {
-                                return 'Enter a valid phone number.';
-                              }
-                              return null;
-                            },
+                            validator: (value) => (value == null || value.isEmpty) ? 'Please enter your phone number.' : null,
                           ),
+                          
+                          const SizedBox(height: 20),
+                          
+                          // License Expiry Date (Editable with DatePicker)
+                          // FIX: Removed validator to allow saving the phone number only.
+                          _buildInfoField(
+                            controller: _licenseExpiryController,
+                            label: 'License Expiry Date',
+                            isEditable: true,
+                            onTap: () => _selectExpiryDate(context), // Date Picker on tap
+                            validator: null, // VALIDATION MOVED TO _updateProfile
+                          ),
+
+                          const SizedBox(height: 20),
+
+                          // License Upload Field
+                          _buildLicenseUploadField(),
                           
                           const SizedBox(height: 20),
 
@@ -322,7 +780,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                   ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2)) 
                                   : const Icon(Icons.save, color: Colors.white),
                               label: Text(
-                                _isLoading ? 'Saving...' : 'Update Phone Number',
+                                _isLoading ? 'Saving...' : 'Update Profile', 
                                 style: const TextStyle(fontSize: 16, color: Colors.white),
                               ),
                               style: ElevatedButton.styleFrom(
@@ -341,4 +799,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
             ),
     );
   }
+}
+
+// Helper extension for clean date validation
+extension DateOnly on DateTime {
+  DateTime get startOfDay => DateTime(year, month, day);
 }

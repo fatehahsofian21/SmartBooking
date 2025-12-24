@@ -535,7 +535,10 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
   }
 
   Future<void> _showApproveDialog() async {
-    if (_isLoadingDrivers) {
+    // FIX START: Declare requireDriver
+    final bool requireDriver = bookingData['requireDriver'] == true;
+    
+    if (requireDriver && _isLoadingDrivers) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Drivers are still loading... Please wait.')));
       return;
     }
@@ -612,40 +615,44 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                         
                       const SizedBox(height: 20),
                       
-                      // --- Driver Selection (Updated to use _availableDrivers) ---
-                      DropdownButtonFormField<String>(
-                        isExpanded: true, 
-                        decoration: const InputDecoration(
-                          labelText: 'Select a Driver',
-                          border: OutlineInputBorder(),
-                          suffixIcon: Icon(Icons.person_pin),
-                        ),
-                        initialValue: selectedDriverId,
-                        items: [
-                          ..._availableDrivers.map((d) => DropdownMenuItem(
-                              value: d['id'], 
-                              child: Text('${d['name']} (${d['id']!.substring(0, 6)}...)', overflow: TextOverflow.ellipsis, maxLines: 1) // Display name and short ID
-                          )),
-                          const DropdownMenuItem(value: 'NO_DRIVER', child: Text('No Driver')),
-                        ],
-                        onChanged: (value) => setState(() => selectedDriverId = value),
-                        validator: (value) => value == null ? 'Please select a driver option.' : null,
-                      ),
-                      
-                      // --- Reason for No Driver (Conditional) ---
-                      if (selectedDriverId == 'NO_DRIVER') ...[
-                        const SizedBox(height: 10), 
-                        TextFormField(
-                          controller: noDriverReasonController,
+                      // FIX START: Conditional rendering of Driver Selection
+                      if (requireDriver) ...[
+                        // --- Driver Selection (Updated to use _availableDrivers) ---
+                        DropdownButtonFormField<String>(
+                          isExpanded: true, 
                           decoration: const InputDecoration(
-                            labelText: 'Reason for No Driver',
+                            labelText: 'Select a Driver',
                             border: OutlineInputBorder(),
-                            helperText: 'Why is no driver approved?'
+                            suffixIcon: Icon(Icons.person_pin),
                           ),
-                          validator: (value) => value == null || value.trim().isEmpty ? 'Reason required.' : null,
-                          maxLines: 2,
+                          initialValue: selectedDriverId,
+                          items: [
+                            ..._availableDrivers.map((d) => DropdownMenuItem(
+                                value: d['id'], 
+                                child: Text('${d['name']} (${d['id']!.substring(0, 6)}...)', overflow: TextOverflow.ellipsis, maxLines: 1) // Display name and short ID
+                            )),
+                            const DropdownMenuItem(value: 'NO_DRIVER', child: Text('No Driver')),
+                          ],
+                          onChanged: (value) => setState(() => selectedDriverId = value),
+                          validator: (value) => value == null ? 'Please select a driver option.' : null,
                         ),
+                        
+                        // --- Reason for No Driver (Conditional) ---
+                        if (selectedDriverId == 'NO_DRIVER') ...[
+                          const SizedBox(height: 10), 
+                          TextFormField(
+                            controller: noDriverReasonController,
+                            decoration: const InputDecoration(
+                              labelText: 'Reason for No Driver',
+                              border: OutlineInputBorder(),
+                              helperText: 'Why is no driver approved?'
+                            ),
+                            validator: (value) => value == null || value.trim().isEmpty ? 'Reason required.' : null,
+                            maxLines: 2,
+                          ),
+                        ],
                       ],
+                      // FIX END: Conditional rendering of Driver Selection
                     ],
                   ),
                 ),
@@ -658,7 +665,22 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                 ElevatedButton(
                   style: ElevatedButton.styleFrom(backgroundColor: kApprovedColor),
                   onPressed: () async {
-                    if (formKey.currentState!.validate()) {
+                    // Skip driver validation if driver is not required, otherwise validate everything
+                    bool shouldProceed = formKey.currentState!.validate();
+                    
+                    if (!requireDriver) {
+                      // If no driver is required, only vehicle selection must be valid.
+                      // Since selectedDriverId is null, we need to manually check vehicle/reason validation here 
+                      // if we were not using a global key, but since we are, formKey.currentState!.validate() is sufficient 
+                      // as the driver validator is conditionally hidden.
+                      if(formKey.currentState!.validate()){ 
+                         shouldProceed = true; 
+                      } else {
+                         shouldProceed = false;
+                      }
+                    }
+
+                    if (shouldProceed) {
                       try {
                         final vehicleObj = availableVehicles.firstWhere((v) => v['plate'] == initialSelectedPlate);
                         
@@ -667,12 +689,22 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
 
                         if (userId.isEmpty) throw "User ID missing";
                         
-                        // Determine if a driver is approved
-                        final bool isDriverAssigned = selectedDriverId != null && selectedDriverId != 'NO_DRIVER';
+                        // FIX START: Adjusted logic for driver assignment based on requireDriver flag
+                        String assignedDriverValue;
+                        bool isDriverAssigned = false; 
+
+                        if (!requireDriver) {
+                           assignedDriverValue = 'No Driver Required';
+                        } else if (selectedDriverId == 'NO_DRIVER') {
+                           assignedDriverValue = 'No Driver';
+                        } else {
+                           // Driver is required and a driver is selected
+                           assignedDriverValue = selectedDriverId!;
+                           isDriverAssigned = true;
+                        }
                         
                         // FIX: Always set the main booking status to 'APPROVED'
                         const String finalStatus = 'APPROVED';
-
 
                         Map<String, dynamic> updateData = {
                           'status': finalStatus, // FIXED: Now always 'APPROVED'
@@ -680,19 +712,22 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                           'vehicleModel': vehicleObj['model'],
                           'approvedBy': FirebaseAuth.instance.currentUser?.uid ?? 'Admin',
                           'approvalDateTime': FieldValue.serverTimestamp(),
-                          'assignedDriver': selectedDriverId == 'NO_DRIVER' ? 'No Driver' : selectedDriverId,
+                          'assignedDriver': assignedDriverValue,
                         };
                         
                         if (carChangeReasonController.text.isNotEmpty) {
                             updateData['vehicleChangeReason'] = carChangeReasonController.text;
                         }
                         
-                        if (selectedDriverId == 'NO_DRIVER') {
+                        // Handle noDriverReason field cleanup/set
+                        if (requireDriver && selectedDriverId == 'NO_DRIVER') {
                             updateData['noDriverReason'] = noDriverReasonController.text;
                         } else {
-                             // This is correct for the .update() on the original booking.
+                             // Delete if driver is assigned OR not required
                              updateData['noDriverReason'] = FieldValue.delete();
                         }
+                        // FIX END: Adjusted logic for driver assignment based on requireDriver flag
+
 
                         // 1. Update the original user booking
                         await FirebaseFirestore.instance
@@ -739,7 +774,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                             
                             await FirebaseFirestore.instance
                                 .collection('user')
-                                .doc(selectedDriverId!) 
+                                .doc(assignedDriverValue) // Use assignedDriverValue which holds the driver ID
                                 .collection('assigned_trip')
                                 .doc(bookingId) 
                                 .set(assignedTripData); 
@@ -1114,13 +1149,16 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
     final String currentStatus = (bookingData['status']?.toUpperCase() ?? 'PENDING');
     
     if (currentStatus == 'PENDING') {
+      // Driver selection is only disabled if driver is required AND drivers are loading
+      final bool disableApprove = (bookingData['requireDriver'] == true) && _isLoadingDrivers;
+
       return Row(
         children: [
           Expanded(
             child: ElevatedButton.icon(
               icon: const Icon(Icons.check_circle, size: 18),
               label: const Text('Approve'),
-              onPressed: _isLoadingDrivers ? null : _showApproveDialog, // Disable if drivers are loading
+              onPressed: disableApprove ? null : _showApproveDialog, // Disable if conditions met
               style: ElevatedButton.styleFrom(
                 backgroundColor: kApprovedColor,
                 foregroundColor: Colors.white,

@@ -176,7 +176,7 @@ class _VBookingPageState extends State<VBookingPage> {
   }
 
   // =========================================================================
-  // MODIFIED: Document Processing with Type Prefixing
+  // Document Processing
   // =========================================================================
 
   Future<void> _pickAndProcessDocument() async {
@@ -307,6 +307,28 @@ class _VBookingPageState extends State<VBookingPage> {
   }
 
   // =========================================================================
+  // NEW: Profile Fetching Logic
+  // =========================================================================
+
+  Future<Map<String, dynamic>> _fetchUserProfile() async {
+    final currentUserId = FirebaseAuth.instance.currentUser?.uid;
+    if (currentUserId == null) {
+      throw Exception('User not logged in or authenticated.');
+    }
+
+    final docSnapshot = await FirebaseFirestore.instance
+        .collection('user')
+        .doc(currentUserId)
+        .get();
+
+    if (docSnapshot.exists) {
+      return docSnapshot.data() ?? {};
+    }
+    return {};
+  }
+
+
+  // =========================================================================
   // Booking Submission - FIX APPLIED HERE
   // =========================================================================
   Future<String> _generateBookingId(DateTime bookingDate) async {
@@ -335,12 +357,13 @@ class _VBookingPageState extends State<VBookingPage> {
   Future<void> _onBookingSubmitted() async {
     final String currentUserId = FirebaseAuth.instance.currentUser?.uid ?? 'guest_user_id'; 
     
-    // Show loading dialog
+    // Re-show loading for the actual submission
     showDialog(
       context: context,
       barrierDismissible: false,
       builder: (ctx) => const Center(child: CircularProgressIndicator(color: kPrimaryColor)),
     );
+
 
     try {
       final bookingId = await _generateBookingId(_pickupDateTime!);
@@ -378,7 +401,7 @@ class _VBookingPageState extends State<VBookingPage> {
           .doc(bookingId) 
           .set(bookingData);
 
-      // 2. NEW: Save a copy to the approval_status collection for approval tracking (Requested fix)
+      // 2. Save a copy to the approval_status collection for approval tracking (Requested fix)
       await FirebaseFirestore.instance
           .collection('approval_status') 
           .doc(bookingId) 
@@ -418,6 +441,8 @@ class _VBookingPageState extends State<VBookingPage> {
         String errorMessage = e.toString();
         if (errorMessage.contains('maximum size')) {
           errorMessage = "The document is too large to save. Please try a smaller file.";
+        } else if (errorMessage.contains('authenticated')) {
+          errorMessage = "You must be logged in to submit a booking.";
         }
 
         showDialog(
@@ -620,13 +645,17 @@ class _VBookingPageState extends State<VBookingPage> {
     );
   }
 
+  // =========================================================================
+  // FIX APPLIED: Modified _buildSubmitButton to use showDialog for profile check errors
+  // =========================================================================
   Widget _buildSubmitButton() {
     return SizedBox(
       width: double.infinity,
       height: 50.0,
       child: ElevatedButton(
         style: ElevatedButton.styleFrom(backgroundColor: kPrimaryColor, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10.0))),
-        onPressed: () {
+        onPressed: () async {
+          // --- Basic Field Validation (Kept existing checks) ---
           if (_selectedVehicleType == null) {
             ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please select a vehicle')));
             return;
@@ -648,6 +677,71 @@ class _VBookingPageState extends State<VBookingPage> {
             return;
           }
           if (_pax > _effectiveMaxPax()) return;
+
+
+          // --- START Profile Requirement Validation (New Logic) ---
+          
+          showDialog(
+              context: context,
+              barrierDismissible: false,
+              builder: (ctx) => const Center(child: CircularProgressIndicator(color: kPrimaryColor)),
+          );
+
+          Map<String, dynamic> userProfile;
+          try {
+              userProfile = await _fetchUserProfile();
+          } catch (e) {
+              if (mounted) Navigator.of(context).pop(); // Dismiss loading
+              // For cases where FirebaseAuth.currentUser is null
+              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Authentication error. Please log in again.'))); 
+              return;
+          }
+          
+          final String? phoneNumber = userProfile['phoneNumber'] as String?;
+          // licenseImageBase64 is a long string, checking for key presence or non-empty string should be fine.
+          final String? licenseImageBase64 = userProfile['licenseImageBase64'] as String?;
+          
+          bool validationFailed = false;
+          String errorMessage = '';
+
+          // 1. Check Phone Number (Required for ALL bookings)
+          if (phoneNumber == null || phoneNumber.isEmpty) {
+              errorMessage = 'Booking requires a phone number. Please complete your profile by updating your phone number.';
+              validationFailed = true;
+          } 
+          
+          // 2. Check License (Required ONLY if NO driver is required)
+          if (!validationFailed && !_requireDriver) {
+              if (licenseImageBase64 == null || licenseImageBase64.isEmpty) {
+                 errorMessage = 'Self-drive requires a valid image license. Please complete your profile by uploading your image license.';
+                 validationFailed = true;
+              }
+          }
+
+          if (mounted) Navigator.of(context).pop(); // Dismiss loading
+
+          if (validationFailed) {
+              // --- FIX APPLIED HERE: Show error as a dialog instead of a SnackBar ---
+              showDialog(
+                  context: context,
+                  builder: (ctx) => AlertDialog(
+                      backgroundColor: Colors.red.shade100,
+                      title: const Text('Validation Required'),
+                      content: Text(errorMessage),
+                      actions: [
+                          TextButton(
+                              onPressed: () => Navigator.of(ctx).pop(),
+                              child: const Text('OK', style: TextStyle(color: Colors.red)),
+                          ),
+                      ],
+                  ),
+              );
+              return;
+          }
+          
+          // --- END Profile Requirement Validation ---
+
+          // Proceed to submission only if all checks pass
           _onBookingSubmitted();
         },
         child: const Text('Submit Booking', style: TextStyle(color: Colors.white, fontSize: 18.0, fontWeight: FontWeight.bold)),
@@ -655,6 +749,7 @@ class _VBookingPageState extends State<VBookingPage> {
     );
   }
 
+  // The rest of the helper methods remain the same...
   Widget _buildLocationField(String label, TextEditingController controller, {bool enabled = true}) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,

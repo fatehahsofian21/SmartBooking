@@ -181,6 +181,279 @@ class BookingDetailsPage extends StatelessWidget {
   final Map<String, dynamic> booking;
   const BookingDetailsPage({super.key, required this.booking});
 
+  // NEW: Function to submit ONLY Feedback data to Firestore
+  Future<void> _submitFeedback(
+      BuildContext context, 
+      String bookingId, 
+      String? userId, 
+      double rating, 
+      String feedbackText
+  ) async {
+      final docRef = FirebaseFirestore.instance.collection('feedback_complaint').doc(bookingId);
+      
+      final data = {
+          'bookingId': bookingId,
+          'userId': userId ?? FirebaseAuth.instance.currentUser?.uid ?? 'N/A', // Ensure userId is captured
+          'feedback': {
+              'rating': rating,
+              'comment': feedbackText,
+              'submittedAt': FieldValue.serverTimestamp(),
+              'type': 'FEEDBACK',
+          },
+          'hasFeedback': true, 
+      };
+      
+      try {
+          await docRef.set(data, SetOptions(merge: true));
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+              content: Text('Feedback submitted successfully!'),
+              backgroundColor: kComplete,
+          ));
+      } catch (e) {
+          print('Error submitting feedback: $e');
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+              content: Text('Failed to submit feedback. Please try again.'),
+              backgroundColor: kWarning,
+          ));
+      }
+  }
+
+  // NEW: Function to submit ONLY Complaint data to Firestore
+  Future<void> _submitComplaint(
+      BuildContext context, 
+      String bookingId, 
+      String? userId, 
+      String category, 
+      double severity, 
+      String complaintText
+  ) async {
+      final docRef = FirebaseFirestore.instance.collection('feedback_complaint').doc(bookingId);
+      
+      String severityLevel;
+      if (severity == 0.0) {
+          severityLevel = 'Minor';
+      } else if (severity == 1.0) {
+          severityLevel = 'Moderate';
+      } else {
+          severityLevel = 'Urgent';
+      }
+
+      final data = {
+          'bookingId': bookingId,
+          'userId': userId ?? FirebaseAuth.instance.currentUser?.uid ?? 'N/A', // Ensure userId is captured
+          'complaint': {
+              'category': category,
+              'severity': severityLevel,
+              'details': complaintText,
+              'submittedAt': FieldValue.serverTimestamp(),
+              'type': 'COMPLAINT',
+              'status': 'NEW', // Initial status for complaint
+          },
+          'hasComplaint': true,
+      };
+      
+      try {
+          await docRef.set(data, SetOptions(merge: true));
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+              content: Text('Complaint filed successfully!'),
+              backgroundColor: kComplete,
+          ));
+      } catch (e) {
+          print('Error filing complaint: $e');
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+              content: Text('Failed to file complaint. Please try again.'),
+              backgroundColor: kWarning,
+          ));
+      }
+  }
+  
+  // NEW: Updated to call _submitFeedback, now correctly handles async submission
+  Future<void> _showFeedbackDialog(BuildContext context) async {
+    double rating = 3.0;
+    final feedbackController = TextEditingController();
+    
+    // Get booking data for submission
+    final bookingId = booking['id'] as String? ?? '';
+    final userId = booking['userId'] as String? ?? FirebaseAuth.instance.currentUser?.uid; 
+
+    if (bookingId.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Cannot submit: Booking ID is missing.')));
+        return;
+    }
+
+    return showDialog(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          title: const Text('Add Feedback'),
+          content: StatefulBuilder(
+            builder: (BuildContext context, StateSetter setState) {
+              return SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('How was the driver?', style: TextStyle(fontWeight: FontWeight.bold)),
+                    const SizedBox(height: 10),
+                    Center(
+                      child: RatingBar.builder(
+                        initialRating: rating,
+                        minRating: 1,
+                        itemPadding: const EdgeInsets.symmetric(horizontal: 4.0),
+                        itemBuilder: (context, _) => const Icon(Icons.star, color: kPending),
+                        onRatingUpdate: (newRating) => setState(() => rating = newRating),
+                      ),
+                    ),
+                    const SizedBox(height: 20),
+                    TextField(
+                      controller: feedbackController,
+                      maxLines: 4,
+                      decoration: const InputDecoration(hintText: 'Add your comments here...', border: OutlineInputBorder()),
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: kPrimaryColor),
+              onPressed: () async { // FIXED: Added async
+                if (feedbackController.text.trim().isEmpty) {
+                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please provide feedback comments.')));
+                    return;
+                }
+                
+                await _submitFeedback(context, bookingId, userId, rating, feedbackController.text.trim()); // FIXED: Added await
+                
+                // Only dismiss after the submission attempt is complete
+                if(context.mounted) {
+                    Navigator.of(context).pop();
+                }
+              },
+              child: const Text('Submit', style: TextStyle(color: Colors.white)),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  // NEW: Updated to call _submitComplaint, now correctly handles async submission
+  Future<void> _showComplaintDialog(BuildContext context) async {
+    String? selectedCategory;
+    double severity = 1.0;
+    final complaintController = TextEditingController();
+    final List<String> categories = ['Driver Behavior', 'Vehicle Condition', 'Punctuality', 'Other'];
+    
+    // Get booking data for submission
+    final bookingId = booking['id'] as String? ?? '';
+    final userId = booking['userId'] as String? ?? FirebaseAuth.instance.currentUser?.uid; 
+
+    if (bookingId.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Cannot submit: Booking ID is missing.')));
+        return;
+    }
+
+    return showDialog(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          title: const Text('File a Complaint'),
+          content: StatefulBuilder(
+            builder: (BuildContext context, StateSetter setState) {
+              return SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Complaint Category *', style: TextStyle(fontWeight: FontWeight.bold)),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8.0,
+                      children: categories.map((category) {
+                        return ChoiceChip(
+                          label: Text(category),
+                          selected: selectedCategory == category,
+                          onSelected: (selected) => setState(() => selectedCategory = selected ? category : null),
+                          selectedColor: kPrimaryColor,
+                          labelStyle: TextStyle(color: selectedCategory == category ? Colors.white : Colors.black),
+                        );
+                      }).toList(),
+                    ),
+                    const SizedBox(height: 20),
+                    const Text('Severity Level', style: TextStyle(fontWeight: FontWeight.bold)),
+                    Slider(
+                      value: severity,
+                      min: 0,
+                      max: 2,
+                      divisions: 2,
+                      label: severity == 0 ? 'Minor' : (severity == 1 ? 'Moderate' : 'Urgent'),
+                      activeColor: severity == 2 ? kWarning : (severity == 1 ? kPending : kComplete),
+                      onChanged: (value) => setState(() => severity = value),
+                    ),
+                    const SizedBox(height: 20),
+                    TextField(
+                      controller: complaintController,
+                      maxLines: 4,
+                      decoration: const InputDecoration(hintText: 'Please describe the issue...', border: OutlineInputBorder()),
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: kWarning),
+              onPressed: () async { // FIXED: Added async
+                if (selectedCategory == null) {
+                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please select a complaint category.')));
+                  return;
+                }
+                if (complaintController.text.trim().isEmpty) {
+                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please describe the issue.')));
+                    return;
+                }
+                
+                await _submitComplaint(context, bookingId, userId, selectedCategory!, severity, complaintController.text.trim()); // FIXED: Added await
+                
+                // Only dismiss after the submission attempt is complete
+                if(context.mounted) {
+                    Navigator.of(context).pop();
+                }
+              },
+              child: const Text('Submit', style: TextStyle(color: Colors.white)),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildInfoRow(String title, String? value, {Color valueColor = const Color(0xFF2E3A59)}) {
+    if (value == null || value == 'N/A' || value.trim().isEmpty) {
+      return const SizedBox.shrink();
+    }
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12.0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            title,
+            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Color(0xFF8B97A6)),
+          ),
+          const SizedBox(height: 4),
+          Text(value, style: TextStyle(fontSize: 16, color: valueColor)),
+          const Divider(height: 16),
+        ],
+      ),
+    );
+  }
+  
   // NEW: Function to handle viewing the document
   void _viewDocument(BuildContext context, String docName) async {
     final String? base64Data = booking['uploadedDocumentBase64'];
@@ -240,26 +513,6 @@ class BookingDetailsPage extends StatelessWidget {
     }
   }
 
-  Widget _buildInfoRow(String title, String? value, {Color valueColor = const Color(0xFF2E3A59)}) {
-    if (value == null || value == 'N/A' || value.trim().isEmpty) {
-      return const SizedBox.shrink();
-    }
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12.0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            title,
-            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Color(0xFF8B97A6)),
-          ),
-          const SizedBox(height: 4),
-          Text(value, style: TextStyle(fontSize: 16, color: valueColor)),
-          const Divider(height: 16),
-        ],
-      ),
-    );
-  }
 
   // MODIFIED: Clickable Row for Document
   Widget _buildDownloadableInfoRow(BuildContext context, String title, String? docName) {
@@ -430,133 +683,6 @@ class BookingDetailsPage extends StatelessWidget {
                 ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Booking $bookingId canceled with reason: $cancelReason')));
                 Navigator.of(context).pop();
               },
-            ),
-          ],
-        );
-      },
-    );
-  }
-  
-  Future<void> _showFeedbackDialog(BuildContext context) async {
-    double rating = 3.0;
-    final feedbackController = TextEditingController();
-    return showDialog(
-      context: context,
-      builder: (context) {
-        return AlertDialog(
-          title: const Text('Add Feedback'),
-          content: StatefulBuilder(
-            builder: (BuildContext context, StateSetter setState) {
-              return SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text('How was the driver?', style: TextStyle(fontWeight: FontWeight.bold)),
-                    const SizedBox(height: 10),
-                    Center(
-                      child: RatingBar.builder(
-                        initialRating: rating,
-                        minRating: 1,
-                        itemPadding: const EdgeInsets.symmetric(horizontal: 4.0),
-                        itemBuilder: (context, _) => const Icon(Icons.star, color: kPending),
-                        onRatingUpdate: (newRating) => setState(() => rating = newRating),
-                      ),
-                    ),
-                    const SizedBox(height: 20),
-                    TextField(
-                      controller: feedbackController,
-                      maxLines: 4,
-                      decoration: const InputDecoration(hintText: 'Add your comments here...', border: OutlineInputBorder()),
-                    ),
-                  ],
-                ),
-              );
-            },
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: kPrimaryColor),
-              onPressed: () {
-                Navigator.of(context).pop();
-                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Feedback submitted: $rating stars.')));
-              },
-              child: const Text('Submit', style: TextStyle(color: Colors.white)),
-            ),
-          ],
-        );
-      },
-    );
-  }
-
-  Future<void> _showComplaintDialog(BuildContext context) async {
-    String? selectedCategory;
-    double severity = 1.0;
-    final complaintController = TextEditingController();
-    final List<String> categories = ['Driver Behavior', 'Vehicle Condition', 'Punctuality', 'Other'];
-
-    return showDialog(
-      context: context,
-      builder: (context) {
-        return AlertDialog(
-          title: const Text('File a Complaint'),
-          content: StatefulBuilder(
-            builder: (BuildContext context, StateSetter setState) {
-              return SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text('Complaint Category *', style: TextStyle(fontWeight: FontWeight.bold)),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8.0,
-                      children: categories.map((category) {
-                        return ChoiceChip(
-                          label: Text(category),
-                          selected: selectedCategory == category,
-                          onSelected: (selected) => setState(() => selectedCategory = selected ? category : null),
-                          selectedColor: kPrimaryColor,
-                          labelStyle: TextStyle(color: selectedCategory == category ? Colors.white : Colors.black),
-                        );
-                      }).toList(),
-                    ),
-                    const SizedBox(height: 20),
-                    const Text('Severity Level', style: TextStyle(fontWeight: FontWeight.bold)),
-                    Slider(
-                      value: severity,
-                      min: 0,
-                      max: 2,
-                      divisions: 2,
-                      label: severity == 0 ? 'Minor' : (severity == 1 ? 'Moderate' : 'Urgent'),
-                      activeColor: severity == 2 ? kWarning : (severity == 1 ? kPending : kComplete),
-                      onChanged: (value) => setState(() => severity = value),
-                    ),
-                    const SizedBox(height: 20),
-                    TextField(
-                      controller: complaintController,
-                      maxLines: 4,
-                      decoration: const InputDecoration(hintText: 'Please describe the issue...', border: OutlineInputBorder()),
-                    ),
-                  ],
-                ),
-              );
-            },
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: kWarning),
-              onPressed: () {
-                if (selectedCategory == null) {
-                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please select a complaint category.')));
-                  return;
-                }
-                Navigator.of(context).pop();
-                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Complaint filed for $selectedCategory.')));
-              },
-              child: const Text('Submit', style: TextStyle(color: Colors.white)),
             ),
           ],
         );
@@ -891,9 +1017,11 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
     });
   }
 
+  // FIX: Added 'userId' to the map passed to BookingDetailsPage
   void _navigateToBookingDetails(Booking booking) {
     final bookingMap = {
         'id': booking.bookingId,
+        'userId': booking.userId, // <--- ADDED for Feedback/Complaint saving
         'vehicle': booking.vehicleType,
         'plate': booking.vehiclePlate,
         'status': booking.status,
