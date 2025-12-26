@@ -70,7 +70,7 @@ class DriverActions {
 }
 
 // ==========================================================
-// ⭐ FIX: Updated logic for effectivePickupLocation and effectiveDestination
+// FIX: Updated logic for effectivePickupLocation and effectiveDestination
 // ==========================================================
 Map<String, dynamic> enrichBookingData(Map<String, dynamic> booking) {
   // Use non-null original locations as base
@@ -83,7 +83,8 @@ Map<String, dynamic> enrichBookingData(Map<String, dynamic> booking) {
   return {
     ...booking,
     'rawPickupDate': booking['pickupDateTime'], 
-    'requester': booking['requester'] ?? 'N/A',
+    // FIX: Ensure 'requester' is initialized, even if it's 'Loading...'
+    'requester': booking['requester'] ?? 'Loading...', 
     'requesterPhone': booking['requesterPhone'] ?? booking['phoneNumber'] ?? 'N/A',
     'approvalDateTime': booking['approvalDateTime'] ?? booking['approvedDateTime'],
     'approvedBy': booking['approvedBy'],
@@ -163,6 +164,7 @@ enum StartTripState {
 
 class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
   late final Map<String, dynamic> bookingData;
+  // FIX: Use 'requester' from enriched data
   String _displayRequesterName = 'Loading...'; 
   String _estimatedKm = 'N/A';
   String? _uploadedDocName;
@@ -179,14 +181,13 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
     _estimatedKm = bookingData['estimatedKm']?.toString() ?? 'N/A';
     _uploadedDocName = bookingData['uploadedDocumentName'] ?? bookingData['uploadedDocName'] ?? 'N/A';
     _uploadedDocumentBase64 = bookingData['uploadedDocumentBase64'];
+    _displayRequesterName = bookingData['requester']; // Initialize with enriched data
 
-    if (bookingData['requester'] != null && 
-        bookingData['requester'] != 'Loading...' && 
-        bookingData['requester'] != '') {
-      _displayRequesterName = bookingData['requester'];
-      _requesterPhoneNumber = bookingData['requesterPhone'];
-    } else {
+    if (_displayRequesterName.toUpperCase() == 'N/A' || _displayRequesterName == 'Loading...') {
       _fetchRequesterDetails(); 
+    } else {
+       // If requester name is already here, use the phone from enriched data
+       _requesterPhoneNumber = bookingData['requesterPhone'];
     }
   }
 
@@ -207,22 +208,29 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
     try {
       WriteBatch batch = FirebaseFirestore.instance.batch();
 
-      // 1. Update the global approval_status collection (for Admin/Visibility)
-      // Note: This relies on your security rules allowing the write.
-      DocumentReference globalRef = FirebaseFirestore.instance.collection('approval_status').doc(bookingId);
-      batch.update(globalRef, {'status': newStatus});
+      // 1. Update the global trip_status collection (if applicable)
+      // This is generally where the main document lives for assigned trips
+      DocumentReference globalRef = FirebaseFirestore.instance.collection('trip_status').doc(bookingId);
+      // Check if it exists and update if security rules allow
+      if ((await globalRef.get()).exists) {
+        batch.update(globalRef, {'status': newStatus});
+      }
 
-      // 2. Update the user's personal bookings collection (if docId exists)
-      // Note: This relies on your security rules allowing the write.
+      // 2. Update the user's personal 'bookings' collection (if personalDocId exists)
+      // Note: Assuming a 'bookings' collection for the requester's own bookings
       if (personalDocId != null) {
-        DocumentReference userRef = FirebaseFirestore.instance.collection('user').doc(userId).collection('bookings').doc(personalDocId);
-        batch.update(userRef, {'status': newStatus});
+        DocumentReference userBookingRef = FirebaseFirestore.instance.collection('user').doc(userId).collection('bookings').doc(personalDocId);
+        // Check if it exists and update
+        if ((await userBookingRef.get()).exists) {
+           batch.update(userBookingRef, {'status': newStatus});
+        }
       }
       
-      // 3. Update the driver's assigned_trip collection (since the status changes are driver-initiated)
+      // 3. Update the driver's assigned_trip collection (where it was fetched from in DriDash)
       final String? assignedDriverId = bookingData['assignedDriver'];
-      if (assignedDriverId != null && assignedDriverId.isNotEmpty) {
-           DocumentReference driverRef = FirebaseFirestore.instance.collection('user').doc(assignedDriverId).collection('assigned_trip').doc(bookingId);
+      // The trip might have come from the assigned_trip list, so we update it here
+      if (personalDocId != null && assignedDriverId != null && assignedDriverId.isNotEmpty) {
+           DocumentReference driverRef = FirebaseFirestore.instance.collection('user').doc(assignedDriverId).collection('assigned_trip').doc(personalDocId);
            batch.update(driverRef, {'status': newStatus});
       }
 
@@ -294,7 +302,7 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
   StartTripState _getStartTripState() {
     final currentStatus = (bookingData['status']?.toUpperCase() ?? 'N/A');
     
-    if (!(currentStatus == 'APPROVED' || currentStatus == 'ONGOING')) {
+    if (!(currentStatus == 'APPROVED' || currentStatus == 'ONGOING' || currentStatus == 'ASSIGNED')) {
       return StartTripState.cannotStart;
     }
 
@@ -316,7 +324,7 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
         return StartTripState.cannotStart;
     }
 
-    // Trip is APPROVED (Outbound) or ONGOING (Return)
+    // Trip is APPROVED/ASSIGNED (Outbound) or ONGOING (Return)
     if (now.isBefore(pickupDateTime)) {
       // It's before the scheduled time
       return StartTripState.canStart;
@@ -397,7 +405,7 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
     final currentStatus = (bookingData['status']?.toUpperCase() ?? 'N/A');
     final pickupDateTime = _getPickupDateTime();
     
-    if (currentStatus != 'APPROVED' && currentStatus != 'ONGOING') return 'Status is $currentStatus. Trip must be APPROVED or ONGOING.';
+    if (currentStatus != 'APPROVED' && currentStatus != 'ONGOING' && currentStatus != 'ASSIGNED') return 'Status is $currentStatus. Trip must be APPROVED, ASSIGNED, or ONGOING.';
     if (pickupDateTime == null) return 'Error: Missing or invalid pickup date/time.';
 
     final now = DateTime.now();
@@ -441,6 +449,7 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
     );
   }
 
+  // FIX: Fetch requester details from 'user' collection
   Future<void> _fetchRequesterDetails() async {
     final userId = bookingData['userId'];
     if (userId == null || userId.toString().isEmpty) {
@@ -452,6 +461,7 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
       if (doc.exists && mounted) {
         final data = doc.data();
         setState(() {
+          // Use 'name' or 'username' if available, otherwise the document ID
           _displayRequesterName = data?['name'] ?? data?['username'] ?? doc.id;
           _requesterPhoneNumber = data?['phoneNumber']; 
         });
@@ -583,7 +593,7 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
   Widget _buildPhoneIconButton() {
     final String? requesterPhone = _requesterPhoneNumber;
     final String status = bookingData['status']?.toUpperCase() ?? 'N/A';
-    final bool canCallRequester = (status == 'APPROVED' || status == 'IN_PROGRESS');
+    final bool canCallRequester = (status == 'APPROVED' || status == 'IN_PROGRESS' || status == 'ASSIGNED' || status == 'ONGOING');
     return PopupMenuButton<CallOption>(
       onSelected: (result) => _onCallOptionSelected(context, result, requesterPhone ?? 'N/A'),
       itemBuilder: (context) => [
@@ -635,7 +645,7 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
               decoration: BoxDecoration(color: Colors.grey.shade100, borderRadius: BorderRadius.circular(6)),
               child: Text(currentStatus, style: TextStyle(color: _statusColor(currentStatus), fontSize: 12, fontWeight: FontWeight.bold)),
             ),
-            if (currentStatus == 'APPROVED' || currentStatus == 'IN_PROGRESS' || currentStatus == 'ONGOING') _buildPhoneIconButton(),
+            if (currentStatus == 'APPROVED' || currentStatus == 'IN_PROGRESS' || currentStatus == 'ONGOING' || currentStatus == 'ASSIGNED') _buildPhoneIconButton(),
           ]),
         ],
       ),
@@ -644,7 +654,7 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
   
   Widget _buildDriverActionButtons() {
     final String currentStatus = (bookingData['status']?.toUpperCase() ?? 'N/A');
-    if (currentStatus == 'APPROVED' || currentStatus == 'ONGOING') {
+    if (currentStatus == 'APPROVED' || currentStatus == 'ONGOING' || currentStatus == 'ASSIGNED') {
       final state = _getStartTripState();
       VoidCallback onPressedAction;
       Color buttonColor = kPrimaryColor;
@@ -764,7 +774,8 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 if (bookingData['approvedBy'] != null) _buildApprovedByInfoRow(bookingData['approvedBy'], approvalDateSafe),
                 _buildInfoRow('Booking ID', bookingData['bookingId']),
-                _buildInfoRow('Requester', _displayRequesterName),
+                _buildInfoRow('Requester', _displayRequesterName), // Requester Name added
+                _buildInfoRow('Requester Phone', _requesterPhoneNumber), // Requester Phone added
                 _buildInfoRow('Vehicle Type', bookingData['model']),
                 _buildInfoRow('Plate Number', bookingData['plate']),
                 _buildInfoRow('Pick-Up Date & Time', pickupDateSafe),

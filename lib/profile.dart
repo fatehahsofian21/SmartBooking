@@ -34,6 +34,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
   DateTime? _licenseExpiryDate; // Expiry date state
   String? _licenseFileName; // To show file name if not image
 
+  // State for Driver Role and Rating
+  String? _userRole; 
+  double _driverAverageRating = 0.0; // Defaults to 0.0 for new drivers/null, as requested.
+  int _totalReviews = 0; // Fetched, but now removed from display
+
   final _formKey = GlobalKey<FormState>();
   final TextEditingController _nameController = TextEditingController();
   final TextEditingController _departmentController = TextEditingController();
@@ -105,11 +110,24 @@ class _ProfileScreenState extends State<ProfileScreen> {
       final String derivedName = _displayNameFromEmail(fetchedEmail);
       final fetchedName = data?['name'] ?? derivedName; 
       final fetchedDept = data?['department'] ?? 'Bahagian Strategi dan Transformasi & ICT';
+      
+      // Fetch user role
+      final fetchedRole = data?['role']; 
 
       // Fetch license data
       final Timestamp? expiryTimestamp = data?['licenseExpiryDate'];
       final DateTime? fetchedExpiryDate = expiryTimestamp?.toDate();
       final String? fetchedLicenseName = data?['licenseFileName'];
+
+      // Fetch driver rating data
+      // Safely cast to double, defaulting to 0.0 if null or not a number (new driver)
+      final double fetchedAverageRating = (data?['averageRating'] is num) 
+          ? data!['averageRating'].toDouble() 
+          : 0.0;
+      // Fetch total reviews
+      final int fetchedTotalReviews = (data?['totalReviews'] is num) 
+          ? data!['totalReviews'].toInt() 
+          : 0;
 
 
       setState(() {
@@ -120,6 +138,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
         _userLicenseBase64 = data?['licenseImageBase64']; 
         _licenseExpiryDate = fetchedExpiryDate; 
         _licenseFileName = fetchedLicenseName;
+        // NEW STATE UPDATES
+        _userRole = fetchedRole; 
+        _driverAverageRating = fetchedAverageRating;
+        _totalReviews = fetchedTotalReviews;
       });
 
       // Update controllers for display
@@ -684,9 +706,71 @@ class _ProfileScreenState extends State<ProfileScreen> {
     );
   }
 
+  // UPDATED: Widget to display the Driver's Accumulated Rating (Stars only, NO text)
+  Widget _buildDriverRating() {
+    // Only show this section if the user role is 'driver'
+    if (_userRole != 'driver') {
+      return const SizedBox.shrink();
+    }
+    
+    // Function to build the row of stars
+    Widget buildStarRating() {
+      final int maxStars = 5;
+      final double rating = _driverAverageRating;
+      final List<Widget> stars = [];
+      
+      // Calculate full stars
+      int fullStars = rating.floor();
+      // Check for half star (if decimal is 0.25 to 0.74, show half star)
+      bool hasHalfStar = (rating - fullStars) >= 0.25 && (rating - fullStars) < 0.75;
+      // Calculate empty stars
+      int emptyStars = maxStars - fullStars - (hasHalfStar ? 1 : 0);
+      
+      // Add full stars
+      for (int i = 0; i < fullStars; i++) {
+        stars.add(const Icon(Icons.star, color: Colors.amber, size: 30));
+      }
+      // Add half star
+      if (hasHalfStar) {
+        stars.add(const Icon(Icons.star_half, color: Colors.amber, size: 30));
+      }
+      // Add empty stars
+      for (int i = 0; i < emptyStars; i++) {
+        stars.add(Icon(Icons.star_border, color: Colors.amber.shade200, size: 30));
+      }
+
+      return Row(mainAxisAlignment: MainAxisAlignment.center, children: stars);
+    }
+
+    return Padding( // Used Padding instead of Container to remove the box/shadow
+      padding: const EdgeInsets.only(bottom: 20.0), // Spacing after the rating
+      child: Center(
+        child: Column(
+          children: [
+            // Removed: Rating text
+            buildStarRating(),
+          ],
+        ),
+      ),
+    );
+  }
+
 
   @override
   Widget build(BuildContext context) {
+    // Determine the name to display in the header
+    String headerDisplayName;
+    if (_userName == 'Loading...') {
+      // If loading, show the generic 'User' or 'Driver' depending on fetched role/state
+      headerDisplayName = (_userRole != null) 
+          ? _userRole!.substring(0, 1).toUpperCase() + _userRole!.substring(1) // Capitalize role
+          : 'User'; // Fallback
+    } else {
+      // If name is fetched, just show the name.
+      headerDisplayName = _userName;
+    }
+
+
     return Scaffold(
       backgroundColor: kBackgroundColor,
       appBar: AppBar(
@@ -700,7 +784,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
               padding: const EdgeInsets.all(16.0),
               child: Column(
                 children: [
-                  // Profile Header Area (FIXED: Removed duplicate Name/Department text)
+                  // Profile Header Area (UPDATED: Name only)
                   Center(
                     child: Column(
                       children: [
@@ -709,11 +793,20 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           backgroundColor: Colors.white,
                           backgroundImage: AssetImage('assets/profile.png'), // <<< PROFILE IMAGE
                         ),
-                        const SizedBox(height: 30), // Spacing before the form
+                        const SizedBox(height: 5), // REDUCED SPACE
+                        Text(
+                          // Display Name only (no role in parentheses)
+                          headerDisplayName,
+                          style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: Colors.black87),
+                        ),
+                        const SizedBox(height: 5), // REDUCED SPACE (Spacing before the rating)
                       ],
                     ),
                   ),
                   // END Profile Header Area
+                  
+                  // Driver Rating Widget (Now just stars)
+                  _buildDriverRating(), // This widget itself has a bottom padding of 20.0
 
                   // Profile Form
                   Form(
@@ -723,6 +816,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       decoration: BoxDecoration(
                         color: Colors.white,
                         borderRadius: BorderRadius.circular(15),
+                        // FIX: Corrected typo from boxBoxShadow to boxShadow
                         boxShadow: [BoxShadow(color: Colors.grey.withOpacity(0.2), blurRadius: 10, offset: const Offset(0, 4))],
                       ),
                       child: Column(
@@ -734,8 +828,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           ),
                           const Divider(height: 25),
 
-                          // Name (Read-only)
-                          _buildInfoField(controller: _nameController, label: 'Name', isEditable: false),
+                          // Removed: Name (Read-only)
 
                           // Department (Read-only)
                           _buildInfoField(controller: _departmentController, label: 'Department', isEditable: false),
@@ -755,13 +848,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           const SizedBox(height: 20),
                           
                           // License Expiry Date (Editable with DatePicker)
-                          // FIX: Removed validator to allow saving the phone number only.
                           _buildInfoField(
                             controller: _licenseExpiryController,
                             label: 'License Expiry Date',
                             isEditable: true,
                             onTap: () => _selectExpiryDate(context), // Date Picker on tap
-                            validator: null, // VALIDATION MOVED TO _updateProfile
+                            validator: null, 
                           ),
 
                           const SizedBox(height: 20),

@@ -5,6 +5,7 @@ import 'package:intl/intl.dart';
 import 'package:smartbooking/AppBookingDetail.dart'; 
 import 'package:smartbooking/AppDash.dart'; 
 import 'package:smartbooking/approval.dart'; 
+import 'package:smartbooking/comfeed.dart'; 
 
 // --- Brand Guideline Colors (Standardized) ---
 const Color kPrimaryColor = Color(0xFF007DC5);
@@ -19,12 +20,12 @@ const Color kWarningColor = Color(0xFFFFC107);    // Amber/Warning for HOLIDAY/W
 const Color kOngoingColor = kPrimaryColor;        // Primary blue for Ongoing status
 
 // =========================================================================
-// 1. UPDATED BOOKING MODEL (FIXED FOR DOCUMENT RETRIEVAL ROBUSTNESS)
+// 1. BOOKING MODEL 
 // =========================================================================
 class Booking {
   // IDs
   final String bookingId;
-  final String userId; 
+  final String userId; // Crucial for searching the requester ID directly
 
   // Vehicle Info
   final String plate;
@@ -41,6 +42,7 @@ class Booking {
   final String returnLocation;
   final int pax;
   final String purpose;
+  final String? estimatedKm; 
   
   // Status & Logic
   final String status;
@@ -54,8 +56,12 @@ class Booking {
   final String? approvedBy;
   final dynamic approvalDateTime; 
 
-  final String? estimatedKm; 
   final String? uploadedDocumentBase64; 
+  
+  // --- ADDED FOR SEARCH/FILTERING/SORTING LOGIC ---
+  String requesterName = 'N/A';
+  String requesterDepartment = 'N/A';
+  // --- END ADDED FIELDS ---
 
   Booking({
     required this.bookingId, 
@@ -82,7 +88,6 @@ class Booking {
     this.uploadedDocumentBase64,
   });
 
-  // --- Helper: Parse Dynamic Dates ---
   DateTime? _parseDate(dynamic input) {
     if (input == null) return null;
     if (input is Timestamp) return input.toDate();
@@ -90,7 +95,6 @@ class Booking {
     return null;
   }
 
-  // --- Display Helper: Date ---
   String get displayDate {
     final dt = _parseDate(rawPickupDate);
     if (dt != null) {
@@ -99,25 +103,20 @@ class Booking {
     return 'N/A';
   }
 
-  // --- SORTING LOGIC: Determine "Recent Activity" ---
   DateTime get lastActivityDate {
-    // 1. If Approved, Rejected, or ONGOING, use the Approval/Decision Time (if available)
     if (status == 'APPROVED' || status == 'REJECTED' || status == 'ONGOING') {
       final decisionTime = _parseDate(approvalDateTime);
       if (decisionTime != null) return decisionTime;
     }
     
-    // 2. If Completed, use the Return Date (recently finished)
-    if (status == 'COMPLETED' || status == 'COMPLETE') { // Check for COMPLETE here too
+    if (status == 'COMPLETED' || status == 'COMPLETE') { 
       final returnTime = _parseDate(rawReturnDate);
       if (returnTime != null) return returnTime;
     }
 
-    // 3. Default / Pending: Use the Creation Timestamp
     return createdAt ?? DateTime(1970);
   }
 
-  // --- Factory: From Firestore Document (FIXED DOCUMENT RETRIEVAL) ---
   factory Booking.fromSnapshot(DocumentSnapshot doc) {
     final data = doc.data() as Map<String, dynamic>;
     
@@ -141,26 +140,21 @@ class Booking {
       returnLocation: data['returnLocation'] ?? 'N/A',
       pax: (data['pax'] is int) ? data['pax'] : int.tryParse(data['pax']?.toString() ?? '0') ?? 0,
       purpose: data['purpose'] ?? 'N/A',
-      status: (data['status'] as String? ?? 'PENDING').trim().toUpperCase(), // Ensure status is clean and uppercase on creation
+      status: (data['status'] as String? ?? 'PENDING').trim().toUpperCase(), 
       requireDriver: data['requireDriver'] ?? false,
       driverName: data['assignedDriver'] ?? data['driverName'],
       rejectionReason: data['rejectionReason'],
       rejectedBy: data['rejectedBy'],
-      // Standard: uploadedDocName, Fallback: uploadedDocument
       uploadedDocName: data['uploadedDocName'] ?? data['uploadedDocumentName'] ?? data['uploadedDocument'],
       approvedBy: data['approvedBy'],
       approvalDateTime: data['approvalDateTime'],
       estimatedKm: data['estimatedKm'] as String?,
-      
-      // *** FIX APPLIED HERE ***
       uploadedDocumentBase64: data['uploadedDocumentBase64'] as String? 
-                            ?? data['documentBase64'] as String? // Common alternative key
-                            ?? data['uploadedDocument'] as String?, // Fallback to old document name key
-      // *** END FIX ***
+                            ?? data['documentBase64'] as String? 
+                            ?? data['uploadedDocument'] as String?, 
     );
   }
 
-  // --- To Map: For Passing to Detail Page (Now ensures all data is included) ---
   Map<String, dynamic> toDetailMap() {
     return {
       'docId': bookingId, 
@@ -185,14 +179,13 @@ class Booking {
       'approvedBy': approvedBy,
       'approvalDateTime': approvalDateTime,
       'estimatedKm': estimatedKm,
-      // Key must be 'uploadedDocumentBase64' for the detail page to read it
       'uploadedDocumentBase64': uploadedDocumentBase64, 
     };
   }
 }
 
 // =========================================================================
-// 2. HISTORY PAGE UI (COMPLETED FILTER FIX APPLIED)
+// 2. HISTORY PAGE UI (SUPER SEARCH CACHE LOGIC & USER ID SEARCH FIX)
 // =========================================================================
 class AppHistoryPage extends StatefulWidget {
   const AppHistoryPage({super.key});
@@ -202,29 +195,59 @@ class AppHistoryPage extends StatefulWidget {
 }
 
 class _AppHistoryPageState extends State<AppHistoryPage> with SingleTickerProviderStateMixin {
-  final int _bottomNavIndex = 2;
+  
+  final int _bottomNavIndex = 2; 
   late TabController _tabController;
 
-  // FIX: Added 'ONGOING' and kept 'COMPLETED'
   final List<String> _filterCategories = ['All', 'PENDING', 'APPROVED', 'ONGOING', 'COMPLETED', 'REJECTED'];
 
-  // ** START: SEARCH FUNCTIONALITY VARIABLES **
   bool _isSearching = false;
   String _searchQuery = '';
   final TextEditingController _searchController = TextEditingController();
-  // ** END: SEARCH FUNCTIONALITY VARIABLES **
+  
+  // REQUIRED FOR SEARCHING REQUESTER NAME/DEPT
+  Map<String, Map<String, String>> _requesterCache = {}; 
+  bool _isLoadingCache = true;
 
   @override
   void initState() {
     super.initState();
     _tabController = TabController(length: _filterCategories.length, vsync: this);
 
-    // Update search query state whenever the text changes
     _searchController.addListener(() {
       setState(() {
         _searchQuery = _searchController.text.trim();
       });
     });
+    
+    _fetchRequesterCache(); 
+  }
+  
+  // REQUIRED: Fetches user details for search on name/department
+  Future<void> _fetchRequesterCache() async {
+    if (!mounted) return;
+    try {
+      final userSnapshot = await FirebaseFirestore.instance.collection('user').get();
+      final Map<String, Map<String, String>> cache = {};
+      for (var doc in userSnapshot.docs) {
+        final data = doc.data();
+        // The code now uses 'name' and 'department' if they exist, or defaults to N/A
+        cache[doc.id] = {
+          'name': data['name'] ?? 'N/A',
+          'department': data['department'] ?? 'N/A',
+        };
+      }
+      
+      if(mounted) {
+        setState(() {
+          _requesterCache = cache;
+          _isLoadingCache = false;
+        });
+      }
+    } catch (e) {
+      debugPrint("Error fetching requester cache: $e");
+      if(mounted) setState(() => _isLoadingCache = false);
+    }
   }
 
   @override
@@ -240,15 +263,16 @@ class _AppHistoryPageState extends State<AppHistoryPage> with SingleTickerProvid
       Navigator.pushReplacement(context, MaterialPageRoute(builder: (context) => const AppDash()));
     } else if (index == 1) {
       Navigator.pushReplacement(context, MaterialPageRoute(builder: (context) => const ApprovalPage()));
+    } else if (index == 3) { 
+      Navigator.pushReplacement(context, MaterialPageRoute(builder: (context) => const ComfeedPage()));
     }
   }
-
+  
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: kBackgroundColor,
       appBar: AppBar(
-        // Toggle Title based on search state (Original design kept)
         title: _isSearching
             ? TextField(
                 controller: _searchController,
@@ -256,7 +280,8 @@ class _AppHistoryPageState extends State<AppHistoryPage> with SingleTickerProvid
                 cursorColor: Colors.white,
                 autofocus: true,
                 decoration: const InputDecoration(
-                  hintText: 'Insert Booking ID...', // User request
+                  // Hint reflects the super search capability
+                  hintText: 'Search Requester ID, Name, Plate, Location...', 
                   hintStyle: TextStyle(color: Colors.white70, fontStyle: FontStyle.italic),
                   border: InputBorder.none,
                 ),
@@ -270,7 +295,6 @@ class _AppHistoryPageState extends State<AppHistoryPage> with SingleTickerProvid
         foregroundColor: Colors.white,
         elevation: 0,
         
-        // Custom Leading Icon (Original design icon used when not searching)
         leading: IconButton(
           icon: Icon(
             _isSearching ? Icons.arrow_back : Icons.arrow_back_ios_new_rounded, 
@@ -278,32 +302,29 @@ class _AppHistoryPageState extends State<AppHistoryPage> with SingleTickerProvid
           ),
           onPressed: () {
             if (_isSearching) {
-              // Exit search mode
               setState(() {
                 _isSearching = false;
                 _searchController.clear();
                 _searchQuery = '';
+                FocusScope.of(context).unfocus(); 
               });
             } else {
-              // Original back navigation
               Navigator.pushReplacement(context, MaterialPageRoute(builder: (context) => const AppDash()));
             }
           },
         ),
 
-        // Search icon action on the top right
         actions: [
           IconButton(
             icon: Icon(_isSearching ? Icons.close : Icons.search),
             onPressed: () {
               setState(() {
                 if (_isSearching) {
-                  // Cancel search
                   _searchController.clear();
                   _searchQuery = '';
                   _isSearching = false;
+                  FocusScope.of(context).unfocus(); 
                 } else {
-                  // Start search mode
                   _isSearching = true;
                 }
               });
@@ -311,7 +332,7 @@ class _AppHistoryPageState extends State<AppHistoryPage> with SingleTickerProvid
           ),
         ],
 
-        bottom: TabBar( // Original TabBar design
+        bottom: TabBar( 
           controller: _tabController,
           isScrollable: true,
           labelColor: Colors.white,
@@ -327,62 +348,93 @@ class _AppHistoryPageState extends State<AppHistoryPage> with SingleTickerProvid
           if (snapshot.hasError) {
             return Center(child: Text('Error: ${snapshot.error}'));
           }
-          if (snapshot.connectionState == ConnectionState.waiting) {
-            return const Center(child: CircularProgressIndicator());
+          if (snapshot.connectionState == ConnectionState.waiting || _isLoadingCache) {
+            return const Center(child: CircularProgressIndicator(color: kPrimaryColor));
           }
 
           final docs = snapshot.data?.docs ?? [];
           List<Booking> allBookings = docs.map((doc) => Booking.fromSnapshot(doc)).toList();
-
-          // ** Apply Search Filter: ONLY DISPLAY MATCHING BOOKINGS **
-          final currentSearchQuery = _searchQuery; // Capture for use in filtering
-          if (currentSearchQuery.isNotEmpty) {
-            allBookings = allBookings.where((b) => 
-              b.bookingId.toLowerCase().contains(currentSearchQuery.toLowerCase())
-            ).toList();
+          
+          // 1. Populate Booking objects with cached Requester/Department data for search 
+          for (var booking in allBookings) {
+            final userData = _requesterCache[booking.userId];
+            if (userData != null) {
+              booking.requesterName = userData['name'] ?? 'N/A';
+              booking.requesterDepartment = userData['department'] ?? 'N/A';
+            }
           }
-          // ** End Search Filter **
+
+          // ** 2. SUPER SEARCH FILTER LOGIC (FIXED TO EXPLICITLY CHECK USER ID) **
+          final currentSearchQuery = _searchQuery; 
+          if (currentSearchQuery.isNotEmpty) {
+            final queryLower = currentSearchQuery.toLowerCase();
+            allBookings = allBookings.where((b) {
+              return b.bookingId.toLowerCase().contains(queryLower) ||
+                     b.plate.toLowerCase().contains(queryLower) ||
+                     b.model.toLowerCase().contains(queryLower) ||
+                     b.destination.toLowerCase().contains(queryLower) ||
+                     b.pickupLocation.toLowerCase().contains(queryLower) || 
+                     b.returnLocation.toLowerCase().contains(queryLower) || 
+                     b.estimatedKm?.toLowerCase().contains(queryLower) == true ||
+                     b.purpose.toLowerCase().contains(queryLower) ||
+                     // *** FIXED: Explicitly check Requester's Firebase UID (userId) ***
+                     b.userId.toLowerCase().contains(queryLower) ||
+                     // Check Name/Dept (will only work if the fields exist in Firestore)
+                     b.requesterName.toLowerCase().contains(queryLower) || 
+                     b.requesterDepartment.toLowerCase().contains(queryLower); 
+            }).toList();
+          }
+          // ** END: SUPER SEARCH FILTER LOGIC **
 
           return TabBarView(
             controller: _tabController,
             children: _filterCategories.map((status) {
               
-              // 1. Filter by Status Tab (applied to the search-filtered list)
+              // 3. Filter by Status Tab
               List<Booking> filteredList;
               if (status == 'All') {
                 filteredList = allBookings;
               } 
-              // FIX: Explicitly check for both 'COMPLETED' and 'COMPLETE' when filtering the COMPLETED tab.
               else if (status == 'COMPLETED') { 
                  filteredList = allBookings.where((b) => 
                      b.status == 'COMPLETED' || b.status == 'COMPLETE'
                  ).toList();
               }
               else {
-                // For all other singular statuses (PENDING, APPROVED, ONGOING, REJECTED)
-                // b.status is already cleaned and uppercased in the Booking factory
                 filteredList = allBookings.where((b) => b.status == status).toList();
               }
 
-              // 2. Sort Logic: Perfect match first, then by Recency
+              // 4. SUPER SEARCH SORTING LOGIC (Match on top)
+              bool isExactMatch(Booking b, String queryLower) {
+                return b.bookingId.toLowerCase() == queryLower ||
+                       b.plate.toLowerCase() == queryLower ||
+                       b.model.toLowerCase() == queryLower ||
+                       b.destination.toLowerCase() == queryLower ||
+                       b.pickupLocation.toLowerCase() == queryLower ||
+                       b.returnLocation.toLowerCase() == queryLower ||
+                       b.purpose.toLowerCase() == queryLower ||
+                       b.userId.toLowerCase() == queryLower || // Check Exact Match on User ID
+                       b.requesterName.toLowerCase() == queryLower ||
+                       b.requesterDepartment.toLowerCase() == queryLower;
+              }
+
               filteredList.sort((a, b) {
-                // Priority 1: Exact match to the top
+                // Priority 1: Exact match to the top in ANY searchable field
                 if (currentSearchQuery.isNotEmpty) {
                     final queryLower = currentSearchQuery.toLowerCase();
-                    bool isAExactMatch = a.bookingId.toLowerCase() == queryLower;
-                    bool isBExactMatch = b.bookingId.toLowerCase() == queryLower;
+                    bool isAExactMatch = isExactMatch(a, queryLower);
+                    bool isBExactMatch = isExactMatch(b, queryLower);
                     
                     if (isAExactMatch && !isBExactMatch) return -1;
                     if (!isAExactMatch && isBExactMatch) return 1;
                 }
-
+                
                 // Priority 2: Recency fallback
                 DateTime dateA = a.lastActivityDate;
                 DateTime dateB = b.lastActivityDate;
-                return dateB.compareTo(dateA);
+                return dateB.compareTo(dateA); 
               });
 
-              // Pass the current search query to the list widget for highlighting
               return _BookingList(
                 bookings: filteredList, 
                 searchQuery: currentSearchQuery, // Pass query for highlighting
@@ -391,7 +443,7 @@ class _AppHistoryPageState extends State<AppHistoryPage> with SingleTickerProvid
           );
         },
       ),
-      bottomNavigationBar: BottomNavigationBar( // Original BottomNavigationBar design
+      bottomNavigationBar: BottomNavigationBar( 
         currentIndex: _bottomNavIndex,
         onTap: _onBottomNavTapped,
         backgroundColor: kPrimaryColor,
@@ -402,6 +454,7 @@ class _AppHistoryPageState extends State<AppHistoryPage> with SingleTickerProvid
           BottomNavigationBarItem(icon: Icon(Icons.home_rounded), label: 'Home'),
           BottomNavigationBarItem(icon: Icon(Icons.list_alt_rounded), label: 'List Booking'),
           BottomNavigationBarItem(icon: Icon(Icons.history_rounded), label: 'History'),
+          BottomNavigationBarItem(icon: Icon(Icons.feedback_rounded), label: 'Feedback'),
         ],
       ),
     );
@@ -409,14 +462,14 @@ class _AppHistoryPageState extends State<AppHistoryPage> with SingleTickerProvid
 }
 
 // =========================================================================
-// 3. WIDGETS
+// 3. WIDGETS (MINIMAL CARD VIEW: ID, DATE, DESTINATION)
 // =========================================================================
 
 class _BookingList extends StatelessWidget {
   final List<Booking> bookings;
-  final String searchQuery; // New parameter
+  final String searchQuery; 
   
-  const _BookingList({required this.bookings, this.searchQuery = ''}); // Added default value
+  const _BookingList({required this.bookings, this.searchQuery = ''}); 
 
   @override
   Widget build(BuildContext context) {
@@ -429,7 +482,7 @@ class _BookingList extends StatelessWidget {
             const SizedBox(height: 16),
             Text(
               searchQuery.isNotEmpty 
-                ? 'No bookings found for ID: "$searchQuery"'
+                ? 'No bookings found for: "$searchQuery"'
                 : 'No bookings found', 
               style: const TextStyle(fontSize: 16, color: Colors.grey)
             ),
@@ -451,16 +504,14 @@ class _BookingList extends StatelessWidget {
   }
 }
 
-// --- HISTORY CARD: COLOR FIX APPLIED ---
+// --- HISTORY CARD: MINIMAL VIEW with Highlighting on visible fields ---
 class _HistoryCard extends StatelessWidget {
   final Booking booking;
-  final String searchQuery; // New parameter
+  final String searchQuery; 
   
-  const _HistoryCard({required this.booking, required this.searchQuery}); // Updated constructor
+  const _HistoryCard({required this.booking, required this.searchQuery}); 
 
-  // *** STANDARDIZED STATUS COLOR LOGIC (NOW ROBUSTLY TRIMS/UPPERCASES, INCLUDES ONGOING) ***
   Color _getStatusColor(String status) {
-    // FIX: Trim whitespace and convert to uppercase for robust matching
     final String cleanStatus = status.trim().toUpperCase();
     
     switch (cleanStatus) {
@@ -478,102 +529,93 @@ class _HistoryCard extends StatelessWidget {
   Color _getStatusBgColor(String status) {
     return _getStatusColor(status).withOpacity(0.1);
   }
-  // *** END STANDARDIZED STATUS COLOR LOGIC ***
 
-  // ** NEW HELPER: Build RichText with Highlighting **
-  Widget _buildHighlightedText(String fullText, String highlightText) {
-    if (highlightText.isEmpty) {
-      return Text(
-        fullText,
-        style: const TextStyle(
-          fontWeight: FontWeight.bold,
-          fontSize: 16,
-          color: Colors.black87
-        ),
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-      );
+  // ** GENERIC HELPER: Builds Row with Icon and RichText (Highlights if match found in fullText) **
+  Widget _buildGenericHighlightedText(String fullText, String highlightText, {TextStyle? defaultStyle, IconData? icon}) {
+    defaultStyle = defaultStyle ?? const TextStyle(fontSize: 15, color: Colors.black87);
+    
+    // 1. Check if highlighting is needed for this specific field
+    // Note: The logic here is fine. If the user searches by hidden Requester ID, this only highlights 
+    // the Booking ID/Destination IF they also contain the same characters.
+    if (highlightText.isEmpty || !fullText.toLowerCase().contains(highlightText.toLowerCase())) {
+        // No match in this specific field or no search query: just display the text
+        return Row(
+            children: [
+                if (icon != null) ...[
+                    Icon(icon, size: 20, color: Colors.grey),
+                    const SizedBox(width: 10),
+                ],
+                Expanded(
+                    child: Text(
+                        fullText,
+                        style: defaultStyle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                    ),
+                ),
+            ],
+        );
     }
 
+    // 2. Build RichText with highlighting
     final String baseText = fullText;
     final String target = highlightText;
     final targetLower = target.toLowerCase();
     
-    // Split the full string by the match (case-insensitive)
     List<TextSpan> spans = [];
-    int start = 0;
+    int current = 0;
     
-    // Search only in the booking ID part, not the 'Booking Id: ' prefix
-    final idStartIndex = baseText.indexOf(booking.bookingId); 
-    final idPart = booking.bookingId;
-    
-    if (idStartIndex == -1) {
-        // Fallback if ID structure is unexpected
-        return Text(
-            baseText, 
-            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Colors.black87),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-        );
-    }
-    
-    // Add the prefix 'Booking Id: '
-    if (idStartIndex > 0) {
-      spans.add(TextSpan(
-        text: baseText.substring(0, idStartIndex), 
-        style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.black87)
-      ));
-    }
-    
-    // Process the actual booking ID for highlights
-    int currentIdIndex = 0;
-    final idLower = idPart.toLowerCase();
-    
-    while (currentIdIndex < idPart.length) {
-      final matchIndex = idLower.indexOf(targetLower, currentIdIndex);
+    while (current < baseText.length) {
+      final matchIndex = baseText.toLowerCase().indexOf(targetLower, current);
       
       if (matchIndex == -1) {
-        // No more matches, add remaining text
         spans.add(TextSpan(
-          text: idPart.substring(currentIdIndex),
-          style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.black87)
+          text: baseText.substring(current),
+          style: defaultStyle
         ));
         break;
       }
 
-      // Add text before the match
-      if (matchIndex > currentIdIndex) {
+      if (matchIndex > current) {
         spans.add(TextSpan(
-          text: idPart.substring(currentIdIndex, matchIndex),
-          style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.black87)
+          text: baseText.substring(current, matchIndex),
+          style: defaultStyle
         ));
       }
 
-      // Add the highlighted text
       final matchEnd = matchIndex + target.length;
       spans.add(TextSpan(
-        text: idPart.substring(matchIndex, matchEnd),
-        style: const TextStyle(
+        text: baseText.substring(matchIndex, matchEnd),
+        style: defaultStyle.copyWith(
           fontWeight: FontWeight.w900,
-          fontSize: 16,
-          backgroundColor: Color(0xFFFFFF00), // Yellow Highlight
-          color: Colors.black, // Ensure text is black on yellow
+          backgroundColor: const Color(0xFFFFFF00), // Yellow Highlight
+          color: Colors.black, 
         ),
       ));
       
-      currentIdIndex = matchEnd;
+      current = matchEnd;
     }
-
-    return RichText(
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-      text: TextSpan(
-        style: const TextStyle(fontSize: 16, color: Colors.black87),
-        children: spans,
-      ),
+    
+    // Wrap RichText in a Row with the optional icon
+    return Row(
+        children: [
+            if (icon != null) ...[
+                Icon(icon, size: 20, color: Colors.grey),
+                const SizedBox(width: 10),
+            ],
+            Expanded(
+                child: RichText(
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    text: TextSpan(
+                        style: defaultStyle,
+                        children: spans,
+                    ),
+                ),
+            ),
+        ],
     );
   }
-  // ** END NEW HELPER **
 
   @override
   Widget build(BuildContext context) {
@@ -597,14 +639,15 @@ class _HistoryCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // --- TOP ROW: Booking ID - NOW WITH HIGHLIGHTING ---
+            // --- 1. Booking ID (Highlighted if matches) ---
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Expanded(
-                  child: _buildHighlightedText(
+                  child: _buildGenericHighlightedText( 
                     "Booking Id: ${booking.bookingId}",
-                    searchQuery, // Use the current search query for highlighting
+                    searchQuery, 
+                    defaultStyle: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Colors.black87)
                   ),
                 ),
                 const SizedBox(width: 8),
@@ -616,7 +659,7 @@ class _HistoryCard extends StatelessWidget {
                     border: Border.all(color: statusColor.withOpacity(0.3))
                   ),
                   child: Text(
-                    booking.status, // e.g. "PENDING", "APPROVED"
+                    booking.status, 
                     style: TextStyle(
                       color: statusColor, 
                       fontWeight: FontWeight.bold, 
@@ -631,27 +674,7 @@ class _HistoryCard extends StatelessWidget {
             const Divider(height: 1, color: Colors.black12),
             const SizedBox(height: 12),
 
-            // --- TYPE OF CAR (PLATE) - NO CHANGE ---
-            Row(
-              children: [
-                const Icon(Icons.directions_car_filled, size: 20, color: Colors.grey),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    "${booking.model} (${booking.plate})",
-                    style: const TextStyle(
-                      fontWeight: FontWeight.w600, 
-                      fontSize: 15, 
-                      color: Colors.black87
-                    ),
-                  ),
-                ),
-              ],
-            ),
-
-            const SizedBox(height: 8),
-
-            // --- DATE OF PICKUP - NO CHANGE ---
+            // --- 2. DATE (No highlighting, pure display) ---
             Row(
               children: [
                 const Icon(Icons.calendar_month_rounded, size: 20, color: Colors.grey),
@@ -669,9 +692,23 @@ class _HistoryCard extends StatelessWidget {
               ],
             ),
 
+            const SizedBox(height: 8),
+
+            // --- 3. DESTINATION (Highlighted if matches) ---
+            _buildGenericHighlightedText(
+              booking.destination,
+              searchQuery,
+              icon: Icons.location_on_rounded, 
+              defaultStyle: const TextStyle(
+                fontWeight: FontWeight.w600, 
+                fontSize: 15, 
+                color: Colors.black87
+              ),
+            ),
+            
             const SizedBox(height: 16),
             
-            // --- ACTION BUTTON - NO CHANGE ---
+            // --- ACTION BUTTON ---
             SizedBox(
               width: double.infinity, 
               child: ElevatedButton(
@@ -682,6 +719,7 @@ class _HistoryCard extends StatelessWidget {
                       builder: (context) => AppBookingDetailPage(
                         bookingDetails: booking.toDetailMap(), 
                         sourcePage: 'history',
+                        searchQuery: searchQuery, // IMPORTANT: Passing search query for detail page highlighting
                       ),
                     ),
                   );

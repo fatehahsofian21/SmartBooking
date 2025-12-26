@@ -77,13 +77,12 @@ const Color kPrimaryDarkColor = Color.fromARGB(255, 24, 42, 94);
 const Color kBorder = Color(0xFFCFD6DE);
 const Color kCompletedColor = Color(0xFF28a745);
 
-// FIX: Applied fix to handle both 'COMPLETE' (as seen in image) and 'COMPLETED'
 Color _statusColor(String? status) {
   switch (status?.toUpperCase()) {
     case 'PENDING': return kPending;
     case 'ONGOING': return kPrimaryColor;
     case 'APPROVED': return kApprovedColor;
-    case 'COMPLETE': // FIX APPLIED HERE
+    case 'COMPLETE': 
     case 'COMPLETED': return kCompletedColor; 
     case 'REJECTED': return kRejectColor;
     case 'HOLIDAY': return kWarning;
@@ -102,11 +101,9 @@ class AppActions {
   static const String adminPhoneNumber = '0322221111';
 
   static Future<void> callNumber(String phoneNumber) async {
-    // Ensures only digits and '+' are kept, handling common formats
     final String cleanNumber = phoneNumber.replaceAll(RegExp(r'[^0-9+]'), ''); 
     final Uri launchUri = Uri(scheme: 'tel', path: cleanNumber);
     
-    // The tel scheme navigates to the phone log and pastes the number
     if (await canLaunchUrl(launchUri)) {
       await launchUrl(launchUri);
     } else {
@@ -122,19 +119,21 @@ class AppActions {
 enum DocumentType { image, pdf, other, none }
 
 // =========================================================
-// 2. MAIN PAGE: AppBookingDetailPage
+// 2. MAIN PAGE: AppBookingDetailPage (MODIFIED)
 // =========================================================
 
 class AppBookingDetailPage extends StatefulWidget {
   final Map<String, dynamic> bookingDetails;
   final String? sourcePage;
   final String userRole;
+  final String searchQuery; // <<< ADDED SEARCH QUERY >>>
 
   const AppBookingDetailPage({
     super.key,
     required this.bookingDetails,
     this.sourcePage,
     this.userRole = 'approver', 
+    this.searchQuery = '', // <<< ADDED DEFAULT VALUE >>>
   });
 
   @override
@@ -144,6 +143,7 @@ class AppBookingDetailPage extends StatefulWidget {
 class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
   late final Map<String, dynamic> bookingData;
   
+  // These are required to be stateful because they load asynchronously
   String _requesterDisplayName = 'Loading...';
   String _requesterDepartment = 'Loading...';
   String? _requesterPhoneNumber; 
@@ -157,7 +157,6 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
   ];
 
   
-  // ADDED dynamic driver list and loading state
   List<Map<String, String>> _availableDrivers = [];
   bool _isLoadingDrivers = true;
 
@@ -166,16 +165,14 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
     super.initState();
     _parseBookingData();
     _fetchRequesterDetails();
-    _fetchAvailableDrivers(); // ADDED: Fetch drivers
+    _fetchAvailableDrivers(); 
   }
 
-  // ADDED: Method to fetch drivers from Firestore
   Future<void> _fetchAvailableDrivers() async {
     if (!mounted) return;
     try {
       final QuerySnapshot driverSnapshot = await FirebaseFirestore.instance
           .collection('user')
-          // Query for users with role 'driver' or 'driver_a'
           .where('role', whereIn: ['driver', 'driver_a']) 
           .get();
 
@@ -184,7 +181,6 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
         final data = doc.data() as Map<String, dynamic>;
         drivers.add({
           'id': doc.id,
-          // Use 'name' field for display, fall back to a shortened ID
           'name': data['name'] ?? 'Driver ${doc.id.substring(0, 6)}', 
         });
       }
@@ -288,10 +284,13 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
       'uploadedDocumentBase64': raw['uploadedDocumentBase64'], 
       
       'status': resolvedStatus,
-      'driverName': raw['assignedDriver'] ?? (isApprovedOrAssigned ? 'N/A' : null),
+      // driverName can be an ID, a name, or 'No Driver'/null
+      'driverName': raw['assignedDriver'] ?? (isApprovedOrAssigned ? 'N/A' : null), 
       'rejectionReason': raw['rejectionReason'],
       'approvedBy': raw['approvedBy'] ?? (isApprovedOrAssigned ? 'N/A' : null),
       'approvalDateTime': formatDate(raw['approvalDateTime']),
+      'vehicleChangeReason': raw['vehicleChangeReason'], // Added for completeness
+      'noDriverReason': raw['noDriverReason'], // Added for completeness
     };
   }
 
@@ -303,7 +302,6 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
       if (number != null && number.isNotEmpty) {
         AppActions.callNumber(number);
       } else {
-        // Show an error message if the number is not available
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
           content: Text('Requester did not insert a phone number yet.'),
           backgroundColor: kWarning,
@@ -312,10 +310,6 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
     }
   }
   
-  // =========================================================
-  // LOGIC: DOCUMENT ACTIONS (Download functionality fixed)
-  // =========================================================
-
   DocumentType _getDocumentType(String? docName) {
     if (docName == null || docName.isEmpty || docName == 'N/A') return DocumentType.none;
     final name = docName.toLowerCase();
@@ -326,9 +320,8 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
     return DocumentType.other;
   }
   
-  // FIX: Implements download from Base64 data for both web and mobile
   Future<void> _downloadDocumentDirectly(BuildContext context, String docName, String? base64Data) async {
-    Navigator.of(context).pop(); // Close the dialog
+    Navigator.of(context).pop(); 
     
     if (base64Data == null || base64Data.isEmpty) {
        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Error: Document data is missing for download.')));
@@ -346,13 +339,11 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
 
     try {
       if (kIsWeb) {
-        // Web platform: Use a data URI with url_launcher (simplest cross-platform method)
         final String mimeType = base64Data.split(':').first.replaceAll('data:', '');
         final href = 'data:$mimeType;base64,$cleanedBase64Data';
         
         final Uri launchUri = Uri.parse(href);
         if (await canLaunchUrl(launchUri)) {
-          // Launch mode is set to externalApplication to prompt browser download/view
           await launchUrl(launchUri, mode: LaunchMode.externalApplication); 
           ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Download for $docName initiated in browser.')));
         } else {
@@ -360,13 +351,11 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
         }
         
       } else {
-        // Mobile/Desktop platform: Save to the temporary directory and prompt share
         final directory = await getTemporaryDirectory();
         final filePath = '${directory.path}/$docName';
         final file = File(filePath);
         await file.writeAsBytes(bytes);
 
-        // Use share_plus to open the file and let the user save/share it permanently
         await Share.shareXFiles(
           [XFile(filePath)],
           text: 'Sharing document: $docName',
@@ -386,7 +375,6 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
     }
   }
 
-  // Pop-up dialog to show document content (image preview) or options (PDF/other)
   Future<void> _showDocumentContentDialog(BuildContext context, String docName, String? base64Data) async {
     final docType = _getDocumentType(docName);
     
@@ -431,13 +419,11 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
             child: contentWidget,
           ),
           actions: [
-            // Exit Button (Requested: next to download)
             TextButton(
               onPressed: () => Navigator.pop(dialogContext),
               child: const Text('Exit'),
             ),
             
-            // Download Button (Requested)
             TextButton.icon(
               icon: const Icon(Icons.download, color: kApprovedColor),
               label: const Text('Download'),
@@ -448,11 +434,6 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
       },
     );
   }
-
-
-  // =========================================================
-  // LOGIC: APPROVAL / REJECTION DIALOGS (FIXES CONFIRMED)
-  // =========================================================
 
   Future<void> _showRejectDialog() async {
     final TextEditingController reasonController = TextEditingController();
@@ -492,7 +473,6 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
 
                     if (userId.isEmpty) throw "User ID missing";
                     
-                    // Fields for update
                     Map<String, dynamic> rejectUpdateData = {
                           'status': 'REJECTED',
                           'rejectionReason': reasonController.text,
@@ -500,7 +480,6 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                           'rejectionDateTime': FieldValue.serverTimestamp(),
                     };
 
-                    // 1. Update the original user booking
                     await FirebaseFirestore.instance
                         .collection('user')
                         .doc(userId)
@@ -508,10 +487,9 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                         .doc(bookingId)
                         .update(rejectUpdateData);
                     
-                    // 2. Update the document in the central approval_status collection (CONFIRMED FIX)
                     await FirebaseFirestore.instance
                         .collection('approval_status')
-                        .doc(bookingId) // Assuming bookingId is the Doc ID
+                        .doc(bookingId) 
                         .update(rejectUpdateData);
 
                     if (mounted) {
@@ -535,7 +513,6 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
   }
 
   Future<void> _showApproveDialog() async {
-    // FIX START: Declare requireDriver
     final bool requireDriver = bookingData['requireDriver'] == true;
     
     if (requireDriver && _isLoadingDrivers) {
@@ -615,7 +592,6 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                         
                       const SizedBox(height: 20),
                       
-                      // FIX START: Conditional rendering of Driver Selection
                       if (requireDriver) ...[
                         // --- Driver Selection (Updated to use _availableDrivers) ---
                         DropdownButtonFormField<String>(
@@ -629,7 +605,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                           items: [
                             ..._availableDrivers.map((d) => DropdownMenuItem(
                                 value: d['id'], 
-                                child: Text('${d['name']} (${d['id']!.substring(0, 6)}...)', overflow: TextOverflow.ellipsis, maxLines: 1) // Display name and short ID
+                                child: Text('${d['name']} (${d['id']!.substring(0, 6)}...)', overflow: TextOverflow.ellipsis, maxLines: 1) 
                             )),
                             const DropdownMenuItem(value: 'NO_DRIVER', child: Text('No Driver')),
                           ],
@@ -652,7 +628,6 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                           ),
                         ],
                       ],
-                      // FIX END: Conditional rendering of Driver Selection
                     ],
                   ),
                 ),
@@ -665,14 +640,9 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                 ElevatedButton(
                   style: ElevatedButton.styleFrom(backgroundColor: kApprovedColor),
                   onPressed: () async {
-                    // Skip driver validation if driver is not required, otherwise validate everything
                     bool shouldProceed = formKey.currentState!.validate();
                     
                     if (!requireDriver) {
-                      // If no driver is required, only vehicle selection must be valid.
-                      // Since selectedDriverId is null, we need to manually check vehicle/reason validation here 
-                      // if we were not using a global key, but since we are, formKey.currentState!.validate() is sufficient 
-                      // as the driver validator is conditionally hidden.
                       if(formKey.currentState!.validate()){ 
                          shouldProceed = true; 
                       } else {
@@ -689,7 +659,6 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
 
                         if (userId.isEmpty) throw "User ID missing";
                         
-                        // FIX START: Adjusted logic for driver assignment based on requireDriver flag
                         String assignedDriverValue;
                         bool isDriverAssigned = false; 
 
@@ -698,16 +667,14 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                         } else if (selectedDriverId == 'NO_DRIVER') {
                            assignedDriverValue = 'No Driver';
                         } else {
-                           // Driver is required and a driver is selected
                            assignedDriverValue = selectedDriverId!;
                            isDriverAssigned = true;
                         }
                         
-                        // FIX: Always set the main booking status to 'APPROVED'
                         const String finalStatus = 'APPROVED';
 
                         Map<String, dynamic> updateData = {
-                          'status': finalStatus, // FIXED: Now always 'APPROVED'
+                          'status': finalStatus, 
                           'vehiclePlate': vehicleObj['plate'],
                           'vehicleModel': vehicleObj['model'],
                           'approvedBy': FirebaseAuth.instance.currentUser?.uid ?? 'Admin',
@@ -719,17 +686,12 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                             updateData['vehicleChangeReason'] = carChangeReasonController.text;
                         }
                         
-                        // Handle noDriverReason field cleanup/set
                         if (requireDriver && selectedDriverId == 'NO_DRIVER') {
                             updateData['noDriverReason'] = noDriverReasonController.text;
                         } else {
-                             // Delete if driver is assigned OR not required
                              updateData['noDriverReason'] = FieldValue.delete();
                         }
-                        // FIX END: Adjusted logic for driver assignment based on requireDriver flag
 
-
-                        // 1. Update the original user booking
                         await FirebaseFirestore.instance
                             .collection('user')
                             .doc(userId)
@@ -737,18 +699,14 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                             .doc(bookingId)
                             .update(updateData);
 
-                        // 2. Update the document in the central approval_status collection (CONFIRMED FIX)
                         await FirebaseFirestore.instance
                             .collection('approval_status')
-                            .doc(bookingId) // Assuming bookingId is the Doc ID
+                            .doc(bookingId) 
                             .update(updateData); 
                             
-                        // 3. Create document in the driver's assigned_trip subcollection 
                         if (isDriverAssigned) {
-                            // 3a. Create a base map from the original details and remove non-Firestore-safe fields
                             Map<String, dynamic> assignedTripData = Map.from(widget.bookingDetails);
                             
-                            // *** CORE FIX APPLIED HERE: Remove fields added by _convertBookingDocToMap in AppDash/ApprovalPage ***
                             assignedTripData.remove('icon');
                             assignedTripData.remove('title');
                             assignedTripData.remove('subtitle1');
@@ -761,26 +719,21 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                             assignedTripData.remove('returnDate');
                             assignedTripData.remove('pickupDateTimeObject'); 
                             
-                            // 3b. Apply the approval/assignment updates, but filter out FieldValue.delete()
                             Map<String, dynamic> updatesForDriver = Map.from(updateData);
                             updatesForDriver.removeWhere((key, value) => value == FieldValue.delete());
 
-                            // 3c. Merge the filtered updates
                             assignedTripData.addAll(updatesForDriver);
                             
-                            // 3d. Ensure the status for the driver is explicitly APPROVED
                             assignedTripData['status'] = 'APPROVED'; 
                             assignedTripData['bookingId'] = bookingId; 
                             
                             await FirebaseFirestore.instance
                                 .collection('user')
-                                .doc(assignedDriverValue) // Use assignedDriverValue which holds the driver ID
+                                .doc(assignedDriverValue) 
                                 .collection('assigned_trip')
                                 .doc(bookingId) 
                                 .set(assignedTripData); 
                         }
-                        // END OF LOGIC
-
 
                         if (mounted) {
                           Navigator.pop(dialogContext);
@@ -817,7 +770,6 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
           TextButton(
             onPressed: () {
               Navigator.pop(dialogContext);
-              // Pop the detail page, returning to the list (AppDash/ApprovalPage)
               Navigator.pop(context); 
             },
             child: const Text('OK'),
@@ -827,6 +779,61 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
     );
   }
 
+  // ** NEW HELPER: Build RichText with Highlighting for any String in the Detail Page **
+  Widget _buildDetailHighlightedText(String fullText, String highlightText, {TextStyle? valueStyle}) {
+    valueStyle = valueStyle ?? const TextStyle(fontSize: 16, color: Color(0xFF2E3A59));
+    
+    // Quick exit if no search or no match
+    if (highlightText.isEmpty || !fullText.toLowerCase().contains(highlightText.toLowerCase())) {
+      return Text(fullText, style: valueStyle);
+    }
+
+    final String baseText = fullText;
+    final String target = highlightText;
+    final targetLower = target.toLowerCase();
+    
+    List<TextSpan> spans = [];
+    int current = 0;
+    
+    while (current < baseText.length) {
+      final matchIndex = baseText.toLowerCase().indexOf(targetLower, current);
+      
+      if (matchIndex == -1) {
+        spans.add(TextSpan(
+          text: baseText.substring(current),
+          style: valueStyle
+        ));
+        break;
+      }
+
+      if (matchIndex > current) {
+        spans.add(TextSpan(
+          text: baseText.substring(current, matchIndex),
+          style: valueStyle
+        ));
+      }
+
+      final matchEnd = matchIndex + target.length;
+      spans.add(TextSpan(
+        text: baseText.substring(matchIndex, matchEnd),
+        style: valueStyle.copyWith(
+          fontWeight: FontWeight.w900,
+          backgroundColor: const Color(0xFFFFFF00), // Yellow Highlight
+          color: Colors.black, 
+        ),
+      ));
+      
+      current = matchEnd;
+    }
+
+    return RichText(
+      text: TextSpan(
+        style: valueStyle,
+        children: spans,
+      ),
+    );
+  }
+  // ** END NEW HELPER **
 
   @override
   Widget build(BuildContext context) {
@@ -849,14 +856,12 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
         ),
         title: const Text('Booking Details', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
         actions: [
-            // RESTORED: Calendar icon now opens the SuperCalendarDialogWidget
             IconButton(
               icon: const Icon(Icons.calendar_month_outlined, color: Colors.white),
               onPressed: () => showDialog(
                 context: context,
                 builder: (context) => const Dialog(
                   insetPadding: EdgeInsets.all(16),
-                  // Using the SuperCalendarDialogWidget here
                   child: SuperCalendarDialogWidget(), 
                 ),
               ),
@@ -891,12 +896,16 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                     if (showApprovalInfo) 
                       _buildApprovedByInfoRow(bookingData['approvedBy'], bookingData['approvalDateTime']),
                     
-                    _buildInfoRow('Booking ID', bookingData['bookingId']),
-                    _buildInfoRow('Requester', _requesterDisplayName),
-                    _buildInfoRow('Department', _requesterDepartment),
-
-                    _buildEditableInfoRow('Vehicle Type (Plate Number)', bookingData['model'], bookingData['plate']),
+                    // --- HIGHLIGHTABLE FIELDS (ALL SEARCHABLE FIELDS) ---
+                    _buildHighlightableDetailRow('Booking ID', bookingData['bookingId']),
                     
+                    // Fields loaded async
+                    _buildHighlightableDetailRow('Requester', _requesterDisplayName),
+                    _buildHighlightableDetailRow('Department', _requesterDepartment),
+
+                    _buildHighlightableDetailRow('Vehicle Type (Plate Number)', '${bookingData['model']} (${bookingData['plate']})'),
+                    
+                    // Date/Time are not typically searched, but keeping logic standard
                     _buildInfoRow('Pick-Up Date & Time', bookingData['pickupDate']),
                     _buildInfoRow('Return Date & Time', bookingData['returnDate']),
                     
@@ -904,21 +913,28 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
 
                     _buildInfoRow('Require Driver', (bookingData['requireDriver'] == true) ? 'Yes' : 'No'),
                     
-                    _buildInfoRow('Destination', bookingData['destination']),
-                    _buildInfoRow('Pick-Up Location', bookingData['pickupLocation']),
-                    _buildInfoRow('Return Location', bookingData['returnLocation']),
+                    // Locations and Purpose
+                    _buildHighlightableDetailRow('Destination', bookingData['destination']),
+                    _buildHighlightableDetailRow('Pick-Up Location', bookingData['pickupLocation']),
+                    _buildHighlightableDetailRow('Return Location', bookingData['returnLocation']),
                     
-                    _buildInfoRow('Estimated KM', bookingData['estimatedKm']), 
+                    _buildHighlightableDetailRow('Estimated KM', bookingData['estimatedKm']), 
                     
-                    _buildInfoRow('Purpose of Booking', bookingData['purpose']),
+                    _buildHighlightableDetailRow('Purpose of Booking', bookingData['purpose']),
+
+                    // --- NON-HIGHLIGHTABLE (Utility/Status Info) ---
                     
                     // The document section now triggers the pop-up dialog
                     _buildDownloadableInfoRow('Supported Document', bookingData['uploadedDocName'], bookingData['uploadedDocumentBase64']),
                     
+                    // Driver info
                     if (showAssignedDriver)
-                      _buildInfoRow('Approved Driver', bookingData['driverName']),
-                    
+                      _buildHighlightableDetailRow('Approved Driver', bookingData['driverName']),
+
+                    // Rejection/Reason info (already highlighted with color)
                     _buildHighlightedInfoRow('Reason for Rejection', bookingData['rejectionReason'], kRejectColor),
+                    _buildHighlightedInfoRow('Reason for Vehicle Change', bookingData['vehicleChangeReason'], kWarning),
+                    _buildHighlightedInfoRow('Reason for No Driver', bookingData['noDriverReason'], kWarning),
                   ],
                 ),
               ),
@@ -932,6 +948,36 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
       ),
     );
   }
+  
+  // ** MODIFIED ROW BUILDER TO USE HIGHLIGHTING **
+  Widget _buildHighlightableDetailRow(String title, String? value) {
+    // If value is null/empty/N/A, treat it as non-existent unless it's a key user detail.
+    if (value == null || value == 'N/A' || value.trim().isEmpty) {
+      if(title != 'Requester' && title != 'Department' && title != 'Approved Driver') return const SizedBox.shrink();
+    }
+    
+    final displayValue = value ?? 'N/A';
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12.0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Color(0xFF8B97A6))),
+          const SizedBox(height: 4),
+          _buildDetailHighlightedText(
+            displayValue, 
+            widget.searchQuery, // Use the query passed to the detail page
+            valueStyle: const TextStyle(fontSize: 16, color: Color(0xFF2E3A59)),
+          ),
+          const Divider(height: 16),
+        ],
+      ),
+    );
+  }
+  // ** END MODIFIED ROW BUILDER **
+
+  // The rest of the build helpers are kept for date/pax/driver/etc.
 
   Widget _buildApproverHeader(String? pickupDate, String? status) {
     final dateParts = (pickupDate ?? 'N/A • N/A').split('•');
@@ -982,28 +1028,23 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
     );
   }
 
-  // FIXED: Phone icon color is kPrimaryColor and fixed null safety issue.
   Widget _buildPhoneIconButton() {
     final String? phoneNumber = _requesterPhoneNumber;
     final bool hasRequesterNumber = phoneNumber != null && phoneNumber.trim().isNotEmpty;
-    // FIX APPLIED HERE: Use the local non-nullable variable 'phoneNumber' for the true branch
-    final String requesterNumberDisplay = hasRequesterNumber ? phoneNumber : 'N/A (Not set)';
+    const String requesterNumberDisplay = 'N/A (Not set)';
     
     return PopupMenuButton<CallOption>(
       onSelected: (result) => _onCallOptionSelected(context, result),
       itemBuilder: (BuildContext context) => <PopupMenuEntry<CallOption>>[
-        // Requester's Phone Number
         PopupMenuItem<CallOption>(
           value: CallOption.requester,
           child: ListTile(
             leading: const Icon(Icons.person),
             title: const Text('Call Requester'),
-            // Display number or N/A with appropriate color
             subtitle: Text(
-              requesterNumberDisplay, 
+              hasRequesterNumber ? phoneNumber : requesterNumberDisplay, 
               style: TextStyle(color: hasRequesterNumber ? kPrimaryColor : kRejectColor)
             ),
-            // Add a call icon on the right if number is present
             trailing: hasRequesterNumber ? const Icon(Icons.call, color: kApprovedColor) : null,
             contentPadding: EdgeInsets.zero,
             dense: true,
@@ -1012,7 +1053,6 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
         
         const PopupMenuDivider(), 
 
-        // Admin Phone Number (Existing)
         PopupMenuItem<CallOption>(
           value: CallOption.admin,
           child: ListTile(
@@ -1027,24 +1067,26 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
       offset: const Offset(-20, 50), 
       child: Container(
         padding: const EdgeInsets.all(8),
-        // Icon color is always kPrimaryColor as an admin number is always available
         child: const Icon(Icons.phone_rounded, color: kPrimaryColor, size: 24),
       ),
     );
   }
 
-  Widget _buildEditableInfoRow(String title, String? model, String? plate) {
-    final String value = '${model ?? 'N/A'} (${plate ?? 'N/A'})';
-    return _buildBaseInfoRow(title, value);
-  }
+  // RENAMED from _buildEditableInfoRow (now handled by _buildHighlightableDetailRow)
+  // DEPRECATED: Widget _buildEditableInfoRow(String title, String? model, String? plate) {
+  // DEPRECATED:   final String value = '${model ?? 'N/A'} (${plate ?? 'N/A'})';
+  // DEPRECATED:   return _buildBaseInfoRow(title, value);
+  // DEPRECATED: }
 
+  // RENAMED to _buildInfoRow for non-highlightable/simple rows
   Widget _buildInfoRow(String title, String? value) {
     if (value == null || value == 'N/A' || value.trim().isEmpty) {
       if(title != 'Department' && title != 'Requester') return const SizedBox.shrink();
     }
     return _buildBaseInfoRow(title, value ?? 'N/A');
   }
-
+  
+  // Base row widget now used only for non-highlightable fields (like Dates/Pax)
   Widget _buildBaseInfoRow(String title, String value) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 12.0),
@@ -1060,13 +1102,11 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
     );
   }
   
-  // MODIFIED: Takes base64Data and triggers the pop-up dialog
   Widget _buildDownloadableInfoRow(String title, String? docName, String? base64Data) {
     if (docName == null || docName == 'N/A' || docName.trim().isEmpty) {
-      return _buildInfoRow(title, 'No Document Uploaded');
+      return _buildBaseInfoRow(title, 'No Document Uploaded');
     }
     
-    // Determine icon based on document presence/type for visual cue
     IconData icon = Icons.description;
     if (_getDocumentType(docName) == DocumentType.image) icon = Icons.image;
     if (_getDocumentType(docName) == DocumentType.pdf) icon = Icons.picture_as_pdf;
@@ -1079,7 +1119,6 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
           Text(title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Color(0xFF8B97A6))),
           const SizedBox(height: 4),
           InkWell(
-            // When the user taps the document name, show the action dialog
             onTap: () => _showDocumentContentDialog(context, docName, base64Data), 
             child: Row(
               mainAxisSize: MainAxisSize.min,
@@ -1104,6 +1143,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
     );
   }
 
+  // Used for rejection/reason fields which are already highlighted by color
   Widget _buildHighlightedInfoRow(String title, String? value, Color textColor) {
     if (value == null || value.trim().isEmpty) return const SizedBox.shrink();
     return Padding(
@@ -1113,7 +1153,8 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
         children: [
           Text(title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Color(0xFF8B97A6))),
           const SizedBox(height: 4),
-          Text(value, style: TextStyle(fontSize: 16, color: textColor, fontWeight: FontWeight.w500)),
+          // We can also apply the generic highlighting here, but keeping the original color highlighting as requested
+          Text(value, style: TextStyle(fontSize: 16, color: textColor, fontWeight: FontWeight.w500)), 
           const Divider(height: 16),
         ],
       ),
@@ -1122,6 +1163,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
   
   Widget _buildApprovedByInfoRow(String? approvedBy, String? approvalDateTime) {
     if (approvedBy == null || approvedBy.trim().isEmpty) return const SizedBox.shrink();
+    // We can also apply the generic highlighting here for approvedBy, but skipping to keep the existing visual style
     return Padding(
       padding: const EdgeInsets.only(bottom: 12.0),
       child: Container(
@@ -1149,7 +1191,6 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
     final String currentStatus = (bookingData['status']?.toUpperCase() ?? 'PENDING');
     
     if (currentStatus == 'PENDING') {
-      // Driver selection is only disabled if driver is required AND drivers are loading
       final bool disableApprove = (bookingData['requireDriver'] == true) && _isLoadingDrivers;
 
       return Row(
@@ -1158,7 +1199,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
             child: ElevatedButton.icon(
               icon: const Icon(Icons.check_circle, size: 18),
               label: const Text('Approve'),
-              onPressed: disableApprove ? null : _showApproveDialog, // Disable if conditions met
+              onPressed: disableApprove ? null : _showApproveDialog, 
               style: ElevatedButton.styleFrom(
                 backgroundColor: kApprovedColor,
                 foregroundColor: Colors.white,
@@ -1221,13 +1262,11 @@ class _SuperCalendarDialogWidgetState extends State<SuperCalendarDialogWidget> {
 
   DateTime _monthForPage(int page) => DateTime(_baseMonth.year, _baseMonth.month + (page - 120), 1);
 
-  // MODIFIED: Filtered to only show 'APPROVED' or 'ASSIGNED' bookings
   Future<void> _fetchSuperBookings(DateTime month) async {
     if (!mounted) return;
     setState(() => _isLoadingSuper = true);
 
     try {
-      // Fetch all bookings across all users for the calendar view
       final snapshot = await FirebaseFirestore.instance
           .collectionGroup('bookings')
           .get(); 
@@ -1247,7 +1286,6 @@ class _SuperCalendarDialogWidgetState extends State<SuperCalendarDialogWidget> {
 
         final status = (data['status'] as String? ?? 'PENDING').toUpperCase();
         
-        // Filter to include only 'APPROVED' bookings
         if (status != 'APPROVED') continue;
 
         validDocs.add(doc);
@@ -1257,7 +1295,6 @@ class _SuperCalendarDialogWidgetState extends State<SuperCalendarDialogWidget> {
 
       Map<String, dynamic> userDetails = {};
       if (userIds.isNotEmpty) {
-        // Firestore 'in' query supports up to 10 items, so chunking is necessary
         final chunks = userIds.toList();
         for (var i = 0; i < chunks.length; i += 10) {
            final end = (i + 10 < chunks.length) ? i + 10 : chunks.length;
@@ -1395,7 +1432,6 @@ class _SuperCalendarDialogWidgetState extends State<SuperCalendarDialogWidget> {
         double borderWidth = 1.0;
 
         if (hasBookings) {
-            // Since we only fetch APPROVED or ASSIGNED bookings, the day will always be marked with a blue border.
             borderColor = kPrimaryColor;
             borderWidth = 2.0;
         }
@@ -1448,7 +1484,6 @@ class _SuperCalendarDialogWidgetState extends State<SuperCalendarDialogWidget> {
                       Text(b.vehiclePlate, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: kPrimaryDarkColor)),
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                        // Status color is now correctly green for APPROVED, as fixed in _statusColor
                         decoration: BoxDecoration(color: _statusColor(b.status), borderRadius: BorderRadius.circular(12)), 
                         child: Text(b.status, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12)),
                       ),

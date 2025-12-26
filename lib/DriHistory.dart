@@ -20,6 +20,7 @@ Color _statusColor(String status) {
     case 'APPROVED':
     // FIX: Treat APPROVED as the driver-side standard (Blue)
     case 'ONGOING':
+    case 'ASSIGNED': // Also include ASSIGNED status which is common for assigned trips
       return kAssignedColor;
     case 'COMPLETED': // Check for COMPLETED
     case 'COMPLETE':  // <<< FIX: Check for COMPLETE (as seen in screenshot)
@@ -33,7 +34,7 @@ Color _statusColor(String status) {
   }
 }
 
-// Function to parse the specific date string, ISO String, or a Firestore Timestamp into a DateTime (Unchanged)
+// Function to parse the specific date string, ISO String, or a Firestore Timestamp (Unchanged)
 DateTime? _parseDriverTripDate(dynamic dtField) { 
   if (dtField == null) return null;
   
@@ -159,7 +160,7 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
     _fetchDriverTrips();
   }
   
-  // Function to fetch driver's approved trips from Firebase (Unchanged)
+  // Function to fetch driver's approved trips from Firebase (Unchanged logic for fetching)
   Future<void> _fetchDriverTrips() async {
     final String currentDriverId = _auth.currentUser?.uid ?? _driverIdFallback;
     
@@ -183,6 +184,8 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
         data.putIfAbsent('status', () => 'Approved'); 
         data.putIfAbsent('returnDate', () => data['returnDateTime'] ?? data['pickupDateTime']); 
         data.putIfAbsent('pickupDate', () => data['pickupDateTime']);
+        // Ensure userId is present for "Booked By" display
+        data.putIfAbsent('userId', () => data['userID'] ?? 'N/A'); 
         
         return data; 
       }).toList();
@@ -249,6 +252,7 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
     String requesterName = booking['requester'] ?? 'N/A';
     final userId = booking['userId'] ?? booking['userID'];
     
+    // FIX: The logic here is fine, it ensures the requester name is fetched if not present in the trip doc
     if (userId != null && userId.toString().isNotEmpty && requesterName == 'N/A') {
       try {
         final userDoc = await FirebaseFirestore.instance.collection('user').doc(userId).get();
@@ -269,8 +273,9 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
       Navigator.push(
         context,
         MaterialPageRoute(
+          // FIX: Pass the updated booking with the resolved requester name to the detail page
           builder: (context) => DriBookingDetailPage(
-            bookingDetails: enrichBookingData(booking), 
+            bookingDetails: booking, // Pass the original/updated map, enrichBookingData is called inside detail page
           ),
         ),
       );
@@ -482,8 +487,7 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
         
         // FIX: Also check for 'COMPLETE'
         final isCompleted = bookingsForDay?.any((b) => (b['status'] as String? ?? '').toUpperCase() == 'COMPLETED' || (b['status'] as String? ?? '').toUpperCase() == 'COMPLETE') ?? false;
-        final isAssigned = bookingsForDay?.any((b) => (b['status'] as String? ?? '').toUpperCase() == 'APPROVED') ?? false;
-        final isApproved = bookingsForDay?.any((b) => (b['status'] as String? ?? '').toUpperCase() == 'APPROVED') ?? false; 
+        final isAssignedOrApproved = bookingsForDay?.any((b) => (b['status'] as String? ?? '').toUpperCase() == 'APPROVED' || (b['status'] as String? ?? '').toUpperCase() == 'ASSIGNED') ?? false;
 
         Color backgroundColor = Colors.transparent;
         Color borderColor = kBorder;
@@ -498,7 +502,7 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
           borderColor = kCompletedColor;
           borderWidth = 2.6;
         // Group Assigned and Approved for the blue border
-        } else if (isAssigned || isApproved) { 
+        } else if (isAssignedOrApproved) { 
           borderColor = kAssignedColor;
           borderWidth = 2.6;
         }
@@ -555,8 +559,8 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
                 
                 final vehiclePlate = b['vehiclePlate'] ?? 'N/A';
                 
-                final bookedByIdFull = b['userID'] ?? 'N/A'; 
-                // FIX 3: Corrected the syntax error by using bookedByIdFull as the fallback value
+                // FIX 3: Get the correct userId for the booked by display
+                final bookedByIdFull = b['userId'] ?? b['userID'] ?? 'N/A'; 
                 final bookedByIdDisplay = bookedByIdFull != 'N/A' && bookedByIdFull.length > 10
                     ? '${bookedByIdFull.substring(0, 5)}...${bookedByIdFull.substring(bookedByIdFull.length - 5)}'
                     : bookedByIdFull;
@@ -596,11 +600,11 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
                                     ),
                                   ),
                                   const SizedBox(width: 8),
-                                  // Status Container (moved from the end of the main Row)
+                                  // Status Container 
                                   Container(
                                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                                     decoration: BoxDecoration(
-                                      // This now ensures the correct green color for COMPLETE/COMPLETED
+                                      // This now ensures the correct color for the status
                                       color: _statusColor(status), 
                                       borderRadius: BorderRadius.circular(14),
                                     ),
@@ -634,13 +638,12 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
                               
                               _buildDetailRow(
                                 icon: Icons.person_2_rounded,
-                                label: 'Booked By (ID): $bookedByIdDisplay',
+                                label: 'Booked By (ID): $bookedByIdDisplay', // Display the shortened ID
                               ),
                               
                             ],
                           ),
                         ),
-                        // The original Status Container (Right side) is now removed from here.
                       ],
                     ),
                   ),

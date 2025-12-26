@@ -1,5 +1,3 @@
-// DriDash.dart (with fix for .toDate error)
-
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -46,13 +44,14 @@ class _DriDashState extends State<DriDash> {
   }
 
   // =====================================================================
-  // FIX: Updated logic for 'Upcoming Trip' (from trip_status)
+  // Updated logic for 'Upcoming Trip' (from trip_status or assigned_trip)
   // =====================================================================
   bool _shouldShowTrip(Map<String, dynamic> data) {
     String status = (data['status'] ?? "").toString().toLowerCase();
     
     // 1. Check Status: Must be ongoing OR approved
-    if (status != "ongoing" && status != "approved") return false;
+    // 'assigned' status is often used before the driver starts the trip.
+    if (status != "ongoing" && status != "approved" && status != "assigned") return false;
 
     // FIX: Use the new helper function
     DateTime? pickup = _getDateTimeFromData(data['pickupDateTime']);
@@ -71,7 +70,7 @@ class _DriDashState extends State<DriDash> {
   }
 
   // =====================================================================
-  // FIX: Updated logic for 'Upcoming Booking' (from user/bookings)
+  // Updated logic for 'Upcoming Booking' (Driver's Own Booking)
   // =====================================================================
   bool _shouldShowBooking(Map<String, dynamic> data) {
     String status = (data['status'] ?? "").toString().toUpperCase();
@@ -214,11 +213,13 @@ class _DriDashState extends State<DriDash> {
               ),
               const SizedBox(height: 30),
 
-              // ======================= UPCOMING TRIP SECTION =======================
+              // ======================= UPCOMING TRIP SECTION (Assigned Work) =======================
+              // FIX: Use the driver's 'assigned_trip' subcollection as per the image structure
               StreamBuilder<QuerySnapshot>(
                 stream: FirebaseFirestore.instance
-                    .collection('trip_status')
-                    .where('assignedDriver', isEqualTo: userId)
+                    .collection('user')
+                    .doc(userId)
+                    .collection('assigned_trip')
                     .snapshots(),
                 builder: (context, snapshot) {
                   List<Map<String, dynamic>> trips = [];
@@ -246,12 +247,12 @@ class _DriDashState extends State<DriDash> {
 
               const SizedBox(height: 24),
 
-              // ======================= UPCOMING BOOKING SECTION =======================
+              // ======================= UPCOMING BOOKING SECTION (Driver's Own Booking) =======================
+              // FIX: Use the global 'trip_status' collection filtered by the driver's userId (as requester)
               StreamBuilder<QuerySnapshot>(
                 stream: FirebaseFirestore.instance
-                    .collection('user')
-                    .doc(userId)
-                    .collection('assigned_trip')
+                    .collection('trip_status')
+                    .where('userId', isEqualTo: userId) // Filter for driver's own bookings
                     .where('status', isEqualTo: 'APPROVED')
                     .snapshots(),
                 builder: (context, snapshot) {

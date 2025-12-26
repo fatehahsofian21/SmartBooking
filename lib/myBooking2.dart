@@ -5,9 +5,10 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';     
 import 'package:intl/intl.dart';                      
 import 'package:flutter_rating_bar/flutter_rating_bar.dart';
+import 'package:smartbooking/Vbooking.dart';
 import 'package:url_launcher/url_launcher.dart'; 
 // Ensure you have your own imports for Vbooking.dart and dashboard2.dart
-import 'Vbooking.dart'; 
+// import 'Vbooking.dart'; // Self-reference is usually not needed if this is the main file
 import 'dashboard2.dart'; 
 import 'dashboard.dart'; // NEW: Import for DashboardScreen
 import 'AppDash.dart'; // Import AppDash for Approver role
@@ -84,6 +85,9 @@ class Booking {
 
     DateTime pickupDate = parseDateTime(data['pickupDateTime']) ?? DateTime.now();
     DateTime returnDate = parseDateTime(data['returnDateTime']) ?? DateTime.now();
+    
+    // Normalize status to uppercase for consistent comparison
+    String normalizedStatus = (data['status'] as String? ?? 'PENDING').toUpperCase();
 
     return Booking(
       bookingId: data['bookingId'] ?? 'N/A',
@@ -100,7 +104,7 @@ class Booking {
       pax: (data['pax'] as num?)?.toInt() ?? 1,
       requireDriver: data['requireDriver'] ?? false,
       purpose: data['purpose'] ?? 'N/A',
-      status: (data['status'] as String? ?? 'PENDING').toUpperCase(), 
+      status: normalizedStatus, // Use normalized status
       uploadedDocument: parseString(data['uploadedDocumentName']), // Matching your save logic
       uploadedDocumentBase64: parseString(data['uploadedDocumentBase64']), // Fetch Base64
       assignedDriver: parseString(data['assignedDriver']),
@@ -125,6 +129,30 @@ class SuperBooking {
   });
 }
 
+// NEW: Feedback/Complaint Status Model
+class FeedbackComplaintStatus {
+  final bool hasFeedback;
+  final bool hasComplaint;
+  final Map<String, dynamic>? feedbackData;
+  final Map<String, dynamic>? complaintData;
+
+  FeedbackComplaintStatus({
+    this.hasFeedback = false,
+    this.hasComplaint = false,
+    this.feedbackData,
+    this.complaintData,
+  });
+
+  factory FeedbackComplaintStatus.fromFirestore(Map<String, dynamic> data) {
+    return FeedbackComplaintStatus(
+      hasFeedback: data['hasFeedback'] ?? false,
+      hasComplaint: data['hasComplaint'] ?? false,
+      feedbackData: data['feedback'] is Map ? Map<String, dynamic>.from(data['feedback']) : null,
+      complaintData: data['complaint'] is Map ? Map<String, dynamic>.from(data['complaint']) : null,
+    );
+  }
+}
+
 // Global Constants/Colors
 const Color kPrimaryColor = Color(0xFF007DC5);
 const Color kPrimaryDarkColor = Color.fromARGB(255, 24, 42, 94);
@@ -132,20 +160,23 @@ const Color kBackgroundColor = Color(0xFFF5F5F5);
 const Color kApproved = Color(0xFF007DC5);
 const Color kPending = Color(0xFFF39F21);
 const Color kWarning = Color(0xFFA82525);
-const Color kComplete = Color(0xFF2ECC71);
+const Color kComplete = Color(0xFF2ECC71); // Green
 const Color kBorder = Color(0xFFCFD6DE);
 const Color kApprovedColor = Color(0xFF007DC5); 
 
+// FIX 1: Updated to handle both COMPLETE and COMPLETED, preventing grey default
 Color _statusColor(String status) {
-  switch (status) {
+  switch (status.toUpperCase()) {
     case 'ONGOING': return kPrimaryColor;
     case 'PENDING': return kPending;
     case 'APPROVED': return kApprovedColor; 
     case 'HOLIDAY': return kWarning;
-    case 'COMPLETE': return kComplete;
+    case 'COMPLETE': 
+    case 'COMPLETED': // Correctly map both to green
+      return kComplete;
     case 'REJECTED':
     case 'CANCELED': return kWarning;
-    default: return Colors.grey;
+    default: return Colors.grey; // Grey only if status is truly unknown
   }
 }
 
@@ -175,17 +206,70 @@ String _formatTimeFromObject(DateTime? dt) {
 }
 
 // =========================================================================
-// 2. BOOKING DETAILS PAGE
+// 2. BOOKING DETAILS PAGE (WITH FEEDBACK/COMPLAINT FUNCTIONS)
 // =========================================================================
-class BookingDetailsPage extends StatelessWidget {
+class BookingDetailsPage extends StatefulWidget {
   final Map<String, dynamic> booking;
   const BookingDetailsPage({super.key, required this.booking});
 
-  // NEW: Function to submit ONLY Feedback data to Firestore
+  @override
+  State<BookingDetailsPage> createState() => _BookingDetailsPageState();
+}
+
+class _BookingDetailsPageState extends State<BookingDetailsPage> {
+  
+  FeedbackComplaintStatus? _status;
+  bool _isLoadingStatus = true;
+  // NEW: State to manage the visibility of the submitted feedback/complaint card
+  bool _isFeedbackComplaintVisible = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _fetchStatus(); // Fetch status on page load
+  }
+
+  // NEW: Function to fetch the feedback/complaint status
+  Future<void> _fetchStatus() async {
+    setState(() => _isLoadingStatus = true);
+    // Use 'id' from the map passed from MyBooking2Page
+    final bookingId = widget.booking['id'] as String? ?? ''; 
+    if (bookingId.isEmpty) {
+        setState(() => _isLoadingStatus = false);
+        return;
+    }
+    try {
+        final doc = await FirebaseFirestore.instance.collection('feedback_complaint').doc(bookingId).get();
+        if (doc.exists) {
+            setState(() {
+                _status = FeedbackComplaintStatus.fromFirestore(doc.data()!);
+                _isLoadingStatus = false;
+                // Automatically show the card if a complaint was filed, as complaints are usually urgent
+                if(_status!.hasComplaint) {
+                    _isFeedbackComplaintVisible = true;
+                }
+            });
+        } else {
+            setState(() {
+                _status = FeedbackComplaintStatus();
+                _isLoadingStatus = false;
+            });
+        }
+    } catch (e) {
+        print('Error fetching status: $e');
+        setState(() {
+            _status = FeedbackComplaintStatus();
+            _isLoadingStatus = false;
+        });
+    }
+  }
+
+  // MODIFIED: Added driverId and push driverId to Firestore
   Future<void> _submitFeedback(
       BuildContext context, 
       String bookingId, 
       String? userId, 
+      String? driverId, // ADDED: driverId parameter
       double rating, 
       String feedbackText
   ) async {
@@ -193,7 +277,8 @@ class BookingDetailsPage extends StatelessWidget {
       
       final data = {
           'bookingId': bookingId,
-          'userId': userId ?? FirebaseAuth.instance.currentUser?.uid ?? 'N/A', // Ensure userId is captured
+          'userId': userId ?? FirebaseAuth.instance.currentUser?.uid ?? 'N/A',
+          'driverId': driverId ?? 'N/A', // ADDED: Save assigned driver ID
           'feedback': {
               'rating': rating,
               'comment': feedbackText,
@@ -209,6 +294,7 @@ class BookingDetailsPage extends StatelessWidget {
               content: Text('Feedback submitted successfully!'),
               backgroundColor: kComplete,
           ));
+          await _fetchStatus(); // IMPORTANT: Re-fetch status to update UI
       } catch (e) {
           print('Error submitting feedback: $e');
           ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
@@ -218,32 +304,27 @@ class BookingDetailsPage extends StatelessWidget {
       }
   }
 
-  // NEW: Function to submit ONLY Complaint data to Firestore
+  // MODIFIED: Added driverId, push driverId, removed severity, added rating
   Future<void> _submitComplaint(
       BuildContext context, 
       String bookingId, 
       String? userId, 
+      String? driverId, // ADDED: driverId parameter
       String category, 
-      double severity, 
+      double rating, // MODIFIED: Changed severity to rating
       String complaintText
   ) async {
       final docRef = FirebaseFirestore.instance.collection('feedback_complaint').doc(bookingId);
       
-      String severityLevel;
-      if (severity == 0.0) {
-          severityLevel = 'Minor';
-      } else if (severity == 1.0) {
-          severityLevel = 'Moderate';
-      } else {
-          severityLevel = 'Urgent';
-      }
-
+      // Removed severity level logic as requested
+      
       final data = {
           'bookingId': bookingId,
-          'userId': userId ?? FirebaseAuth.instance.currentUser?.uid ?? 'N/A', // Ensure userId is captured
+          'userId': userId ?? FirebaseAuth.instance.currentUser?.uid ?? 'N/A', 
+          'driverId': driverId ?? 'N/A', // ADDED: Save assigned driver ID
           'complaint': {
               'category': category,
-              'severity': severityLevel,
+              'rating': rating, // MODIFIED: Save rating instead of severity
               'details': complaintText,
               'submittedAt': FieldValue.serverTimestamp(),
               'type': 'COMPLAINT',
@@ -258,6 +339,7 @@ class BookingDetailsPage extends StatelessWidget {
               content: Text('Complaint filed successfully!'),
               backgroundColor: kComplete,
           ));
+          await _fetchStatus(); // IMPORTANT: Re-fetch status to update UI
       } catch (e) {
           print('Error filing complaint: $e');
           ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
@@ -267,14 +349,15 @@ class BookingDetailsPage extends StatelessWidget {
       }
   }
   
-  // NEW: Updated to call _submitFeedback, now correctly handles async submission
+  // MODIFIED: Updated to call _submitFeedback with driverId
   Future<void> _showFeedbackDialog(BuildContext context) async {
     double rating = 3.0;
     final feedbackController = TextEditingController();
     
     // Get booking data for submission
-    final bookingId = booking['id'] as String? ?? '';
-    final userId = booking['userId'] as String? ?? FirebaseAuth.instance.currentUser?.uid; 
+    final bookingId = widget.booking['id'] as String? ?? '';
+    final userId = widget.booking['userId'] as String? ?? FirebaseAuth.instance.currentUser?.uid; 
+    final driverId = widget.booking['assignedDriver'] as String?; // ADDED: Get driverId
 
     if (bookingId.isEmpty) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Cannot submit: Booking ID is missing.')));
@@ -319,13 +402,13 @@ class BookingDetailsPage extends StatelessWidget {
             TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
             ElevatedButton(
               style: ElevatedButton.styleFrom(backgroundColor: kPrimaryColor),
-              onPressed: () async { // FIXED: Added async
+              onPressed: () async { 
                 if (feedbackController.text.trim().isEmpty) {
                     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please provide feedback comments.')));
                     return;
                 }
                 
-                await _submitFeedback(context, bookingId, userId, rating, feedbackController.text.trim()); // FIXED: Added await
+                await _submitFeedback(context, bookingId, userId, driverId, rating, feedbackController.text.trim()); // MODIFIED CALL
                 
                 // Only dismiss after the submission attempt is complete
                 if(context.mounted) {
@@ -340,16 +423,17 @@ class BookingDetailsPage extends StatelessWidget {
     );
   }
 
-  // NEW: Updated to call _submitComplaint, now correctly handles async submission
+  // MODIFIED: Removed severity, added rating input, updated call with driverId and rating
   Future<void> _showComplaintDialog(BuildContext context) async {
     String? selectedCategory;
-    double severity = 1.0;
+    double rating = 3.0; // MODIFIED: Use rating instead of severity
     final complaintController = TextEditingController();
     final List<String> categories = ['Driver Behavior', 'Vehicle Condition', 'Punctuality', 'Other'];
     
     // Get booking data for submission
-    final bookingId = booking['id'] as String? ?? '';
-    final userId = booking['userId'] as String? ?? FirebaseAuth.instance.currentUser?.uid; 
+    final bookingId = widget.booking['id'] as String? ?? '';
+    final userId = widget.booking['userId'] as String? ?? FirebaseAuth.instance.currentUser?.uid; 
+    final driverId = widget.booking['assignedDriver'] as String?; // ADDED: Get driverId
 
     if (bookingId.isEmpty) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Cannot submit: Booking ID is missing.')));
@@ -382,6 +466,22 @@ class BookingDetailsPage extends StatelessWidget {
                         );
                       }).toList(),
                     ),
+                    
+                    // ADDED: Driver Rating input
+                    const SizedBox(height: 20),
+                    const Text('Driver Rating', style: TextStyle(fontWeight: FontWeight.bold)),
+                    const SizedBox(height: 10),
+                    Center(
+                      child: RatingBar.builder(
+                        initialRating: rating,
+                        minRating: 1,
+                        itemPadding: const EdgeInsets.symmetric(horizontal: 4.0),
+                        itemBuilder: (context, _) => const Icon(Icons.star, color: kPending),
+                        onRatingUpdate: (newRating) => setState(() => rating = newRating),
+                      ),
+                    ),
+                    // REMOVED: Severity Level slider
+                    /*
                     const SizedBox(height: 20),
                     const Text('Severity Level', style: TextStyle(fontWeight: FontWeight.bold)),
                     Slider(
@@ -393,6 +493,7 @@ class BookingDetailsPage extends StatelessWidget {
                       activeColor: severity == 2 ? kWarning : (severity == 1 ? kPending : kComplete),
                       onChanged: (value) => setState(() => severity = value),
                     ),
+                    */
                     const SizedBox(height: 20),
                     TextField(
                       controller: complaintController,
@@ -408,7 +509,7 @@ class BookingDetailsPage extends StatelessWidget {
             TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
             ElevatedButton(
               style: ElevatedButton.styleFrom(backgroundColor: kWarning),
-              onPressed: () async { // FIXED: Added async
+              onPressed: () async { 
                 if (selectedCategory == null) {
                   ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please select a complaint category.')));
                   return;
@@ -418,7 +519,8 @@ class BookingDetailsPage extends StatelessWidget {
                     return;
                 }
                 
-                await _submitComplaint(context, bookingId, userId, selectedCategory!, severity, complaintController.text.trim()); // FIXED: Added await
+                // MODIFIED CALL: Pass driverId and rating
+                await _submitComplaint(context, bookingId, userId, driverId, selectedCategory!, rating, complaintController.text.trim()); 
                 
                 // Only dismiss after the submission attempt is complete
                 if(context.mounted) {
@@ -456,7 +558,7 @@ class BookingDetailsPage extends StatelessWidget {
   
   // NEW: Function to handle viewing the document
   void _viewDocument(BuildContext context, String docName) async {
-    final String? base64Data = booking['uploadedDocumentBase64'];
+    final String? base64Data = widget.booking['uploadedDocumentBase64'];
     
     // Case 1: We have Base64 Data (From the new upload method)
     if (base64Data != null && base64Data.isNotEmpty) {
@@ -556,8 +658,8 @@ class BookingDetailsPage extends StatelessWidget {
     );
   }
 
-  Widget _buildApprovedByInfoRow(String? approvedBy, dynamic approvalDateTime) {
-    if (approvedBy == null || approvedBy.trim().isEmpty || approvedBy.toUpperCase() == 'N/A') {
+  Widget _buildApprovedByInfoRow(String? assignedDriver, dynamic approvalDateTime) {
+    if (assignedDriver == null || assignedDriver.trim().isEmpty || assignedDriver.toUpperCase() == 'N/A') {
       return const SizedBox.shrink();
     }
     return Padding(
@@ -578,7 +680,7 @@ class BookingDetailsPage extends StatelessWidget {
               children: [
                 const Icon(Icons.person_pin, size: 18, color: kApprovedColor),
                 const SizedBox(width: 8),
-                Expanded(child: Text('Approved by: $approvedBy', style: const TextStyle(fontSize: 15, color: kApprovedColor, fontWeight: FontWeight.w500))),
+                Expanded(child: Text('Approved Driver: $assignedDriver', style: const TextStyle(fontSize: 15, color: kApprovedColor, fontWeight: FontWeight.w500))),
               ],
             ),
             const SizedBox(height: 8),
@@ -679,6 +781,7 @@ class BookingDetailsPage extends StatelessWidget {
                   ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Cancellation reason is required.')));
                   return;
                 }
+                // Placeholder for actual cancellation logic
                 Navigator.of(dialogContext).pop();
                 ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Booking $bookingId canceled with reason: $cancelReason')));
                 Navigator.of(context).pop();
@@ -690,11 +793,16 @@ class BookingDetailsPage extends StatelessWidget {
     );
   }
 
-  Widget _buildActionButtons(BuildContext context) {
-    final status = booking['status'] ?? 'UNKNOWN';
-    final bookingId = booking['id'] ?? '';
+  // MODIFIED: Clickable row for Document
+  Widget _buildActionButtons(BuildContext context, FeedbackComplaintStatus? status) {
+    // Normalize status for consistent checking
+    final statusText = (widget.booking['status'] as String? ?? 'UNKNOWN').toUpperCase(); 
+    final bookingId = widget.booking['id'] ?? '';
+    
+    // Check if either feedback or complaint has been submitted
+    final bool alreadySubmitted = status != null && (status.hasFeedback || status.hasComplaint);
 
-    if (status == 'PENDING' || status == 'APPROVED') {
+    if (statusText == 'PENDING' || statusText == 'APPROVED') {
       return SizedBox(
         width: double.infinity,
         child: ElevatedButton.icon(
@@ -708,7 +816,9 @@ class BookingDetailsPage extends StatelessWidget {
           ),
         ),
       );
-    } else if (status == 'COMPLETE') {
+    } 
+    // Show buttons only if status is COMPLETE/COMPLETED and nothing has been submitted yet
+    else if ((statusText == 'COMPLETE' || statusText == 'COMPLETED') && !alreadySubmitted) {
       return Row(
         mainAxisAlignment: MainAxisAlignment.spaceEvenly,
         children: [
@@ -717,7 +827,7 @@ class BookingDetailsPage extends StatelessWidget {
               onPressed: () => _showFeedbackDialog(context),
               style: OutlinedButton.styleFrom(
                 foregroundColor: kComplete,
-                side: BorderSide(color: kComplete),
+                side: const BorderSide(color: kComplete),
                 padding: const EdgeInsets.symmetric(vertical: 12),
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
               ),
@@ -740,17 +850,120 @@ class BookingDetailsPage extends StatelessWidget {
         ],
       );
     }
-    return const SizedBox.shrink();
+    return const SizedBox.shrink(); // Hide buttons if already submitted or status is not COMPLETE
+  }
+  
+  // MODIFIED: Updated to display rating for complaint instead of severity
+  Widget _buildSubmittedFeedbackComplaint(FeedbackComplaintStatus status) {
+    if (!status.hasFeedback && !status.hasComplaint) {
+      return const SizedBox.shrink();
+    }
+    
+    final isFeedback = status.hasFeedback;
+    final data = isFeedback ? status.feedbackData : status.complaintData;
+    final title = isFeedback ? 'SUBMITTED FEEDBACK' : 'SUBMITTED COMPLAINT';
+    final color = isFeedback ? kComplete : kWarning;
+    
+    // If data is missing (should not happen if hasFeedback/hasComplaint is true)
+    if (data == null) {
+      return const SizedBox.shrink();
+    }
+
+    // Determine the icon and the main text details
+    final List<Widget> details = [];
+    
+    if (isFeedback) {
+      final double rating = (data['rating'] as num?)?.toDouble() ?? 0.0;
+      final String comment = data['comment'] ?? 'No comments provided.';
+      details.add(
+        Row(
+          children: [
+            const Icon(Icons.star_rate, size: 20, color: kPending),
+            const SizedBox(width: 8),
+            Text('Rating: $rating / 5.0', style: const TextStyle(fontSize: 15)),
+          ],
+        ),
+      );
+      details.add(const SizedBox(height: 8));
+      details.add(Text('Comment: $comment', style: const TextStyle(fontSize: 15)));
+    } else { // Complaint
+      final String category = data['category'] ?? 'N/A';
+      final double rating = (data['rating'] as num?)?.toDouble() ?? 0.0; // MODIFIED: Get rating
+      final String detailsText = data['details'] ?? 'No details provided.';
+      
+      details.add(
+        Row(
+          children: [
+            const Icon(Icons.category, size: 20, color: kPrimaryColor),
+            const SizedBox(width: 8),
+            Text('Category: $category', style: const TextStyle(fontSize: 15)),
+          ],
+        ),
+      );
+      details.add(const SizedBox(height: 8));
+      
+      // MODIFIED: Display Rating instead of Severity
+      details.add(
+        Row(
+          children: [
+            const Icon(Icons.star_rate, size: 20, color: kPending),
+            const SizedBox(width: 8),
+            Text('Driver Rating: $rating / 5.0', style: const TextStyle(fontSize: 15)),
+          ],
+        ),
+      );
+      
+      details.add(const SizedBox(height: 8));
+      details.add(Text('Details: $detailsText', style: const TextStyle(fontSize: 15)));
+    }
+
+    return Container(
+      margin: const EdgeInsets.only(top: 20, bottom: 10),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: color.withOpacity(0.05),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: color.withOpacity(0.3)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          InkWell( // Toggle button
+            onTap: () {
+              setState(() {
+                _isFeedbackComplaintVisible = !_isFeedbackComplaintVisible;
+              });
+            },
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(title, style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: color)),
+                Icon(
+                  _isFeedbackComplaintVisible ? Icons.expand_less : Icons.expand_more, // Use expand icons for show/hide
+                  color: color,
+                  size: 24,
+                ),
+              ],
+            ),
+          ),
+          
+          if (_isFeedbackComplaintVisible) ...[
+            const Divider(height: 20),
+            ...details,
+          ],
+        ],
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final String status = booking['status'] ?? 'UNKNOWN';
-    final bool showApprovedDetails = status == 'APPROVED' || status == 'COMPLETE';
+    final Map<String, dynamic> booking = widget.booking;
+    final String status = (booking['status'] as String? ?? 'UNKNOWN').toUpperCase();
+    final bool showApprovedDetails = status == 'APPROVED' || status == 'COMPLETE' || status == 'COMPLETED';
     final bool showRejectedDetails = status == 'REJECTED';
     
     final String assignedDriver = booking['assignedDriver'] ?? 'N/A'; 
-    // FIX: Using dynamic to handle Timestamps or Strings from Dashboard navigation
     final dynamic approvalDateTime = booking['approvalDateTime'];
     final String rejectedBy = booking['rejectedBy'] ?? 'N/A';
     final dynamic rejectionDateTime = booking['rejectionDateTime'];
@@ -794,16 +1007,13 @@ class BookingDetailsPage extends StatelessWidget {
                     const Text('Vehicle Booking Information', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: kPrimaryColor)),
                     const SizedBox(height: 16),
                     
-                    if (showApprovedDetails) 
+                    if (showApprovedDetails && assignedDriver.toUpperCase() != 'N/A') 
                       _buildApprovedByInfoRow(assignedDriver, approvalDateTime),
                     
                     if (showRejectedDetails)
                       _buildRejectedByInfoRow(rejectedBy, rejectionDateTime),
                     
                     _buildInfoRow('Booking ID', booking['id'] ?? 'N/A'),
-                    
-                    if (showApprovedDetails && assignedDriver.toUpperCase() != 'N/A')
-                      _buildInfoRow('Approved Driver', assignedDriver),
                       
                     _buildInfoRow('Vehicle Type', '${booking['vehicle'] ?? 'N/A'} (${booking['model'] ?? 'N/A'})'),
                     _buildInfoRow('Plate Number', booking['plate'] ?? 'N/A'),
@@ -829,7 +1039,19 @@ class BookingDetailsPage extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 30),
-              _buildActionButtons(context),
+              
+              // NEW: Conditional display of submitted feedback/complaint with toggle
+              if (_isLoadingStatus)
+                const Center(child: Padding(
+                  padding: EdgeInsets.all(20.0),
+                  child: CircularProgressIndicator(color: kPrimaryColor),
+                ))
+              else if (_status != null)
+                _buildSubmittedFeedbackComplaint(_status!),
+                
+              // NEW: Conditional action buttons based on status fetch
+              if (!_isLoadingStatus)
+                _buildActionButtons(context, _status),
             ],
           ),
         ),
@@ -900,7 +1122,10 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
       final userIds = snapshot.docs.map((doc) => doc.data()['userId'] as String).where((id) => id.isNotEmpty).toSet().toList();
       
       Map<String, dynamic> userDetails = {};
+      // Fetch user details in batches (Firestore limit 10 for OR/IN queries)
       if(userIds.isNotEmpty) {
+        // Simple mock for fetching details, adjust if your Firebase structure is different
+        // Assuming user details are in a top-level 'user' collection
         final usersToQuery = userIds.take(10).toList();
         final usersSnapshot = await FirebaseFirestore.instance
             .collection('user')
@@ -913,8 +1138,8 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
       for (var doc in snapshot.docs) {
         final booking = Booking.fromFirestore(doc.data());
         
-        if (booking.status != 'PENDING' && 
-            booking.status != 'APPROVED') {
+        if (booking.status == 'REJECTED' || 
+            booking.status == 'CANCELED') {
           continue;
         }
 
@@ -1251,6 +1476,7 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
     );
   }
   
+  // FIX 2: Corrected color prioritization for calendar grid
   Widget _buildCalendarGrid({
     required BuildContext context,
     required DateTime month,
@@ -1282,15 +1508,16 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
         final bool hasBookings = bookingsForDay != null && bookingsForDay.isNotEmpty;
         
         String getStatus(dynamic b) {
-          if (isMyCalendar) return (b as Booking).status;
-          return (b as SuperBooking).booking.status;
+          final status = isMyCalendar ? (b as Booking).status : (b as SuperBooking).booking.status;
+          return status.toUpperCase();
         }
 
         final isHoliday = hasBookings && bookingsForDay.any((b) => getStatus(b) == 'HOLIDAY');
-        final isApproved = hasBookings && bookingsForDay.any((b) => getStatus(b) == 'APPROVED');
+        final isRejected = hasBookings && bookingsForDay.any((b) => getStatus(b) == 'REJECTED' || getStatus(b) == 'CANCELED');
+        final isComplete = hasBookings && bookingsForDay.any((b) => getStatus(b) == 'COMPLETE' || getStatus(b) == 'COMPLETED');
+        final isApproved = hasBookings && bookingsForDay.any((b) => getStatus(b) == 'APPROVED' || getStatus(b) == 'ONGOING');
         final isPending = hasBookings && bookingsForDay.any((b) => getStatus(b) == 'PENDING');
-        final isComplete = hasBookings && bookingsForDay.any((b) => getStatus(b) == 'COMPLETE');
-        final isRejected = hasBookings && bookingsForDay.any((b) => getStatus(b) == 'REJECTED');
+        
 
         Color backgroundColor = Colors.transparent;
         Color borderColor = kBorder;
@@ -1301,11 +1528,25 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
           backgroundColor = kPrimaryColor;
           borderColor = kPrimaryColor;
           textColor = Colors.white;
-        } else if (isHoliday || isRejected) {
+        } 
+        // Prioritize error states
+        else if (isHoliday || isRejected) { 
           borderColor = kWarning;
           borderWidth = 2.6;
-        } else if (isApproved || isPending || isComplete) {
-          borderColor = isApproved ? kApproved : isPending ? kPending : kComplete;
+        } 
+        // FIX: Prioritize Complete/Completed (Green)
+        else if (isComplete) { 
+          borderColor = kComplete;
+          borderWidth = 2.6;
+        } 
+        // Then Approved/Ongoing (Blue)
+        else if (isApproved) {
+          borderColor = kApproved;
+          borderWidth = 2.6;
+        } 
+        // Then Pending (Orange)
+        else if (isPending) {
+          borderColor = kPending;
           borderWidth = 2.6;
         }
 

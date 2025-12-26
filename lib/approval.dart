@@ -7,6 +7,7 @@ import 'package:intl/intl.dart';
 import 'package:smartbooking/AppBookingDetail.dart';
 import 'package:smartbooking/AppDash.dart';
 import 'package:smartbooking/AppHistory.dart'; 
+import 'package:smartbooking/comfeed.dart'; // <--- ADDED IMPORT
 
 // --- Brand Guideline Colors ---
 const Color kPrimaryColor = Color(0xFF007DC5);
@@ -23,7 +24,7 @@ class ApprovalPage extends StatefulWidget {
 }
 
 class _ApprovalPageState extends State<ApprovalPage> {
-  // *** CHANGED: Current index set to 1 for 'List Booking' ***
+  // Current index set to 1 for 'List Booking'
   final int _currentIndex = 1;
 
   // Navigation Logic
@@ -44,6 +45,10 @@ class _ApprovalPageState extends State<ApprovalPage> {
       case 2: // INDEX: History
         Navigator.pushReplacement(context,
             MaterialPageRoute(builder: (context) => const AppHistoryPage()));
+        break;
+      case 3: // INDEX: Feedback/Complaint <--- ADDED CASE
+        Navigator.pushReplacement(context,
+            MaterialPageRoute(builder: (context) => const ComfeedPage()));
         break;
     }
   }
@@ -164,24 +169,31 @@ class _ApprovalPageState extends State<ApprovalPage> {
         unselectedItemColor: Colors.white70,
         type: BottomNavigationBarType.fixed,
         items: const [
-          // *** SWAPPED: Home is now index 0 ***
+          // Home is now index 0
           BottomNavigationBarItem(
               icon: Icon(Icons.home_rounded), label: 'Home'), 
-          // *** SWAPPED: List Booking is now index 1 (Current) ***
+          // List Booking is now index 1 (Current)
           BottomNavigationBarItem(
               icon: Icon(Icons.list_alt_rounded), label: 'List Booking'),
           BottomNavigationBarItem(
               icon: Icon(Icons.history_rounded), label: 'History'),
+          // ADDED ITEM: Feedback/Complaint
+          BottomNavigationBarItem(
+              icon: Icon(Icons.feedback_rounded), label: 'Feedback'),
         ],
       ),
     );
   }
 }
 
+// --- WIDGETS: _ApprovedWeeklyCard, _StatCard, _BookingApprovalCard (remain unchanged) ---
+// ... (The rest of the code in approval.dart remains the same)
+// I omit the rest for brevity, but they should be included in your file.
+
 // --- WIDGET: Weekly Approved Card ---
 class _ApprovedWeeklyCard extends StatelessWidget {
   const _ApprovedWeeklyCard();
-
+// ... (implementation) ...
   @override
   Widget build(BuildContext context) {
     // FIX: Added "APPROVED" to the list to match your Firestore data
