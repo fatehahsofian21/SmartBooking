@@ -69,7 +69,17 @@ class DriverActions {
   }
 }
 
+// ==========================================================
+// ⭐ FIX: Updated logic for effectivePickupLocation and effectiveDestination
+// ==========================================================
 Map<String, dynamic> enrichBookingData(Map<String, dynamic> booking) {
+  // Use non-null original locations as base
+  final originalPickup = booking['pickupLocation'] ?? 'N/A';
+  final originalDestination = booking['destination'] ?? 'N/A';
+  
+  // returnLocation is usually the original pickupLocation, but we respect the field if set.
+  final originalReturnLocation = booking['returnLocation'] ?? originalPickup; 
+
   return {
     ...booking,
     'rawPickupDate': booking['pickupDateTime'], 
@@ -86,25 +96,40 @@ Map<String, dynamic> enrichBookingData(Map<String, dynamic> booking) {
     'pickupDate': booking['pickupDate'] ?? booking['pickupDateTime'],
     'returnDate': booking['returnDate'] ?? booking['returnDateTime'],
     'pax': booking['pax'] ?? 0,
-    'destination': booking['destination'] ?? 'N/A',
-    'pickupLocation': booking['pickupLocation'] ?? 'N/A',
-    'returnLocation': booking['returnLocation'] ?? 'N/A',
+    'destination': originalDestination, // Keep original value here
+    'pickupLocation': originalPickup, // Keep original value here
+    'returnLocation': originalReturnLocation, // Keep original value here
     'rawReturnDate': booking['returnDateTime'],
+    
+    // Effective Pickup Location: Swaps to Original Destination for ONGOING trip
     'effectivePickupLocation': (() {
       final st = (booking['status'] ?? '').toString().toUpperCase();
-      if (st == 'ONGOING') return booking['destination'] ?? booking['pickupLocation'] ?? 'N/A';
-      return booking['pickupLocation'] ?? 'N/A';
+      if (st == 'ONGOING') {
+        // Return Leg Pickup: The original destination
+        return originalDestination;
+      }
+      // Outbound Leg Pickup: The original pickup location
+      return originalPickup;
     })(),
+    
+    // Effective Destination: Swaps to Original Return Location for ONGOING trip
     'effectiveDestination': (() {
       final st = (booking['status'] ?? '').toString().toUpperCase();
-      if (st == 'ONGOING') return booking['returnLocation'] ?? booking['destination'] ?? 'N/A';
-      return booking['destination'] ?? 'N/A';
+      if (st == 'ONGOING') {
+        // Return Leg Destination: The original return location (back to pickup spot)
+        return originalReturnLocation;
+      }
+      // Outbound Leg Destination: The original destination
+      return originalDestination;
     })(),
+    
+    // Effective Pickup Date/Time: Uses returnDateTime for ONGOING trip
     'effectivePickupDateTime': (() {
       final st = (booking['status'] ?? '').toString().toUpperCase();
       if (st == 'ONGOING') return booking['returnDateTime'] ?? booking['pickupDateTime'];
       return booking['pickupDateTime'];
     })(),
+    
     'purpose': booking['purpose'] ?? 'N/A',
     'rejectionReason': booking['rejectionReason'],
     'userId': booking['userId'] ?? booking['userID'],
@@ -183,13 +208,22 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
       WriteBatch batch = FirebaseFirestore.instance.batch();
 
       // 1. Update the global approval_status collection (for Admin/Visibility)
+      // Note: This relies on your security rules allowing the write.
       DocumentReference globalRef = FirebaseFirestore.instance.collection('approval_status').doc(bookingId);
       batch.update(globalRef, {'status': newStatus});
 
       // 2. Update the user's personal bookings collection (if docId exists)
+      // Note: This relies on your security rules allowing the write.
       if (personalDocId != null) {
         DocumentReference userRef = FirebaseFirestore.instance.collection('user').doc(userId).collection('bookings').doc(personalDocId);
         batch.update(userRef, {'status': newStatus});
+      }
+      
+      // 3. Update the driver's assigned_trip collection (since the status changes are driver-initiated)
+      final String? assignedDriverId = bookingData['assignedDriver'];
+      if (assignedDriverId != null && assignedDriverId.isNotEmpty) {
+           DocumentReference driverRef = FirebaseFirestore.instance.collection('user').doc(assignedDriverId).collection('assigned_trip').doc(bookingId);
+           batch.update(driverRef, {'status': newStatus});
       }
 
       await batch.commit();
@@ -237,6 +271,7 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
     return '$hour:$minute $ampm';
   }
 
+  // Helper to safely get DateTime for StartTripState calculation
   DateTime? _getPickupDateTime() {
     final status = (bookingData['status']?.toString().toUpperCase() ?? '');
     final rawData = status == 'ONGOING' ? bookingData['rawReturnDate'] ?? bookingData['returnDateTime'] : bookingData['rawPickupDate'] ?? bookingData['pickupDateTime'];
@@ -249,43 +284,10 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
         final parsed = DateTime.tryParse(rawData);
         if (parsed != null) return parsed;
       }
+      // If it's already a DateTime (though rare from Firestore)
+      if (rawData is DateTime) return rawData;
     }
     
-    try {
-      final display = bookingData['pickupDate'];
-      if (display is String && display.contains('•')) {
-        final parts = display.split('•');
-        final datePart = parts[0].trim();
-        final timePart = parts[1].trim();
-
-        final dateRegex = RegExp(r'(\d+)\s+([A-Za-z]+)\s+(\d{4})');
-        final dateMatch = dateRegex.firstMatch(datePart);
-        if (dateMatch != null) {
-          final day = int.parse(dateMatch.group(1)!);
-          final monthStr = dateMatch.group(2)!;
-          final year = int.parse(dateMatch.group(3)!);
-          
-          final monthMap = {
-            'Jan': 1, 'Feb': 2, 'Mar': 3, 'Apr': 4, 'May': 5, 'Jun': 6,
-            'Jul': 7, 'Aug': 8, 'Sep': 9, 'Oct': 10, 'Nov': 11, 'Dec': 12
-          };
-          final month = monthMap[monthStr] ?? 1;
-
-          final timeTokens = timePart.split(' ');
-          final hm = timeTokens[0].split(':');
-          int hour = int.parse(hm[0]);
-          final minute = int.parse(hm[1]);
-          final ampm = timeTokens.length > 1 ? timeTokens[1].toUpperCase() : 'AM';
-          if (ampm == 'PM' && hour < 12) hour += 12;
-          if (ampm == 'AM' && hour == 12) hour = 0;
-
-          return DateTime(year, month, day, hour, minute);
-        }
-      }
-    } catch (e) {
-      debugPrint('Pickup date parse failure: $e');
-    }
-
     return null;
   }
   
@@ -303,30 +305,25 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
     
     final now = DateTime.now();
     
+    // Check if the scheduled time is for today
     if (pickupDateTime.year != now.year || pickupDateTime.month != now.month || pickupDateTime.day != now.day) {
       return StartTripState.cannotStart;
     }
     
-    if (currentStatus == 'ONGOING') {
-      final DateTime startWindow = pickupDateTime.subtract(const Duration(minutes: 30));
-      if (now.isBefore(startWindow)) {
-        return StartTripState.cannotStart;
-      }
-      if (now.isBefore(pickupDateTime)) {
-        return StartTripState.canStart;
-      }
-    } else {
-      if (now.isBefore(pickupDateTime)) {
-        return StartTripState.canStart;
-      }
-    }
-
+    // Check for late start (over 1 hour past scheduled time)
     final Duration timeDifference = now.difference(pickupDateTime);
-    if (timeDifference <= _maxLateTolerance) {
-        return StartTripState.lateWithConfirmation;
+    if (timeDifference > _maxLateTolerance) {
+        return StartTripState.cannotStart;
     }
 
-    return StartTripState.cannotStart;
+    // Trip is APPROVED (Outbound) or ONGOING (Return)
+    if (now.isBefore(pickupDateTime)) {
+      // It's before the scheduled time
+      return StartTripState.canStart;
+    } else {
+      // It's past the scheduled time, but within the 1-hour late tolerance
+      return StartTripState.lateWithConfirmation;
+    }
   }
   
   int _calculateLateMinutes() {
@@ -338,7 +335,6 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
     return difference.inMinutes.clamp(0, _maxLateTolerance.inMinutes);
   }
 
-  // --- FIXED OVERFLOW HERE ---
   void _showLateStartConfirmationDialog(int lateMinutes) {
     showDialog(
       context: context,
@@ -385,7 +381,7 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
               onPressed: () async {
                 Navigator.of(dialogContext).pop();
                 // SYNC TO FIRESTORE
-                await _syncStatusToFirestore('ONGOING');
+                await _syncStatusToFirestore('IN_PROGRESS');
                 if (mounted) {
                    Navigator.push(context, MaterialPageRoute(builder: (context) => DriTripPage(tripDetails: bookingData)));
                 }
@@ -400,24 +396,17 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
   String _getStartTripErrorReason() {
     final currentStatus = (bookingData['status']?.toUpperCase() ?? 'N/A');
     final pickupDateTime = _getPickupDateTime();
+    
+    if (currentStatus != 'APPROVED' && currentStatus != 'ONGOING') return 'Status is $currentStatus. Trip must be APPROVED or ONGOING.';
     if (pickupDateTime == null) return 'Error: Missing or invalid pickup date/time.';
 
     final now = DateTime.now();
     
-    if (currentStatus == 'ONGOING') {
-      if (pickupDateTime.year != now.year || pickupDateTime.month != now.month || pickupDateTime.day != now.day) {
-        return 'Return trip is not scheduled for today.';
-      }
-      return 'You can start the return trip only 30 minutes before the scheduled time.';
-    }
-
-    if (currentStatus != 'APPROVED') return 'Status is $currentStatus. Trip must be APPROVED.';
     if (pickupDateTime.year != now.year || pickupDateTime.month != now.month || pickupDateTime.day != now.day) return 'Trip is not scheduled for today.';
 
     return 'Scheduled time was over 1 hour ago. Call admin for more.';
   }
   
-  // --- FIXED OVERFLOW HERE TOO ---
   void _showStartTripErrorDialog(String reason) {
     showDialog(
       context: context,
@@ -646,7 +635,7 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
               decoration: BoxDecoration(color: Colors.grey.shade100, borderRadius: BorderRadius.circular(6)),
               child: Text(currentStatus, style: TextStyle(color: _statusColor(currentStatus), fontSize: 12, fontWeight: FontWeight.bold)),
             ),
-            if (currentStatus == 'APPROVED' || currentStatus == 'IN_PROGRESS') _buildPhoneIconButton(),
+            if (currentStatus == 'APPROVED' || currentStatus == 'IN_PROGRESS' || currentStatus == 'ONGOING') _buildPhoneIconButton(),
           ]),
         ],
       ),
@@ -781,8 +770,9 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
                 _buildInfoRow('Pick-Up Date & Time', pickupDateSafe),
                 _buildInfoRow('Return Date & Time', returnDateSafe),
                 _buildInfoRow('Number of Pax', bookingData['pax']?.toString()),
-                _buildInfoRow('Destination', bookingData['effectiveDestination']),
-                _buildInfoRow('Pick-Up Location', bookingData['effectivePickupLocation']),
+                // Use the effective fields here for the displayed route
+                _buildInfoRow('Pick-Up Location (Current)', bookingData['effectivePickupLocation']),
+                _buildInfoRow('Destination (Current)', bookingData['effectiveDestination']),
                 _buildInfoRow('Purpose', bookingData['purpose']),
                 _buildInfoRow('Estimated KM', _estimatedKm),
                 _buildDownloadableInfoRow('Supported Document', _uploadedDocName, _uploadedDocumentBase64),
