@@ -133,7 +133,7 @@ flutter:
   
 # ⭐️ MODIFIED: Configuration for the Launcher Icon with Adaptive Icons to fix shape ⭐️
 flutter_launcher_icons:
-  image_path: "assets/perkeso.png"
+  image_path: "assets/logo.png"
   android: true
   ios: true
   remove_alpha_channel: false 
@@ -141,7 +141,7 @@ flutter_launcher_icons:
   # --- Adaptive Icons Configuration (For modern Android) ---
   # These lines help fix the shape and size issues on Android O and later.
   # android_adaptive_icon_foreground: "assets/logo_fg.png" # RECOMMENDED: Use a separate image without the white circle background
-  android_adaptive_icon_foreground: "assets/perkeso.png" # Using the same logo as a single foreground image
-  android_adaptive_icon_background: "#ffffff" # Set the background to white (as in your original icon)
+  android_adaptive_icon_foreground: "assets/logo.png" # Using the same logo as a single foreground image
+  #android_adaptive_icon_background: "#ffffff" # Set the background to white (as in your original icon)
   # The adaptive icon generator will combine the foreground image with the solid background color.
   # This ensures the logo stays within the safe zone of various icon shapes (circles, squares, squircle, etc.).
