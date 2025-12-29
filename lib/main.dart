@@ -1,10 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-// ⭐️ ADDED: Import for persistent login state
+// Import for persistent login state
 import 'package:shared_preferences/shared_preferences.dart'; 
-
-// Ensure no line like: 'import 'firebase_options.dart';' is present
 
 import 'dashboard.dart';
 import 'myBooking.dart';
@@ -13,9 +11,7 @@ import 'DriDash.dart';
 import 'dashboard2.dart'; 
 
 // ⭐️ MANUAL CONFIGURATION: DEFINE YOUR FIREBASE OPTIONS HERE ⭐️
-// 🛑 CRITICAL: YOU MUST REPLACE THE PLACEHOLDERS BELOW WITH YOUR ACTUAL KEYS 🛑
 const FirebaseOptions kDefaultFirebaseOptions = FirebaseOptions(
-  // The API key you provided earlier
   apiKey: "AIzaSyDv_Id7QCJKYDxZXSl0_wOU_GqGIZpFBM4",
   appId: "1:1026663384766:android:c9abcbaa2cdc386b4a00ef",
   messagingSenderId: "1026663384766",
@@ -31,48 +27,29 @@ const Color kWarningColor = Colors.red;
 const Color kBackgroundColor = Color(0xFFF5F5F5); // Background 800
 const Color kLightBlueWave = Color(0xFFE0F7FA); // Light cyan for the waves
 
-// Function to determine the initial route based on user type
-String _getInitialRoute(bool isLoggedIn, bool isDriver, bool isApprover) {
-  if (!isLoggedIn) {
-    return '/login';
-  } else if (isDriver) {
-    return '/dridash';
-  } else if (isApprover) {
-    return '/appdash';
-  } else {
-    return '/dashboard'; // Default user
-  }
-}
 
+// ⭐️ MODIFIED main(): Removed initial route logic. ⭐️
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   
-  // ⭐️ INITIALIZE FIREBASE ⭐️
+  // 1. INITIALIZE FIREBASE ONLY
   try {
     await Firebase.initializeApp(
       options: kDefaultFirebaseOptions,
     );
   } catch (e) {
-    print("FATAL ERROR: Firebase Initialization Failed. Error: $e");
+    // This FATAL error is the one you must ensure is gone first!
+    print("FATAL ERROR: Firebase Initialization Failed. Error: $e"); 
   }
 
-  // ⭐️ ADDED: Shared Preferences Login Check ⭐️
-  final SharedPreferences prefs = await SharedPreferences.getInstance();
-  final bool isLoggedIn = prefs.getBool('isLoggedIn') ?? false;
-  final bool isDriver = prefs.getBool('isDriver') ?? false;
-  final bool isApprover = prefs.getBool('isApprover') ?? false;
-  
-  // Determine the correct home widget based on the saved state
-  final String initialRoute = _getInitialRoute(isLoggedIn, isDriver, isApprover);
-  
-  runApp(IBookingApp(initialRoute: initialRoute));
+  // 2. Run the App, letting the AuthWrapper handle the initial screen.
+  runApp(const IBookingApp());
 }
 
 class IBookingApp extends StatelessWidget {
-  // ⭐️ ADDED: initialRoute parameter to control the first screen ⭐️
-  final String initialRoute; 
+  // Removed final String initialRoute; 
   
-  const IBookingApp({super.key, required this.initialRoute});
+  const IBookingApp({super.key});
 
   @override
   Widget build(BuildContext context) {
@@ -98,8 +75,8 @@ class IBookingApp extends StatelessWidget {
           secondary: kAccentColor,
         ),
       ),
-      // ⭐️ MODIFIED: Use initialRoute to determine the start screen ⭐️
-      initialRoute: initialRoute, 
+      // ⭐️ MODIFIED: Using 'home' with AuthWrapper to manage the root screen ⭐️
+      home: const AuthWrapper(), 
       routes: {
         '/login': (context) => const LoginPage(),
         '/dashboard': (context) => const DashboardScreen(),
@@ -111,6 +88,54 @@ class IBookingApp extends StatelessWidget {
     );
   }
 }
+
+// ⭐️ ADDED: AuthWrapper Widget to Handle Login State Persistence ⭐️
+class AuthWrapper extends StatelessWidget {
+  const AuthWrapper({super.key});
+
+  // Helper function to get the initial role from a logged-in User
+  Widget _getRoleBasedScreen(User user) {
+    final userEmail = user.email ?? '';
+    if (userEmail.startsWith("driver@")) {
+      return const DriDash();
+    } else if (userEmail.startsWith("approver@")) {
+      return const AppDash();
+    } else {
+      return const DashboardScreen(); // Default user
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    // StreamBuilder listens to the actual Firebase Authentication state
+    return StreamBuilder<User?>(
+      stream: FirebaseAuth.instance.authStateChanges(),
+      builder: (context, snapshot) {
+        // 1. Connection check (while Firebase is checking auth status)
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          // You can show a splash screen or a loading indicator here
+          return const Scaffold(
+              body: Center(child: CircularProgressIndicator(color: kPrimaryColor)));
+        }
+
+        final User? user = snapshot.data;
+
+        // 2. User is NOT logged in (user is null)
+        if (user == null) {
+          // If the user is not logged in, show the login page
+          return const LoginPage();
+        } 
+        
+        // 3. User IS logged in (user is NOT null)
+        else {
+          // If the user is logged in, navigate to the correct dashboard based on role
+          return _getRoleBasedScreen(user);
+        }
+      },
+    );
+  }
+}
+
 
 // --- START: Wavy Background Clippers ---
 // (Wavy Clipper classes are unchanged)
@@ -179,13 +204,14 @@ class _LoginPageState extends State<LoginPage> {
   bool _isLoading = false; 
 
   // Function to save login state and user role
+  // This is still needed to set up role for subsequent logic/Firestore Rules
   Future<void> _saveLoginState(String userEmail) async {
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     
     // 1. Save general login state
     await prefs.setBool('isLoggedIn', true);
     
-    // 2. Save user role for quick checks in main()
+    // 2. Save user role for quick checks 
     final isDriver = userEmail.startsWith("driver@");
     final isApprover = userEmail.startsWith("approver@");
     
@@ -219,7 +245,7 @@ class _LoginPageState extends State<LoginPage> {
       if (!mounted) return;
 
       if (userEmail != null) {
-        // ⭐️ ADDED: Save login state after successful login ⭐️
+        // Save login state after successful login
         await _saveLoginState(userEmail);
         
         // Role-based navigation using email prefix
@@ -253,6 +279,7 @@ class _LoginPageState extends State<LoginPage> {
     }
   }
 
+  // ... (InputDecoration and build methods remain the same)
   InputDecoration _fieldDecoration(String hint) {
     return InputDecoration(
       hintText: hint,
@@ -315,13 +342,8 @@ class _LoginPageState extends State<LoginPage> {
                     Center(
                       child: Column(
                         children: [
-                          // ⭐️ LOGO USAGE HERE: You can place your 'assets/logo.png' here ⭐️
                           Image.asset('assets/perkeso.png',
                               height: 90, fit: BoxFit.contain),
-                          // Example for your new logo (if you want both)
-                          // const SizedBox(height: 10.0),
-                          // Image.asset('assets/logo.png', height: 50, fit: BoxFit.contain), 
-                          
                           const SizedBox(height: 8.0),
                           const Text(
                             'SmartBooking',

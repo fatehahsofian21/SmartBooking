@@ -282,13 +282,14 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
     }
   }
 
+  // FIX: Swapped logic to match the new item positions
   void _onTabTapped(int index) {
-    if (index == 2) return; 
+    if (index == 2) return; // History tab
     
-    if (index == 0) { 
-      Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const DriBookingListPage()));
-    } else if (index == 1) { 
+    if (index == 0) { // Home tab (New position)
       Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const DriDash()));
+    } else if (index == 1) { // Approved Trip tab (New position)
+      Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const DriBookingListPage()));
     }
   }
 
@@ -397,14 +398,15 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
         backgroundColor: kPrimaryColor,
         selectedItemColor: Colors.white,
         unselectedItemColor: Colors.white70,
+        // FIX: Swapped 'Home' and 'Approved Trip'
         items: const [
-          BottomNavigationBarItem(
-            icon: Icon(Icons.navigation_rounded),
-            label: 'Approved Trip',
-          ),
           BottomNavigationBarItem(
             icon: Icon(Icons.home_rounded),
             label: 'Home',
+          ),
+          BottomNavigationBarItem(
+            icon: Icon(Icons.navigation_rounded),
+            label: 'Approved Trip',
           ),
           BottomNavigationBarItem(
             icon: Icon(Icons.history_rounded),

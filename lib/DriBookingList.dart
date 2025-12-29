@@ -267,12 +267,9 @@ class _DriBookingListPageState extends State<DriBookingListPage> {
                 return Center(child: Text('Error loading user details: ${userDetailsSnapshot.error}'));
               }
               
-              final allMappedTrips = userDetailsSnapshot.data ?? [];
+              final List<Map<String, dynamic>> allMappedTrips = userDetailsSnapshot.data ?? [];
 
-              final int totalUpcoming = allMappedTrips.length; 
-              // Build today's list but order so upcoming trips (>= now) appear first
-              final now = DateTime.now();
-
+              // Helper function to get the date for sorting
               DateTime? pickupFor(Map<String, dynamic> t) {
                 final raw = t['rawPickupDate'];
                 if (raw == null) return null;
@@ -284,38 +281,25 @@ class _DriBookingListPageState extends State<DriBookingListPage> {
                 return null;
               }
 
-              final List<Map<String, dynamic>> todaysUnsorted = allMappedTrips
+              // --- FIX: Sort allMappedTrips in INCREASING order (oldest date/soonest action first) ---
+              allMappedTrips.sort((a, b) {
+                final da = pickupFor(a) ?? DateTime.fromMillisecondsSinceEpoch(0);
+                final db = pickupFor(b) ?? DateTime.fromMillisecondsSinceEpoch(0);
+                // Ascending order: compare a to b
+                return da.compareTo(db); 
+              });
+              // -----------------------------------------------------------------------------------------
+
+              final int totalUpcoming = allMappedTrips.length; 
+              final now = DateTime.now();
+
+              // Filter for today's trips
+              final List<Map<String, dynamic>> todayTrips = allMappedTrips
                   .where((t) => _isToday(t['rawPickupDate']))
                   .toList();
+                  
+              // Note: todayTrips is already sorted ascending due to allMappedTrips sort
 
-              final upcoming = <Map<String, dynamic>>[];
-              final past = <Map<String, dynamic>>[];
-
-              for (final t in todaysUnsorted) {
-                final p = pickupFor(t);
-                if (p == null) {
-                  // If no pickup time, treat as past to avoid showing at top
-                  past.add(t);
-                } else if (p.isBefore(now)) {
-                  past.add(t);
-                } else {
-                  upcoming.add(t);
-                }
-              }
-
-              // Sort upcoming ascending (soonest first) and past ascending (earlier first)
-              upcoming.sort((a, b) {
-                final da = pickupFor(a) ?? DateTime.fromMillisecondsSinceEpoch(0);
-                final db = pickupFor(b) ?? DateTime.fromMillisecondsSinceEpoch(0);
-                return da.compareTo(db);
-              });
-              past.sort((a, b) {
-                final da = pickupFor(a) ?? DateTime.fromMillisecondsSinceEpoch(0);
-                final db = pickupFor(b) ?? DateTime.fromMillisecondsSinceEpoch(0);
-                return da.compareTo(db);
-              });
-
-              final List<Map<String, dynamic>> todayTrips = [...upcoming, ...past];
               final int todayCount = todayTrips.length;
 
               final List<Map<String, dynamic>> displayedTrips = 

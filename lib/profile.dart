@@ -36,8 +36,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   // State for Driver Role and Rating
   String? _userRole; 
-  double _driverAverageRating = 0.0; // Defaults to 0.0 for new drivers/null, as requested.
-  int _totalReviews = 0; // Fetched, but now removed from display
+  double _driverAverageRating = 5.0; // Defaults to 5.0 as requested
+  int _totalReviews = 0; 
 
   final _formKey = GlobalKey<FormState>();
   final TextEditingController _nameController = TextEditingController();
@@ -88,6 +88,66 @@ class _ProfileScreenState extends State<ProfileScreen> {
     return displayName;
   }
 
+  // ⭐️ NEW FUNCTION: Fetch and Calculate Driver Rating ⭐️
+  Future<void> _fetchDriverRating() async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null || _userRole != 'driver') {
+      return; // Only fetch rating for drivers
+    }
+
+    try {
+      // 1. Query the feedback_complaint collection for the current driver's ID
+      final snapshot = await FirebaseFirestore.instance
+          .collection('feedback_complaint')
+          .where('driverId', isEqualTo: user.uid)
+          .get();
+
+      double totalRating = 0;
+      int count = 0;
+
+      // 2. Aggregate the ratings
+      for (var doc in snapshot.docs) {
+        final feedbackData = doc.data()['feedback'] as Map<String, dynamic>?;
+        
+        if (feedbackData != null) {
+          final rating = (feedbackData['rating'] is num) ? feedbackData['rating'].toDouble() : null;
+          final type = (feedbackData['type'] is String) ? feedbackData['rating'] : 'FEEDBACK'; // Check type if necessary
+
+          if (rating != null && rating >= 1.0 && rating <= 5.0) {
+            totalRating += rating;
+            count++;
+          }
+        }
+      }
+
+      double newAverage = 5.0; // Defaults to 5.0
+      if (count > 0) {
+        newAverage = totalRating / count;
+      }
+      
+      // 3. Update the Firestore user document with the new aggregate data
+      await FirebaseFirestore.instance.collection('user').doc(user.uid).set(
+        {
+          'averageRating': newAverage,
+          'totalReviews': count,
+        },
+        SetOptions(merge: true)
+      );
+
+      // 4. Update the local state
+      if (mounted) {
+        setState(() {
+          _driverAverageRating = newAverage;
+          _totalReviews = count;
+        });
+      }
+
+    } catch (e) {
+      print('Error fetching driver rating: $e');
+      // If error occurs, keep the default 5.0 rating (or previously fetched rating)
+    }
+  }
+
   void _fetchUserData() async {
     final user = FirebaseAuth.instance.currentUser;
     if (user == null) {
@@ -119,12 +179,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
       final DateTime? fetchedExpiryDate = expiryTimestamp?.toDate();
       final String? fetchedLicenseName = data?['licenseFileName'];
 
-      // Fetch driver rating data
-      // Safely cast to double, defaulting to 0.0 if null or not a number (new driver)
+      // Fetch driver rating data from user document (will be overwritten if _fetchDriverRating runs)
       final double fetchedAverageRating = (data?['averageRating'] is num) 
           ? data!['averageRating'].toDouble() 
-          : 0.0;
-      // Fetch total reviews
+          : 5.0; // Default to 5.0 locally if not found
       final int fetchedTotalReviews = (data?['totalReviews'] is num) 
           ? data!['totalReviews'].toInt() 
           : 0;
@@ -153,6 +211,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
       // Update Expiry Date Controller
       if (_licenseExpiryDate != null) {
         _licenseExpiryController.text = DateFormat('dd MMM yyyy').format(_licenseExpiryDate!);
+      }
+      
+      // Fetch the current calculated rating only if the user is a driver 
+      if (_userRole == 'driver') {
+        await _fetchDriverRating();
       }
 
     } catch (e) {
@@ -485,6 +548,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
         updateData, 
         SetOptions(merge: true)
       );
+      
+      // RE-FETCH RATING: Since an update occurred, ensure the rating calculation is run again for local state consistency.
+      if (_userRole == 'driver') {
+        await _fetchDriverRating(); 
+      }
 
       // Show success message
       if (mounted) {
@@ -706,7 +774,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     );
   }
 
-  // UPDATED: Widget to display the Driver's Accumulated Rating (Stars only, NO text)
+  // ⭐️ MODIFIED: Widget to display the Driver's Accumulated Rating (Stars + Numeric) ⭐️
   Widget _buildDriverRating() {
     // Only show this section if the user role is 'driver'
     if (_userRole != 'driver') {
@@ -742,13 +810,27 @@ class _ProfileScreenState extends State<ProfileScreen> {
       return Row(mainAxisAlignment: MainAxisAlignment.center, children: stars);
     }
 
-    return Padding( // Used Padding instead of Container to remove the box/shadow
-      padding: const EdgeInsets.only(bottom: 20.0), // Spacing after the rating
+    return Padding( 
+      padding: const EdgeInsets.only(bottom: 20.0), 
       child: Center(
         child: Column(
           children: [
-            // Removed: Rating text
-            buildStarRating(),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                buildStarRating(),
+                const SizedBox(width: 8),
+                // ⭐️ FIX APPLIED HERE: Display numeric rating (e.g., (5.0)) ⭐️
+                Text(
+                  '(${_driverAverageRating.toStringAsFixed(1)})',
+                  style: const TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.bold,
+                    color: Colors.black87,
+                  ),
+                ),
+              ],
+            ),
           ],
         ),
       ),

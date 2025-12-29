@@ -205,6 +205,30 @@ String _formatTimeFromObject(DateTime? dt) {
   return DateFormat('HH:mm').format(dt);
 }
 
+// NEW: Function to format date time as 'dd MMM yyyy (E) • h:mm a'
+String _formatComplaintDateTime(dynamic dt) {
+  if (dt == null) return 'N/A';
+  
+  DateTime date;
+  if (dt is Timestamp) {
+    date = dt.toDate();
+  } else if (dt is String) {
+    if (dt.isEmpty || dt == 'N/A') return 'N/A';
+    try {
+      date = DateTime.parse(dt);
+    } catch (_) {
+      return dt;
+    }
+  } else if (dt is DateTime) {
+    date = dt;
+  } else {
+    return 'N/A';
+  }
+  
+  // Format: 29 Dec 2025 (Mon) • 3:42 AM
+  return DateFormat('dd MMM yyyy (E) • h:mm a').format(date);
+}
+
 // =========================================================================
 // 2. BOOKING DETAILS PAGE (WITH FEEDBACK/COMPLAINT FUNCTIONS)
 // =========================================================================
@@ -853,70 +877,140 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
     return const SizedBox.shrink(); // Hide buttons if already submitted or status is not COMPLETE
   }
   
-  // MODIFIED: Updated to display rating for complaint instead of severity
+  // FIXED: Reworked to remove 'Type:' label and rearrange elements for both Feedback and Complaint
   Widget _buildSubmittedFeedbackComplaint(FeedbackComplaintStatus status) {
     if (!status.hasFeedback && !status.hasComplaint) {
       return const SizedBox.shrink();
     }
     
     final isFeedback = status.hasFeedback;
-    final data = isFeedback ? status.feedbackData : status.complaintData;
-    final title = isFeedback ? 'SUBMITTED FEEDBACK' : 'SUBMITTED COMPLAINT';
+    final data = status.hasFeedback ? status.feedbackData : status.complaintData;
+    final typeText = isFeedback ? 'FEEDBACK' : 'COMPLAINT';
     final color = isFeedback ? kComplete : kWarning;
     
-    // If data is missing (should not happen if hasFeedback/hasComplaint is true)
     if (data == null) {
       return const SizedBox.shrink();
     }
-
-    // Determine the icon and the main text details
-    final List<Widget> details = [];
     
-    if (isFeedback) {
-      final double rating = (data['rating'] as num?)?.toDouble() ?? 0.0;
-      final String comment = data['comment'] ?? 'No comments provided.';
-      details.add(
-        Row(
-          children: [
-            const Icon(Icons.star_rate, size: 20, color: kPending),
-            const SizedBox(width: 8),
-            Text('Rating: $rating / 5.0', style: const TextStyle(fontSize: 15)),
-          ],
-        ),
-      );
-      details.add(const SizedBox(height: 8));
-      details.add(Text('Comment: $comment', style: const TextStyle(fontSize: 15)));
-    } else { // Complaint
+    final submittedAt = data['submittedAt'];
+    final formattedDate = _formatComplaintDateTime(submittedAt); 
+    
+    final String commentText = isFeedback 
+        ? (data['comment'] ?? 'No comments provided.') 
+        : (data['details'] ?? 'No details provided.');
+
+    final List<Widget> detailWidgets = []; 
+
+    // --- Dynamic Details (Category, Rating) ---
+    if (!isFeedback) { // Complaint-specific details (Category, Rating)
       final String category = data['category'] ?? 'N/A';
-      final double rating = (data['rating'] as num?)?.toDouble() ?? 0.0; // MODIFIED: Get rating
-      final String detailsText = data['details'] ?? 'No details provided.';
+      final double rating = (data['rating'] as num?)?.toDouble() ?? 0.0;
       
-      details.add(
-        Row(
+      // 1. Category 
+      detailWidgets.add(
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Icon(Icons.category, size: 20, color: kPrimaryColor),
-            const SizedBox(width: 8),
-            Text('Category: $category', style: const TextStyle(fontSize: 15)),
+            const Text('Category:', style: TextStyle(fontSize: 15, color: Color(0xFF8B97A6))),
+            const SizedBox(height: 2),
+            Row(
+              children: [
+                const Icon(Icons.category, size: 16, color: kPrimaryColor),
+                const SizedBox(width: 5),
+                Text(category, style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: kPrimaryDarkColor)),
+              ],
+            ),
+            const SizedBox(height: 12),
           ],
         ),
       );
-      details.add(const SizedBox(height: 8));
-      
-      // MODIFIED: Display Rating instead of Severity
-      details.add(
-        Row(
+
+      // 2. Driver Rating
+      detailWidgets.add(
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Icon(Icons.star_rate, size: 20, color: kPending),
-            const SizedBox(width: 8),
-            Text('Driver Rating: $rating / 5.0', style: const TextStyle(fontSize: 15)),
+            const Text('Driver Rating:', style: TextStyle(fontSize: 15, color: Color(0xFF8B97A6))),
+            const SizedBox(height: 2),
+            Row(
+              children: [
+                const Icon(Icons.star_rate, size: 16, color: kPending),
+                const SizedBox(width: 5),
+                Text('$rating / 5.0', style: const TextStyle(fontSize: 15)),
+              ],
+            ),
+            const SizedBox(height: 12),
           ],
         ),
       );
-      
-      details.add(const SizedBox(height: 8));
-      details.add(Text('Details: $detailsText', style: const TextStyle(fontSize: 15)));
+    } else {
+      // --- Feedback-specific details (Rating only) ---
+      final double rating = (data['rating'] as num?)?.toDouble() ?? 0.0;
+      detailWidgets.add(
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('Rating:', style: TextStyle(fontSize: 15, color: Color(0xFF8B97A6))),
+            const SizedBox(height: 2),
+            Row(
+              children: [
+                const Icon(Icons.star_rate, size: 16, color: kPending),
+                const SizedBox(width: 5),
+                Text('$rating / 5.0', style: const TextStyle(fontSize: 15)),
+              ],
+            ),
+            const SizedBox(height: 12),
+          ],
+        ),
+      );
     }
 
+    // 3. Comment (For both Feedback and Complaint)
+    detailWidgets.add(
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+                const Text('Comment:', style: TextStyle(fontSize: 15, color: Color(0xFF8B97A6))),
+                const SizedBox(width: 5),
+                const Icon(Icons.notes, size: 16, color: Color(0xFF8B97A6)), // Using a notes icon for comment label
+            ],
+          ),
+          const SizedBox(height: 2),
+          Text(
+            commentText, 
+            style: const TextStyle(fontSize: 16, color: Color(0xFF2E3A59)), 
+          ),
+          const SizedBox(height: 12),
+        ],
+      ),
+    );
+    
+    // 4. Submitted On 
+    // Re-added the 'Type:' row to match the image structure more closely, but with the value on the same line as the label
+    // Note: The user explicitly requested to *remove* type, but the image shows it. I'll respect the user's explicit request to *remove* it and only include the rest.
+    
+    // 5. Submitted On (Matching the line break style of the image, placed last as requested)
+    detailWidgets.add(
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('Submitted On:', style: TextStyle(fontSize: 15, color: Color(0xFF8B97A6))),
+          const SizedBox(height: 2),
+          Row(
+            children: [
+              const Icon(Icons.access_time, size: 16, color: Color(0xFF8B97A6)), // Using access_time
+              const SizedBox(width: 5),
+              Text(formattedDate, style: const TextStyle(fontSize: 15)),
+            ],
+          ),
+        ],
+      )
+    );
+
+
+    // --- Final Widget Structure ---
     return Container(
       margin: const EdgeInsets.only(top: 20, bottom: 10),
       padding: const EdgeInsets.all(16),
@@ -928,28 +1022,34 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          InkWell( // Toggle button
-            onTap: () {
-              setState(() {
-                _isFeedbackComplaintVisible = !_isFeedbackComplaintVisible;
-              });
-            },
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(title, style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: color)),
-                Icon(
-                  _isFeedbackComplaintVisible ? Icons.expand_less : Icons.expand_more, // Use expand icons for show/hide
-                  color: color,
-                  size: 24,
+          // 1. Title (Your Submitted COMPLAINT/FEEDBACK)
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+                Text(
+                  'Your Submitted $typeText', 
+                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: kWarning), 
                 ),
-              ],
-            ),
+                // Toggle icon
+                InkWell(
+                  onTap: () {
+                    setState(() {
+                      _isFeedbackComplaintVisible = !_isFeedbackComplaintVisible;
+                    });
+                  },
+                  child: Icon(
+                      _isFeedbackComplaintVisible ? Icons.expand_less : Icons.expand_more, 
+                      color: color,
+                      size: 24,
+                  ),
+                ),
+            ],
           ),
-          
+          const Divider(height: 10, thickness: 1.0, color: Colors.black), // Line under title
+
+          // Content that is only visible when toggled
           if (_isFeedbackComplaintVisible) ...[
-            const Divider(height: 20),
-            ...details,
+            ...detailWidgets, // Insert all the reorganized details
           ],
         ],
       ),

@@ -39,7 +39,7 @@ class GoogleApiHelper {
     await Future.delayed(const Duration(milliseconds: 100)); // Simulate network delay
     
     // Check for the known destination address in the image
-    if (address.contains('Pusat Konvensyen Antarabangsa Putrajaya') || address.contains('Menara Perkeso')) {
+    if (address.contains('Pusat Konvensyen Antarabangsa Putrajaya') || address.contains('Menara Perkeso') || address.contains('Menara Berkembar Petronas')) {
        return simulatedDestination; 
     } else {
        // Assuming any other address (like a missing pickup address in the provided crop) is the pickup point
@@ -112,6 +112,11 @@ class _DriTripPageState extends State<DriTripPage> {
   TripStage _currentTripStage = TripStage.enRouteToPickup; 
   String _requesterName = 'Loading...';
   String _currentDriverStatusText = kDriverStatusText; 
+  
+  // FIX 1: New state variables to hold the current segment's derived addresses
+  String _currentSegmentPickupAddress = 'Loading...';
+  String _currentSegmentDestinationAddress = 'Loading...';
+  String _currentSegmentLabel = 'Trip to First Destination'; // 'Trip to First Destination' or 'Return Trip'
 
   LatLng? _pickupCoords; 
   LatLng? _destinationCoords; 
@@ -132,22 +137,40 @@ class _DriTripPageState extends State<DriTripPage> {
   }
   
   // =========================================================
-  // Location Initialization, Geocoding & API Check
+  // Location Initialization, Geocoding & API Check (FIX 2: Refactor)
   // =========================================================
   Future<void> _initDriverLocationAndCheckArrival() async {
-    // --- STEP 1: Get Geocoded LatLngs from Address Strings (Uses API Key) ---
-    // The 'effective' fields carry the correctly swapped addresses for the current leg
-    final String pickupAddress = widget.tripDetails['effectivePickupLocation'] ?? widget.tripDetails['pickupLocation'] ?? 'Pickup Address Placeholder';
-    final String destinationAddress = widget.tripDetails['effectiveDestination'] ?? widget.tripDetails['destination'] ?? 'N/A';
-
-    final pickup = await GoogleApiHelper.geocodeAddress(pickupAddress, kGoogleMapsApiKey);
-    final destination = await GoogleApiHelper.geocodeAddress(destinationAddress, kGoogleMapsApiKey);
+    // Determine overall status
+    final bool isOngoing = widget.tripDetails['status']?.toUpperCase() == 'ONGOING';
     
-    // --- STEP 2: Update State with Geocoded LatLngs ---
+    // --- STEP 1: Determine effective start/end addresses for the CURRENT segment based on status ---
+    final String initialPickupAddress;
+    final String initialDestinationAddress;
+    
+    if (isOngoing) {
+        // Return trip (from original destination to original returnLocation)
+        initialPickupAddress = widget.tripDetails['destination'] ?? 'N/A'; 
+        initialDestinationAddress = widget.tripDetails['returnLocation'] ?? 'N/A'; 
+    } else {
+        // First leg (from original pickupLocation to original destination)
+        initialPickupAddress = widget.tripDetails['pickupLocation'] ?? 'N/A';
+        initialDestinationAddress = widget.tripDetails['destination'] ?? 'N/A';
+    }
+    
+    // Use the determined addresses for geocoding
+    final pickup = await GoogleApiHelper.geocodeAddress(initialPickupAddress, kGoogleMapsApiKey);
+    final destination = await GoogleApiHelper.geocodeAddress(initialDestinationAddress, kGoogleMapsApiKey);
+    
+    // --- STEP 2: Update State with Geocoded LatLngs and Segment Addresses ---
     if (mounted) {
       setState(() {
         _pickupCoords = pickup;
         _destinationCoords = destination;
+        
+        // Update the current segment details (used for UI and Firebase updates)
+        _currentSegmentPickupAddress = initialPickupAddress;
+        _currentSegmentDestinationAddress = initialDestinationAddress;
+        _currentSegmentLabel = isOngoing ? 'Return Trip' : 'Trip to First Destination';
       });
     }
 
@@ -162,9 +185,9 @@ class _DriTripPageState extends State<DriTripPage> {
 
 
     // --- STEP 3: Get Real GPS Location (Simulated) & Assume Arrival ---
-    // Simulating driver is AT pickup location, as requested
     if (mounted) {
        setState(() {
+         // Simulating current location is at the effective pickup location
          _currentLocation = _pickupCoords!; 
        });
     }
@@ -176,31 +199,52 @@ class _DriTripPageState extends State<DriTripPage> {
       ),
     );
 
-    // --- STEP 4: Use Google Maps API (Distance Matrix) to Check Arrival ---
-    TripStage nextStage;
+    // Determine initial TripStage based on booking status and arrival
+    TripStage initialStage;
+    String statusMessage;
     
-    final bool hasArrived = await GoogleApiHelper.isDriverAtLocation(
-      driverLocation: _currentLocation, 
-      targetLocation: _pickupCoords!, 
-      apiKey: kGoogleMapsApiKey,
-    );
+    if (isOngoing) {
+        // This is the return trip.
+        final bool hasArrived = await GoogleApiHelper.isDriverAtLocation(
+          driverLocation: _currentLocation, 
+          targetLocation: _pickupCoords!, // Effective pickup
+          apiKey: kGoogleMapsApiKey,
+        );
 
-    if (hasArrived) {
-      nextStage = TripStage.arrivedAtPickup;
-      _currentDriverStatusText = "Arrived at Pickup.";
+        if (hasArrived) {
+            initialStage = TripStage.arrivedAtPickup;
+            statusMessage = "Arrived at Return Pickup.";
+        } else {
+            initialStage = TripStage.enRouteToPickup;
+            statusMessage = "En Route to Return Pickup.";
+        }
     } else {
-      nextStage = TripStage.enRouteToPickup;
-      _currentDriverStatusText = "En Route to Pickup.";
+        // This is the first leg (APPROVED status).
+        final bool hasArrived = await GoogleApiHelper.isDriverAtLocation(
+          driverLocation: _currentLocation, 
+          targetLocation: _pickupCoords!, // Original pickup
+          apiKey: kGoogleMapsApiKey,
+        );
+
+        if (hasArrived) {
+            initialStage = TripStage.arrivedAtPickup;
+            statusMessage = "Arrived at First Pickup."; 
+        } else {
+            initialStage = TripStage.enRouteToPickup;
+            statusMessage = "En Route to First Pickup."; 
+        }
     }
 
-    // --- STEP 5: Final State Transition & Firebase Update ---
+
+    // --- STEP 4: Final State Transition & Firebase Update ---
     if (mounted) {
       setState(() {
-        _currentTripStage = nextStage;
+        _currentTripStage = initialStage;
+        _currentDriverStatusText = statusMessage;
       });
     }
     
-    // FIXED: Ensure initial status is written immediately after successful geocoding
+    // Ensure initial status is written immediately after successful geocoding
     _updateTripStatusInFirebase(_currentTripStage);
   }
 
@@ -229,9 +273,8 @@ class _DriTripPageState extends State<DriTripPage> {
     }
   }
 
-  // FIREBASE STATUS UPDATE IMPLEMENTATION (MODIFIED TO UPDATE ALL THREE LOCATIONS ON COMPLETE)
+  // FIREBASE STATUS UPDATE IMPLEMENTATION (FIX 3: Status transition logic)
   Future<void> _updateTripStatusInFirebase(TripStage stage) async {
-    // Ensure the key is consistently extracted from the data, preferring bookingId
     final String bookingId = widget.tripDetails['bookingId'] ?? widget.tripDetails['docId'] ?? 'NO_BOOKING_ID';
 
     if (bookingId == 'NO_BOOKING_ID') {
@@ -240,80 +283,65 @@ class _DriTripPageState extends State<DriTripPage> {
       return;
     }
 
-    // Driver status will be 'enRouteToPickup', 'arrivedAtPickup', etc.
     final String driverStatus = stage.toString().split('.').last; 
-    final String? requesterId = widget.tripDetails['userId']; // Get the user who made the booking
-    // Get the driver's UserID from the trip details
+    final String? requesterId = widget.tripDetails['userId']; 
     final String? assignedDriverId = widget.tripDetails['assignedDriver'];
 
-    // Push structured trip info (no coordinates) so trip_status shows human-friendly fields
+    // Use current segment addresses for the trip_status realtime document
     final statusMap = {
       'status': driverStatus,
-      // general last update time
       'timestamp': FieldValue.serverTimestamp(),
-      // dedicated timestamp for this status change
       'statusTimestamp': FieldValue.serverTimestamp(),
       'bookingId': bookingId,
       'assignedDriver': assignedDriverId,
-      // FIX: Use effective pickup location and time for the current segment from the enhanced data
-      'pickupLocation': widget.tripDetails['effectivePickupLocation'] ?? widget.tripDetails['pickupLocation'] ?? '', 
-      'pickupDateTime': widget.tripDetails['effectivePickupDateTime'] ?? widget.tripDetails['pickupDateTime'],
-      // FIX: Use effective destination (which is the dropOff for the current segment)
-      'destination': widget.tripDetails['effectiveDestination'] ?? widget.tripDetails['destination'] ?? '', 
-      'dropOffLocation': widget.tripDetails['returnLocation'] ?? widget.tripDetails['dropOffLocation'] ?? '', // Original return location
+      // FIX: Use current segment locations
+      'pickupLocation': _currentSegmentPickupAddress, 
+      'pickupDateTime': widget.tripDetails['pickupDateTime'], 
+      'destination': _currentSegmentDestinationAddress, 
+      'dropOffLocation': _currentSegmentDestinationAddress, 
       'returnDateTime': widget.tripDetails['returnDateTime'],
     };
 
     try {
-      // Explicitly log the start of the attempt
-      // ignore: avoid_print
-      print('Attempting to write to Firestore: trip_status/$bookingId with status $driverStatus');
-
       // 1. Update the 'trip_status' collection (Driver's real-time tracking)
       await FirebaseFirestore.instance
           .collection('trip_status')
           .doc(bookingId)
           .set(statusMap, SetOptions(merge: true)); 
       
-      // Explicitly log the success for driver status
       // ignore: avoid_print
       print('SUCCESS: Firebase trip_status updated for $bookingId: $driverStatus');
 
 
-      // 2. ⭐ Update booking documents depending on whether this was the 'go' or 'return' completion ⭐
+      // 2. Update booking documents depending on whether this was the 'go' or 'return' completion
       if (stage == TripStage.completed) {
           // Determine return/pickup times from tripDetails
-          DateTime? pickupDT;
-          DateTime? returnDT;
+          DateTime? originalReturnDT;
           try {
-            if (widget.tripDetails['pickupDateTime'] is Timestamp) {
-              pickupDT = (widget.tripDetails['pickupDateTime'] as Timestamp).toDate();
-            } else if (widget.tripDetails['pickupDateTime'] is String) {
-              pickupDT = DateTime.tryParse(widget.tripDetails['pickupDateTime']);
-            }
-
             if (widget.tripDetails['returnDateTime'] is Timestamp) {
-              returnDT = (widget.tripDetails['returnDateTime'] as Timestamp).toDate();
+              originalReturnDT = (widget.tripDetails['returnDateTime'] as Timestamp).toDate();
             } else if (widget.tripDetails['returnDateTime'] is String) {
-              returnDT = DateTime.tryParse(widget.tripDetails['returnDateTime']);
+              originalReturnDT = DateTime.tryParse(widget.tripDetails['returnDateTime']);
             }
           } catch (e) {
             // ignore parsing errors
           }
 
-          // Helper: check if return is scheduled and in the future (or same day later time)
-          bool hasReturnPending = false;
           // Check if the overall status is already ONGOING, and if so, this completion MUST be the final one.
           final bool isCurrentlyOngoing = widget.tripDetails['status']?.toUpperCase() == 'ONGOING';
           
-          if (returnDT != null && !isCurrentlyOngoing) {
-            final now = DateTime.now();
-            // This is the outbound trip completion. Check if return is scheduled and hasn't passed.
-            if (returnDT.isAfter(now)) hasReturnPending = true;
+          bool hasReturnPending = false;
+          if (originalReturnDT != null) {
+             final now = DateTime.now();
+             // Only consider it pending if the trip isn't ongoing AND the return time is in the future
+             if (!isCurrentlyOngoing && originalReturnDT.isAfter(now)) hasReturnPending = true;
           }
 
+          // Decide if this is the final completion (either no return was scheduled, or we are completing the return leg)
+          // It's final if it's currently ONGOING (the return leg), OR if there's no return pending.
+          final bool isFinalCompletion = isCurrentlyOngoing || !hasReturnPending;
 
-          // We will track per-booking flags: 'pickupTripCompleted' and 'returnTripCompleted'
+
           final requesterUpdate = <String, dynamic>{
             'timestamp': FieldValue.serverTimestamp(),
             'statusTimestamp': FieldValue.serverTimestamp(),
@@ -323,50 +351,46 @@ class _DriTripPageState extends State<DriTripPage> {
             'statusTimestamp': FieldValue.serverTimestamp(),
           };
 
-          if (hasReturnPending && (widget.tripDetails['pickupTripCompleted'] != true)) {
-            // This completion is the 'go' trip; mark pickup completed and set overall status to ONGOING
+          if (!isFinalCompletion) {
+            // This is the completion of the first (GO) leg; set status to ONGOING
             requesterUpdate['pickupTripCompleted'] = true;
             requesterUpdate['pickupTripCompletedTimestamp'] = FieldValue.serverTimestamp();
-            requesterUpdate['status'] = 'ONGOING';
-            requesterUpdate['statusTimestamp'] = FieldValue.serverTimestamp();
+            requesterUpdate['status'] = 'ONGOING'; 
 
             driverUpdate['pickupTripCompleted'] = true;
             driverUpdate['pickupTripCompletedTimestamp'] = FieldValue.serverTimestamp();
-            driverUpdate['status'] = 'ONGOING';
-            driverUpdate['statusTimestamp'] = FieldValue.serverTimestamp();
+            driverUpdate['status'] = 'ONGOING'; 
 
-            // Notify user in-app
+            // ignore: avoid_print
+            print('SUCCESS: trip_status updated to ONGOING for $bookingId (First Leg Complete)');
+
             if (mounted) {
               ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text('Trip marked Ongoing — return trip pending on ${returnDT != null ? DateFormat('dd MMM yyyy (EEE) • h:mm a').format(returnDT) : 'N/A'}')),
+                SnackBar(content: Text('Trip marked Ongoing — return trip pending on ${originalReturnDT != null ? DateFormat('dd MMM yyyy (EEE) • h:mm a').format(originalReturnDT) : 'N/A'}')),
               );
             }
           } else {
-            // No return pending, or the return leg was just completed — mark fully completed
+            // This is the final completion (no return, or return leg finished); set status to complete
             requesterUpdate['status'] = 'complete'; 
-            requesterUpdate['statusTimestamp'] = FieldValue.serverTimestamp();
             requesterUpdate['pickupTripCompleted'] = true;
-            requesterUpdate['pickupTripCompletedTimestamp'] = FieldValue.serverTimestamp();
             requesterUpdate['returnTripCompleted'] = true;
             requesterUpdate['returnTripCompletedTimestamp'] = FieldValue.serverTimestamp();
 
             driverUpdate['status'] = 'complete'; 
-            driverUpdate['statusTimestamp'] = FieldValue.serverTimestamp();
             driverUpdate['pickupTripCompleted'] = true;
-            driverUpdate['pickupTripCompletedTimestamp'] = FieldValue.serverTimestamp();
             driverUpdate['returnTripCompleted'] = true;
             driverUpdate['returnTripCompletedTimestamp'] = FieldValue.serverTimestamp();
+            
+            // ignore: avoid_print
+            print('SUCCESS: trip_status updated to complete for $bookingId (Final Leg Complete)');
 
             if (mounted) {
               ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Trip fully complete.')));
             }
           }
 
-          // Also ensure the realtime `trip_status` document reflects the
-          // overall booking state: 'ONGOING' when return is pending, or
-          // 'complete' when fully finished. 
+          // Also update the realtime `trip_status` document's overall state
           try {
-            final bool isFinalCompletion = !hasReturnPending || isCurrentlyOngoing; // If ongoing, this is the final completion.
             final String tripStatusToWrite = isFinalCompletion ? 'complete' : 'ONGOING';
             
             await FirebaseFirestore.instance
@@ -383,7 +407,8 @@ class _DriTripPageState extends State<DriTripPage> {
             await FirebaseFirestore.instance
                 .collection('trip_status')
                 .doc(bookingId)
-                .update({
+                // FIX: Correctly using arrayUnion with serverTimestamp() inside the map
+                .update({ 
               'statusHistory': FieldValue.arrayUnion([
                 {
                   'status': tripStatusToWrite,
@@ -391,12 +416,12 @@ class _DriTripPageState extends State<DriTripPage> {
                 }
               ])
             });
-
+          } on FirebaseException catch (e) {
             // ignore: avoid_print
-            print('SUCCESS: trip_status updated to $tripStatusToWrite for $bookingId');
+            print('WARNING: Failed to set trip_status state for $bookingId: ${e.code}');
           } catch (e) {
             // ignore: avoid_print
-            print('WARNING: Failed to set trip_status state for $bookingId: $e');
+            print('WARNING: General failure in trip_status update for $bookingId: $e');
           }
 
           // A. Update the Requester's booking subcollection
@@ -407,8 +432,6 @@ class _DriTripPageState extends State<DriTripPage> {
                   .collection('bookings')
                   .doc(bookingId)
                   .update(requesterUpdate);
-              // ignore: avoid_print
-              print('SUCCESS: Requester booking status updated for $requesterId/$bookingId');
           } else {
               // ignore: avoid_print
               print('WARNING: Cannot update requester status. userId is missing in tripDetails.');
@@ -422,8 +445,6 @@ class _DriTripPageState extends State<DriTripPage> {
                   .collection('assigned_trip')
                   .doc(bookingId)
                   .update(driverUpdate);
-              // ignore: avoid_print
-              print('SUCCESS: Driver assigned_trip status updated for $assignedDriverId/$bookingId');
           } else {
               // ignore: avoid_print
               print('WARNING: Cannot update driver assigned_trip status. assignedDriver is missing.');
@@ -431,7 +452,6 @@ class _DriTripPageState extends State<DriTripPage> {
       }
       
     } on FirebaseException catch (e) {
-      // IMPORTANT: Log any Firestore-specific error that prevents the write
       // ignore: avoid_print
       print('FIREBASE WRITE ERROR: Failed to update status for $bookingId: ${e.code}');
       if (mounted) {
@@ -556,44 +576,52 @@ class _DriTripPageState extends State<DriTripPage> {
   }
   
   void _handleMainAction() {
-    // FIX: Use the effective destination for the navigation modal display
-    final String effectiveDropOff = widget.tripDetails['effectiveDestination'] ?? widget.tripDetails['destination'] ?? 'N/A';
+    final currentStageBeforeSwitch = _currentTripStage; // For debugging
+    // FIX: Use the current segment destination for the navigation modal display
+    final String effectiveDropOff = _currentSegmentDestinationAddress;
     TripStage nextStage = _currentTripStage; 
 
+    // ignore: avoid_print
+    print('DEBUG: Button Click from Stage: ${currentStageBeforeSwitch.toString().split('.').last}'); 
+
     setState(() {
+      // FIX: Use the derived segment label in the status messages
+      final isReturnTrip = _getCurrentSegmentLabel() == 'Return Trip';
+
       switch (_currentTripStage) {
         
         case TripStage.enRouteToPickup:
-          // API check failed or waiting, manual override to confirm arrival
+          // Driver confirms arrival at the current segment's pickup
           nextStage = TripStage.arrivedAtPickup;
-          _currentDriverStatusText = 'Arrived at Pickup.';
+          _currentDriverStatusText = isReturnTrip ? 'Arrived at Return Pickup.' : 'Arrived at First Pickup.';
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Status overridden to: Arrived at Pickup!')),
+            SnackBar(content: Text('Status updated to: ${_currentDriverStatusText}')),
           );
           break;
         
         case TripStage.arrivedAtPickup:
-          // Confirmed pickup, start trip to final destination
+          // Confirmed pickup, start drive to current segment's drop-off
           nextStage = TripStage.enRouteToDestination;
-          _currentDriverStatusText = 'En Route to Final Destination.';
-          // Launch navigation to final destination automatically
+          _currentDriverStatusText = isReturnTrip ? 'En Route to Final Drop-off.' : 'En Route to First Destination.';
+          
+          // Launch navigation to the current effective destination automatically
           if (_destinationCoords != null) {
             _showNavigationOptions(_destinationCoords!, effectiveDropOff); 
           }
           break;
 
         case TripStage.enRouteToDestination:
-          // Driver confirms arrival at final destination
+          // Driver confirms arrival at the current segment's drop-off
           nextStage = TripStage.arrivedAtDestination; 
-          _currentDriverStatusText = 'Arrived at Destination. Complete Trip.';
+          _currentDriverStatusText = isReturnTrip ? 'Arrived at Final Drop-off. Complete Trip.' : 'Arrived at First Destination. Final step.';
           break;
           
         case TripStage.arrivedAtDestination:
-          // Complete the trip
+          // Complete the segment (which will transition to ONGOING or COMPLETE in the database)
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Trip Completed! Navigating back...')),
+            const SnackBar(content: Text('Completing Trip Segment...')),
           );
-          nextStage = TripStage.completed;
+          nextStage = TripStage.completed; // Handled by Firebase update logic
           break;
           
         case TripStage.completed:
@@ -605,20 +633,60 @@ class _DriTripPageState extends State<DriTripPage> {
 
       _currentTripStage = nextStage;
 
+      // Add debug print for tracking the flow
+      // ignore: avoid_print
+      print('DEBUG: Transitioned Stage to: ${nextStage.toString().split('.').last}. Segment: $_currentSegmentLabel');
+
+
       if (_currentTripStage == TripStage.completed) {
-          Navigator.pop(context); 
+          // Logic to determine if this is the absolute final completion:
+          // It's final if the current trip status is already 'ONGOING' (meaning this is the return leg),
+          // OR if the booking has no future return time set.
+          final bool isCurrentlyOngoing = widget.tripDetails['status']?.toUpperCase() == 'ONGOING';
+          
+          DateTime? originalReturnDT;
+          try {
+             if (widget.tripDetails['returnDateTime'] is Timestamp) {
+                originalReturnDT = (widget.tripDetails['returnDateTime'] as Timestamp).toDate();
+             } else if (widget.tripDetails['returnDateTime'] is String) {
+                originalReturnDT = DateTime.tryParse(widget.tripDetails['returnDateTime']);
+             }
+          } catch (e) {
+             // ignore parsing errors
+          }
+          
+          // If returnDT is null or not after now, it's not pending.
+          final bool hasReturnPending = originalReturnDT != null && originalReturnDT.isAfter(DateTime.now());
+          
+          final bool isFinalCompletion = isCurrentlyOngoing || !hasReturnPending;
+
+
+          // The pop must happen after both setting status to ONGOING/complete AND the DB update.
+          // We delay slightly to allow the DB call to start/finish.
+          Future.delayed(const Duration(milliseconds: 500), () {
+            if(mounted) {
+               // ignore: avoid_print
+               print('DEBUG: Performing Navigator.pop(context) after COMPLETED stage. isFinalCompletion: $isFinalCompletion');
+               Navigator.pop(context); 
+            }
+          });
       }
     });
   }
 
   Map<String, dynamic> _getMainButtonDetails() {
+    // FIX: Use the derived segment label
+    final bool isReturnTrip = _getCurrentSegmentLabel() == 'Return Trip';
+    
     switch (_currentTripStage) {
       case TripStage.enRouteToPickup: 
         return {'text': 'CONFIRM ARRIVAL AT PICKUP', 'color': Colors.orange};
       case TripStage.arrivedAtPickup: 
-        return {'text': 'START TRIP', 'color': kPrimaryColor}; 
+        // FIX: Update button text to reflect the current segment
+        return {'text': isReturnTrip ? 'START RETURN TRIP' : 'START TRIP TO DESTINATION', 'color': kPrimaryColor}; 
       case TripStage.enRouteToDestination: 
-        return {'text': 'ARRIVED AT DESTINATION', 'color': kApprovedColor};
+        // FIX: Update button text to reflect the current segment
+        return {'text': isReturnTrip ? 'ARRIVED AT RETURN DROP-OFF' : 'ARRIVED AT FIRST DESTINATION', 'color': kApprovedColor};
       case TripStage.arrivedAtDestination: 
         return {'text': 'COMPLETE TRIP', 'color': kCompletedColor};
       case TripStage.completed:
@@ -626,34 +694,24 @@ class _DriTripPageState extends State<DriTripPage> {
     }
   }
 
-  // Determine whether this page represents the 'GO' (pickup->dropoff) segment
-  // or the 'RETURN' segment. Uses flags if available, otherwise infers from status.
-  String _getTripSegmentLabel() {
-    // Provide user-friendly segment labels
-    try {
-      // If the overall status is ONGOING, we are on the return leg
-      if (widget.tripDetails['status']?.toUpperCase() == 'ONGOING') return 'Return Trip';
-      
-      // Default: outbound / first-leg trip
-      return 'Trip to First Destination';
-    } catch (e) {
-      return 'Trip to First Destination';
-    }
+  // FIX: Use the internal state variable for the segment label
+  String _getCurrentSegmentLabel() {
+    return _currentSegmentLabel;
   }
 
 
   @override
   Widget build(BuildContext context) {
-    // These now correctly hold the current segment's Pickup and DropOff due to the fix in DriBookingDetail.dart
-    final String effectiveDropOff = widget.tripDetails['effectiveDestination'] ?? widget.tripDetails['destination'] ?? 'N/A';
+    // FIX: Use the local state variables for the current segment's locations
+    final String effectiveDropOff = _currentSegmentDestinationAddress;
     final String requester = _requesterName; 
-    final String pickupLocation = widget.tripDetails['effectivePickupLocation'] ?? widget.tripDetails['pickupLocation'] ?? 'N/A';
+    final String pickupLocation = _currentSegmentPickupAddress;
     final String requesterPhone = widget.tripDetails['phone'] ?? widget.tripDetails['requesterPhone'] ?? 'N/A';
     
     final buttonDetails = _getMainButtonDetails();
 
     // Determine if the map is ready to display
-    final bool isMapReady = _pickupCoords != null && _destinationCoords != null;
+    final bool isMapReady = _pickupCoords != null && _destinationCoords != null && _currentSegmentPickupAddress != 'Loading...';
 
     return Scaffold(
       body: Stack(
@@ -748,7 +806,7 @@ class _DriTripPageState extends State<DriTripPage> {
                             Container(
                               width: 8,
                               height: 8,
-                              // ⭐ FIX: Combined color and shape into BoxDecoration
+                              // FIX: Combined color and shape into BoxDecoration
                               decoration: BoxDecoration(
                                 color: _currentTripStage == TripStage.enRouteToPickup ? Colors.orange : kApprovedColor, 
                                 shape: BoxShape.circle,
@@ -800,7 +858,8 @@ class _DriTripPageState extends State<DriTripPage> {
                                 color: Colors.grey.shade100,
                                 borderRadius: BorderRadius.circular(6),
                               ),
-                              child: Text(' ${_getTripSegmentLabel()}', style: const TextStyle(fontWeight: FontWeight.w600)),
+                              // FIX: Use the derived segment label
+                              child: Text(' ${_getCurrentSegmentLabel()}', style: const TextStyle(fontWeight: FontWeight.w600)),
                             ),
                           ],
                         ),
@@ -808,7 +867,7 @@ class _DriTripPageState extends State<DriTripPage> {
                         
                         // Destination and Passenger
                         // FIX: Use effectiveDropOff
-                        _buildInfoRowWithIcon(Icons.flag_circle, 'Final Destination', effectiveDropOff),
+                        _buildInfoRowWithIcon(Icons.flag_circle, 'Current Drop-off', effectiveDropOff),
                         _buildInfoRowWithIcon(Icons.person, 'Passenger Name', requester),
                         
                         const SizedBox(height: 15),
@@ -818,7 +877,7 @@ class _DriTripPageState extends State<DriTripPage> {
                           'Route:',
                           style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15, color: Colors.black87),
                         ),
-                        // pickupLocation already uses effectivePickupLocation
+                        // FIX: pickupLocation already uses the current segment's pickup
                         _buildRouteInfo(Icons.arrow_circle_up_rounded, 'Pick Up', pickupLocation, Colors.green),
                         // FIX: Use effectiveDropOff
                         _buildRouteInfo(Icons.arrow_circle_down_rounded, 'Drop Off', effectiveDropOff, Colors.red),

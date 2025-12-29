@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:share_plus/share_plus.dart'; 
 import 'dart:io' if (dart.library.html) 'dart:typed_data'; 
 import 'package:path_provider/path_provider.dart' if (dart.library.html) 'package:path_provider/path_provider.dart';
+import 'package:firebase_auth/firebase_auth.dart'; // Import for current driver UID
 
 // --- Brand Guideline Colors ---
 const Color kPrimaryColor = Color(0xFF007DC5);
@@ -21,21 +22,21 @@ const Color kPrimaryDarkColor = Color.fromARGB(255, 24, 42, 94);
 const Color kBorder = Color(0xFFCFD6DE);
 const Color kCompletedColor = Color(0xFF28a745); 
 
+
 Color _statusColor(String status) {
   switch (status.toUpperCase()) {
     case 'APPROVED':
+    case 'ASSIGNED':
       return kApprovedColor; 
     case 'COMPLETED':
     case 'COMPLETE': 
       return kCompletedColor; 
-    case 'ONGOING':
+    case 'ONGOING': // Status when a trip has physically started.
       return kPrimaryColor;
     case 'REJECTED':
       return kRejectColor; 
     case 'PENDING':
       return kPending; 
-    case 'IN_PROGRESS':
-      return kWarning; 
     default:
       return Colors.grey;
   }
@@ -69,9 +70,6 @@ class DriverActions {
   }
 }
 
-// ==========================================================
-// FIX: Updated logic for effectivePickupLocation and effectiveDestination
-// ==========================================================
 Map<String, dynamic> enrichBookingData(Map<String, dynamic> booking) {
   // Use non-null original locations as base
   final originalPickup = booking['pickupLocation'] ?? 'N/A';
@@ -83,7 +81,6 @@ Map<String, dynamic> enrichBookingData(Map<String, dynamic> booking) {
   return {
     ...booking,
     'rawPickupDate': booking['pickupDateTime'], 
-    // FIX: Ensure 'requester' is initialized, even if it's 'Loading...'
     'requester': booking['requester'] ?? 'Loading...', 
     'requesterPhone': booking['requesterPhone'] ?? booking['phoneNumber'] ?? 'N/A',
     'approvalDateTime': booking['approvalDateTime'] ?? booking['approvedDateTime'],
@@ -138,6 +135,8 @@ Map<String, dynamic> enrichBookingData(Map<String, dynamic> booking) {
     'status': (() {
       final rawStatus = booking['status'] ?? 'APPROVED';
       if (rawStatus is String && rawStatus.toUpperCase() == 'ASSIGNED') return 'APPROVED';
+      // If the status is 'IN_PROGRESS' (old value), treat it as 'ONGOING'
+      if (rawStatus is String && rawStatus.toUpperCase() == 'IN_PROGRESS') return 'ONGOING';
       return rawStatus;
     })(),
     'pickupDateTime': booking['pickupDateTime'], 
@@ -172,6 +171,9 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
   String? _requesterPhoneNumber; 
   
   static const Duration _maxLateTolerance = Duration(hours: 1); 
+  bool _hasSubmittedDriverFeedback = false; 
+  Map<String, dynamic>? _submittedFeedbackData; // ⭐️ NEW: To hold the submitted data
+  bool _showFeedbackDetails = true; // ⭐️ NEW: Toggle state for show/hide, set to true by default for visibility
 
   @override
   void initState() {
@@ -189,6 +191,43 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
        // If requester name is already here, use the phone from enriched data
        _requesterPhoneNumber = bookingData['requesterPhone'];
     }
+    
+    // Check for existing feedback/complaint by the driver
+    if ((bookingData['status']?.toUpperCase() ?? 'N/A') == 'COMPLETED') {
+       _checkExistingDriverFeedback();
+    }
+  }
+
+  // ⭐️ MODIFIED FUNCTION: Check and store submitted feedback ⭐️
+  Future<void> _checkExistingDriverFeedback() async {
+     final String? bookingId = bookingData['bookingId'];
+     final User? currentUser = FirebaseAuth.instance.currentUser;
+
+     if (bookingId == null || currentUser == null) return;
+     
+     try {
+       final doc = await FirebaseFirestore.instance
+           .collection('driver_feedback_complaint') // Check the new collection
+           .doc(bookingId)
+           .get();
+        
+        if (mounted) {
+          setState(() {
+            final data = doc.data();
+            // Check for driver's UID within the document's structure if it exists
+            if (doc.exists && (data?['driverId'] == currentUser.uid)) {
+                _hasSubmittedDriverFeedback = true;
+                _submittedFeedbackData = data; // Store the data
+                _showFeedbackDetails = true;
+            } else {
+                _hasSubmittedDriverFeedback = false;
+                _submittedFeedbackData = null;
+            }
+          });
+        }
+     } catch (e) {
+        debugPrint('Error checking driver feedback: $e');
+     }
   }
 
   // =========================================================================
@@ -209,18 +248,14 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
       WriteBatch batch = FirebaseFirestore.instance.batch();
 
       // 1. Update the global trip_status collection (if applicable)
-      // This is generally where the main document lives for assigned trips
       DocumentReference globalRef = FirebaseFirestore.instance.collection('trip_status').doc(bookingId);
-      // Check if it exists and update if security rules allow
       if ((await globalRef.get()).exists) {
         batch.update(globalRef, {'status': newStatus});
       }
 
       // 2. Update the user's personal 'bookings' collection (if personalDocId exists)
-      // Note: Assuming a 'bookings' collection for the requester's own bookings
       if (personalDocId != null) {
         DocumentReference userBookingRef = FirebaseFirestore.instance.collection('user').doc(userId).collection('bookings').doc(personalDocId);
-        // Check if it exists and update
         if ((await userBookingRef.get()).exists) {
            batch.update(userBookingRef, {'status': newStatus});
         }
@@ -228,7 +263,6 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
       
       // 3. Update the driver's assigned_trip collection (where it was fetched from in DriDash)
       final String? assignedDriverId = bookingData['assignedDriver'];
-      // The trip might have come from the assigned_trip list, so we update it here
       if (personalDocId != null && assignedDriverId != null && assignedDriverId.isNotEmpty) {
            DocumentReference driverRef = FirebaseFirestore.instance.collection('user').doc(assignedDriverId).collection('assigned_trip').doc(personalDocId);
            batch.update(driverRef, {'status': newStatus});
@@ -282,7 +316,8 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
   // Helper to safely get DateTime for StartTripState calculation
   DateTime? _getPickupDateTime() {
     final status = (bookingData['status']?.toString().toUpperCase() ?? '');
-    final rawData = status == 'ONGOING' ? bookingData['rawReturnDate'] ?? bookingData['returnDateTime'] : bookingData['rawPickupDate'] ?? bookingData['pickupDateTime'];
+    // FIX: Use effectivePickupDateTime which is calculated based on APPROVED/ONGOING status
+    final rawData = bookingData['effectivePickupDateTime']; 
     debugPrint('[DATE PARSING] Raw Data: $rawData');
 
     if (rawData != null) {
@@ -302,6 +337,7 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
   StartTripState _getStartTripState() {
     final currentStatus = (bookingData['status']?.toUpperCase() ?? 'N/A');
     
+    // ⭐️ FIX: Status check for starting trip now includes ONGOING ⭐️
     if (!(currentStatus == 'APPROVED' || currentStatus == 'ONGOING' || currentStatus == 'ASSIGNED')) {
       return StartTripState.cannotStart;
     }
@@ -315,6 +351,10 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
     
     // Check if the scheduled time is for today
     if (pickupDateTime.year != now.year || pickupDateTime.month != now.month || pickupDateTime.day != now.day) {
+      // Allow starting if the status is ONGOING (meaning the first leg was completed on a previous day)
+      if (currentStatus == 'ONGOING') {
+          return StartTripState.canStart;
+      }
       return StartTripState.cannotStart;
     }
     
@@ -350,6 +390,8 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
       builder: (BuildContext dialogContext) {
         const baseTextStyle = TextStyle(fontSize: 15, color: Colors.black);
         final boldTextStyle = baseTextStyle.copyWith(fontWeight: FontWeight.bold);
+        final currentStatus = (bookingData['status']?.toUpperCase() ?? 'N/A');
+        final isReturnTrip = currentStatus == 'ONGOING';
 
         final String minuteText = lateMinutes <= 0 
             ? 'less than a minute' 
@@ -375,7 +417,7 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
               children: <TextSpan>[
                 const TextSpan(text: 'You are currently '),
                 TextSpan(text: minuteText, style: boldTextStyle),
-                const TextSpan(text: ' late for the scheduled trip.\n\nAre you sure you want to start navigation now?'),
+                TextSpan(text: ' late for the scheduled ${isReturnTrip ? 'return trip' : 'pickup'}.\n\nAre you sure you want to start navigation now?'),
               ],
             ),
           ),
@@ -385,11 +427,11 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
               onPressed: () => Navigator.of(dialogContext).pop(),
             ),
             TextButton(
-              child: const Text('Start Trip', style: TextStyle(color: kApprovedColor, fontWeight: FontWeight.bold)),
+              // FIX: Button label reflects the current action
+              child: Text(isReturnTrip ? 'Start Return Trip' : 'Start Trip', style: const TextStyle(color: kApprovedColor, fontWeight: FontWeight.bold)),
               onPressed: () async {
                 Navigator.of(dialogContext).pop();
-                // SYNC TO FIRESTORE
-                await _syncStatusToFirestore('IN_PROGRESS');
+                // FIX: Removed premature status update. Just navigate. DriTripPage handles the status update.
                 if (mounted) {
                    Navigator.push(context, MaterialPageRoute(builder: (context) => DriTripPage(tripDetails: bookingData)));
                 }
@@ -405,12 +447,14 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
     final currentStatus = (bookingData['status']?.toUpperCase() ?? 'N/A');
     final pickupDateTime = _getPickupDateTime();
     
+    // ⭐️ FIX: Status message updated to reflect ONGOING ⭐️
     if (currentStatus != 'APPROVED' && currentStatus != 'ONGOING' && currentStatus != 'ASSIGNED') return 'Status is $currentStatus. Trip must be APPROVED, ASSIGNED, or ONGOING.';
     if (pickupDateTime == null) return 'Error: Missing or invalid pickup date/time.';
 
     final now = DateTime.now();
     
-    if (pickupDateTime.year != now.year || pickupDateTime.month != now.month || pickupDateTime.day != now.day) return 'Trip is not scheduled for today.';
+    // FIX: Only check for today if status is not ONGOING
+    if (currentStatus != 'ONGOING' && (pickupDateTime.year != now.year || pickupDateTime.month != now.month || pickupDateTime.day != now.day)) return 'Trip is not scheduled for today.';
 
     return 'Scheduled time was over 1 hour ago. Call admin for more.';
   }
@@ -476,7 +520,145 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
     }
   }
 
-  void _onCallOptionSelected(BuildContext context, CallOption result, String requesterPhone) {
+  // ⭐️ MODIFIED FUNCTION: Submit driver's feedback/complaint ⭐️
+  Future<void> _submitDriverFeedback(String type, String comment) async {
+    final String? bookingId = bookingData['bookingId'];
+    final String? requesterId = bookingData['userId'];
+    final User? driverUser = FirebaseAuth.instance.currentUser;
+
+    if (bookingId == null || requesterId == null || driverUser == null) {
+      // ignore: use_build_context_synchronously
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Cannot submit: Missing trip or user ID.')));
+      return;
+    }
+    
+    if (comment.trim().isEmpty) {
+        // ignore: use_build_context_synchronously
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please enter a comment before submitting.')));
+      return;
+    }
+    
+    final submissionData = {
+        'bookingId': bookingId,
+        'driverId': driverUser.uid,
+        'requesterId': requesterId,
+        'comment': comment,
+        'type': type.toUpperCase(), // 'FEEDBACK' or 'COMPLAINT'
+        'submittedAt': FieldValue.serverTimestamp(),
+    };
+
+    try {
+      await FirebaseFirestore.instance
+          .collection('driver_feedback_complaint') // New collection
+          .doc(bookingId) // Use bookingId as document ID
+          .set(submissionData, SetOptions(merge: true));
+
+      if (mounted) {
+        // Fetch the data back to get the final timestamp/other fields
+        final doc = await FirebaseFirestore.instance.collection('driver_feedback_complaint').doc(bookingId).get();
+        
+        setState(() {
+          _hasSubmittedDriverFeedback = true;
+          _submittedFeedbackData = doc.data(); // Store the submitted data
+          _showFeedbackDetails = true; // Show the details
+        });
+        // ignore: use_build_context_synchronously
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('$type submitted successfully. Button is now hidden.')),
+        );
+      }
+    } catch (e) {
+      debugPrint('Error submitting driver $type: $e');
+      // ignore: use_build_context_synchronously
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to submit $type. Please try again.')),
+      );
+    }
+  }
+  
+  // ⭐️ NEW WIDGET: Driver feedback/complaint dialog ⭐️
+  void _showDriverFeedbackDialog() {
+    final TextEditingController commentController = TextEditingController();
+    String selectedType = 'Feedback'; 
+    
+    // If feedback already submitted, pre-fill the form (if desired)
+    if (_hasSubmittedDriverFeedback && _submittedFeedbackData != null) {
+      selectedType = (_submittedFeedbackData!['type'] as String?)?.toLowerCase() == 'complaint' ? 'Complaint' : 'Feedback';
+      commentController.text = _submittedFeedbackData!['comment'] ?? '';
+    }
+
+    showDialog(
+      context: context,
+      builder: (dialogContext) {
+        return StatefulBuilder(
+          builder: (context, setState) {
+            return AlertDialog(
+              title: Text('Driver $selectedType/Complaint'),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Select Type:'),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: RadioListTile<String>(
+                            title: const Text('Feedback'),
+                            value: 'Feedback',
+                            groupValue: selectedType,
+                            onChanged: (value) => setState(() => selectedType = value!),
+                            contentPadding: EdgeInsets.zero,
+                          ),
+                        ),
+                        Expanded(
+                          child: RadioListTile<String>(
+                            title: const Text('Complaint'),
+                            value: 'Complaint',
+                            groupValue: selectedType,
+                            onChanged: (value) => setState(() => selectedType = value!),
+                            contentPadding: EdgeInsets.zero,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: commentController,
+                      minLines: 3,
+                      maxLines: 5,
+                      maxLength: 250,
+                      decoration: InputDecoration(
+                        labelText: 'Your Comment/Details (${_hasSubmittedDriverFeedback ? 'Updating' : 'Submitting'})',
+                        border: const OutlineInputBorder(),
+                        alignLabelWithHint: true,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dialogContext),
+                  child: const Text('Cancel', style: TextStyle(color: kRejectColor)),
+                ),
+                ElevatedButton(
+                  onPressed: () async {
+                    Navigator.pop(dialogContext); // Close dialog
+                    await _submitDriverFeedback(selectedType, commentController.text);
+                  },
+                  style: ElevatedButton.styleFrom(backgroundColor: kPrimaryColor),
+                  child: Text('Submit/Update $selectedType', style: const TextStyle(color: Colors.white)),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _onCallOptionSelected(BuildContext context, CallOption result, String requesterPhone) {
     switch (result) {
       case CallOption.requester:
         if (requesterPhone.isNotEmpty && requesterPhone != 'N/A') {
@@ -489,6 +671,7 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
         DriverActions.callAdmin();
         break;
     }
+    return const SizedBox.shrink();
   }
   
   DocumentType _getDocumentType(String? docName) {
@@ -570,17 +753,20 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
     await _syncStatusToFirestore('COMPLETED');
 
     if (mounted) {
+      // After completion, check for existing driver feedback
+      await _checkExistingDriverFeedback();
+      
       await showDialog(
         context: context,
         barrierDismissible: false,
         builder: (dialogContext) => AlertDialog(
           title: const Text('Booking Completed'),
-          content: const Text('The booking has now been marked as completed.'),
+          content: const Text('The booking has now been marked as completed. You can now submit your feedback/complaint.'),
           actions: [
             TextButton(
               onPressed: () {
                 Navigator.pop(dialogContext);
-                Navigator.pushAndRemoveUntil(context, MaterialPageRoute(builder: (context) => const DriHistoryPage()), (route) => false);
+                // No navigation, let the user stay on this page to submit feedback
               },
               child: const Text('OK'),
             )
@@ -593,7 +779,8 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
   Widget _buildPhoneIconButton() {
     final String? requesterPhone = _requesterPhoneNumber;
     final String status = bookingData['status']?.toUpperCase() ?? 'N/A';
-    final bool canCallRequester = (status == 'APPROVED' || status == 'IN_PROGRESS' || status == 'ASSIGNED' || status == 'ONGOING');
+    // ⭐️ FIX: Status check now uses ONGOING ⭐️
+    final bool canCallRequester = (status == 'APPROVED' || status == 'ONGOING' || status == 'ASSIGNED');
     return PopupMenuButton<CallOption>(
       onSelected: (result) => _onCallOptionSelected(context, result, requesterPhone ?? 'N/A'),
       itemBuilder: (context) => [
@@ -645,7 +832,8 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
               decoration: BoxDecoration(color: Colors.grey.shade100, borderRadius: BorderRadius.circular(6)),
               child: Text(currentStatus, style: TextStyle(color: _statusColor(currentStatus), fontSize: 12, fontWeight: FontWeight.bold)),
             ),
-            if (currentStatus == 'APPROVED' || currentStatus == 'IN_PROGRESS' || currentStatus == 'ONGOING' || currentStatus == 'ASSIGNED') _buildPhoneIconButton(),
+            // ⭐️ FIX: Status check now uses ONGOING ⭐️
+            if (currentStatus == 'APPROVED' || currentStatus == 'ONGOING' || currentStatus == 'ASSIGNED') _buildPhoneIconButton(),
           ]),
         ],
       ),
@@ -654,46 +842,59 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
   
   Widget _buildDriverActionButtons() {
     final String currentStatus = (bookingData['status']?.toUpperCase() ?? 'N/A');
+    
+    // 1. Buttons for READY TO START/RESUME (Only for APPROVED, ASSIGNED, ONGOING)
     if (currentStatus == 'APPROVED' || currentStatus == 'ONGOING' || currentStatus == 'ASSIGNED') {
       final state = _getStartTripState();
       VoidCallback onPressedAction;
       Color buttonColor = kPrimaryColor;
       
+      // Determine the action for CAN START / LATE WITH CONFIRMATION
       if (state == StartTripState.canStart) {
         onPressedAction = () async {
-          // SYNC TO FIRESTORE
-          await _syncStatusToFirestore('IN_PROGRESS');
+          // Just navigate. DriTripPage handles the initial status update to enRouteToPickup/Start Trip.
           if (mounted) {
              Navigator.push(context, MaterialPageRoute(builder: (context) => DriTripPage(tripDetails: bookingData)));
           }
         };
       } else if (state == StartTripState.lateWithConfirmation) {
+        // Show confirmation dialog, which then navigates
         onPressedAction = () => _showLateStartConfirmationDialog(_calculateLateMinutes());
-      } else { 
+      } else { // Cannot start (Too late or other error)
         onPressedAction = () => _showStartTripErrorDialog(_getStartTripErrorReason());
         buttonColor = Colors.grey.shade600; 
       }
+      
+      // The button label should reflect the current status correctly
+      final buttonLabel = currentStatus == 'ONGOING' ? 'Start Return Trip' : 'Start Trip';
+
+      // Show the Start/Resume Trip button
       return SizedBox(
         width: double.infinity,
         child: ElevatedButton.icon(
           icon: const Icon(Icons.play_arrow_rounded),
-          label: Text(currentStatus == 'ONGOING' ? 'Start Return Trip' : 'Start Trip'),
+          label: Text(buttonLabel), // Correct label for ONGOING: "Start Return Trip"
           onPressed: onPressedAction,
           style: ElevatedButton.styleFrom(backgroundColor: buttonColor, foregroundColor: Colors.white, padding: const EdgeInsets.symmetric(vertical: 14)),
         ),
       ); 
     }
-    if (currentStatus == 'IN_PROGRESS') {
+    
+    // 2. Button for COMPLETED status
+    // ⭐️ FIX: Button is only visible if feedback HAS NOT been submitted ⭐️
+    if (currentStatus == 'COMPLETED' && !_hasSubmittedDriverFeedback) { 
+       debugPrint('DEBUG: Status COMPLETED, Feedback button visible.');
        return SizedBox(
         width: double.infinity,
         child: ElevatedButton.icon(
-          icon: const Icon(Icons.event_available),
-          label: const Text('Complete Trip'),
-          onPressed: _handleCompletion,
-          style: ElevatedButton.styleFrom(backgroundColor: kCompletedColor, foregroundColor: Colors.white, padding: const EdgeInsets.symmetric(vertical: 14)),
+          icon: const Icon(Icons.rate_review),
+          label: const Text('Submit Feedback/Complaint'), // Changed to static label
+          onPressed: _showDriverFeedbackDialog,
+          style: ElevatedButton.styleFrom(backgroundColor: kPrimaryColor, foregroundColor: Colors.white, padding: const EdgeInsets.symmetric(vertical: 14)),
         ),
       );
     }
+    
     return const SizedBox.shrink();
   }
   
@@ -748,6 +949,81 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
     );
   }
 
+  // ⭐️ NEW: Helper for submitted detail rows ⭐️
+  Widget _buildSubmittedDetailRow(String title, String value, [Color valueColor = const Color(0xFF2E3A59)]) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8.0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('$title:', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Color(0xFF8B97A6))),
+          const SizedBox(height: 2),
+          Text(value, style: TextStyle(fontSize: 15, color: valueColor)),
+        ],
+      ),
+    );
+  }
+
+  // ⭐️ NEW WIDGET: Display submitted feedback/complaint ⭐️
+  Widget _buildSubmittedDriverFeedback() {
+    if (!_hasSubmittedDriverFeedback || _submittedFeedbackData == null) {
+      return const SizedBox.shrink();
+    }
+    
+    final data = _submittedFeedbackData!;
+    final type = (data['type'] ?? 'FEEDBACK').toString();
+    final comment = data['comment'] ?? 'No comment provided.';
+    final date = data['submittedAt'] is Timestamp 
+        ? _formatTimestamp(data['submittedAt']) 
+        : 'N/A'; // Assuming it's already a String or not present
+
+    final color = type == 'COMPLAINT' ? kWarning : kPrimaryColor;
+    
+    return Container(
+      margin: const EdgeInsets.only(top: 20),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: color.withOpacity(0.05),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: color.withOpacity(0.3)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          InkWell( // Toggle button
+            onTap: () {
+              setState(() {
+                _showFeedbackDetails = !_showFeedbackDetails;
+              });
+            },
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  'Your Submitted ${type.toUpperCase()}', 
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: color)
+                ),
+                Icon(
+                  _showFeedbackDetails ? Icons.expand_less : Icons.expand_more, 
+                  color: color,
+                  size: 24,
+                ),
+              ],
+            ),
+          ),
+          
+          if (_showFeedbackDetails) ...[
+            const Divider(height: 20),
+            _buildSubmittedDetailRow('Type', type, color),
+            _buildSubmittedDetailRow('Submitted On', date ?? 'N/A'),
+            _buildSubmittedDetailRow('Comment', comment),
+          ],
+        ],
+      ),
+    );
+  }
+
+
   @override
   Widget build(BuildContext context) {
     final String currentStatus = (bookingData['status']?.toUpperCase() ?? 'N/A'); 
@@ -789,6 +1065,10 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
                 _buildDownloadableInfoRow('Supported Document', _uploadedDocName, _uploadedDocumentBase64),
               ]),
             ),
+            
+            // ⭐️ This is the button and details under the main container ⭐️
+            if (currentStatus == 'COMPLETED') _buildSubmittedDriverFeedback(),
+            
           ]),
         ),
       ),
