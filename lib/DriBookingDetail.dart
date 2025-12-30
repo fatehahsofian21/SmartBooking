@@ -1054,7 +1054,8 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
   @override
   Widget build(BuildContext context) {
     final String currentStatus = (bookingData['status']?.toUpperCase() ?? 'N/A'); 
-    final String? pickupDateSafe = _formatTimestamp(bookingData['pickupDate']);
+    // FIX: Use the 'effectivePickupDateTime' for the date/time that dictates the current trip's schedule (returnDateTime when ONGOING)
+    final String? pickupDateSafe = _formatTimestamp(bookingData['effectivePickupDateTime']);
     final String? returnDateSafe = _formatTimestamp(bookingData['returnDate']);
     final String? approvalDateSafe = _formatTimestamp(bookingData['approvalDateTime']);
 
@@ -1081,6 +1082,7 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
                 _buildInfoRow('Requester Phone', _requesterPhoneNumber), // Requester Phone added
                 _buildInfoRow('Vehicle Type', bookingData['model']),
                 _buildInfoRow('Plate Number', bookingData['plate']),
+                // FIX: This now correctly shows returnDateTime when ONGOING
                 _buildInfoRow('Pick-Up Date & Time', pickupDateSafe),
                 _buildInfoRow('Return Date & Time', returnDateSafe),
                 _buildInfoRow('Number of Pax', bookingData['pax']?.toString()),

@@ -42,6 +42,12 @@ class Booking {
       if (field is String && field.isNotEmpty) return DateTime.tryParse(field);
       return null;
     }
+    
+    String rawStatus = (data['status'] as String? ?? 'PENDING').toUpperCase();
+    // Standardize CANCELED (single L) to CANCELLED (double L) for app logic consistency
+    if (rawStatus == 'CANCELED') {
+        rawStatus = 'CANCELLED';
+    }
 
     return Booking(
       bookingId: data['docId'] ?? data['bookingId'] ?? 'N/A',
@@ -50,7 +56,7 @@ class Booking {
       vehicleModel: data['vehicleModel'] ?? 'N/A',
       pickupDateTime: parseDate(data['pickupDateTime']) ?? DateTime.now(),
       returnDateTime: parseDate(data['returnDateTime']) ?? DateTime.now(),
-      status: (data['status'] as String? ?? 'PENDING').toUpperCase(),
+      status: rawStatus, // Use standardized status
     );
   }
 }
@@ -76,6 +82,7 @@ const Color kWarning = Color(0xFFA82525);
 const Color kPrimaryDarkColor = Color.fromARGB(255, 24, 42, 94); 
 const Color kBorder = Color(0xFFCFD6DE);
 const Color kCompletedColor = Color(0xFF28a745);
+const Color kCancelledColor = kRejectColor; // Red for cancelled status
 
 Color _statusColor(String? status) {
   switch (status?.toUpperCase()) {
@@ -85,6 +92,7 @@ Color _statusColor(String? status) {
     case 'COMPLETE': 
     case 'COMPLETED': return kCompletedColor; 
     case 'REJECTED': return kRejectColor;
+    case 'CANCELLED': return kCancelledColor; // Check for standardized 'CANCELLED'
     case 'HOLIDAY': return kWarning;
     default: return Colors.grey;
   }
@@ -258,8 +266,13 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
       }
       return val.toString();
     }
-
+    
     String resolvedStatus = (raw['status'] as String? ?? 'PENDING').toUpperCase();
+    // FIX: Standardize 'CANCELED' (single L from Firestore) to 'CANCELLED' (double L)
+    if (resolvedStatus == 'CANCELED') {
+        resolvedStatus = 'CANCELLED'; 
+    }
+
     final bool isApprovedOrAssigned = resolvedStatus == 'APPROVED';
 
     bookingData = {
@@ -283,7 +296,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
       'uploadedDocName': raw['uploadedDocumentName'] ?? raw['uploadedDocName'] ?? 'N/A',
       'uploadedDocumentBase64': raw['uploadedDocumentBase64'], 
       
-      'status': resolvedStatus,
+      'status': resolvedStatus, // Use the standardized status
       // driverName can be an ID, a name, or 'No Driver'/null
       'driverName': raw['assignedDriver'] ?? (isApprovedOrAssigned ? 'N/A' : null), 
       'rejectionReason': raw['rejectionReason'],
@@ -291,6 +304,11 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
       'approvalDateTime': formatDate(raw['approvalDateTime']),
       'vehicleChangeReason': raw['vehicleChangeReason'], // Added for completeness
       'noDriverReason': raw['noDriverReason'], // Added for completeness
+
+      // ADDED CANCELLATION FIELDS (from the approval_status document)
+      'cancellationReason': raw['cancellationReason'], 
+      'cancelledBy': raw['cancellationBy'], 
+      'cancellationDateTime': formatDate(raw['cancellationDateTime']), 
     };
   }
 
@@ -835,6 +853,46 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
   }
   // ** END NEW HELPER **
 
+  // New reusable widget for status detail display (Approval or Cancellation)
+  // --- START MODIFICATION 1: Update function signature and body ---
+  Widget _buildStatusDetailInfoRow(String title, String detail1, String detail2, String? reason, Color color) {
+    // Check if the first detail has meaningful content before rendering the block
+    if (detail1.contains('N/A') || detail1.isEmpty || detail1.contains('null')) return const SizedBox.shrink();
+    
+    final bool hasReason = reason != null && reason.trim().isNotEmpty;
+    
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12.0),
+      child: Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: color.withOpacity(0.05),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: color.withOpacity(0.3)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(title, style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: color)),
+            const Divider(height: 12, color: Colors.transparent),
+            
+            // ADDED: Prominently display the reason inside the box
+            if (hasReason) ...[ 
+              Text('Reason for Cancellation:', style: TextStyle(fontSize: 15, color: color, fontWeight: FontWeight.bold)),
+              Text(reason!, style: TextStyle(fontSize: 15, color: color)),
+              const Divider(height: 12, color: Colors.transparent),
+            ],
+            
+            Text(detail1, style: TextStyle(fontSize: 15, color: color)),
+            const SizedBox(height: 4),
+            Text(detail2, style: TextStyle(fontSize: 15, color: color)),
+          ],
+        ),
+      ),
+    );
+  }
+  // --- END MODIFICATION 1 ---
+
   @override
   Widget build(BuildContext context) {
     if (widget.userRole == 'driver') {
@@ -843,6 +901,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
     
     final String currentStatus = (bookingData['status']?.toUpperCase() ?? 'PENDING');
     final bool showApprovalInfo = (currentStatus == 'APPROVED' || currentStatus == 'COMPLETED');
+    final bool showCancellationInfo = (currentStatus == 'CANCELLED'); // Check for standardized status
     final bool showAssignedDriver = currentStatus != 'PENDING' && (bookingData['driverName'] != null && bookingData['driverName'] != 'N/A');
 
     return Scaffold(
@@ -893,8 +952,26 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    // --- Status Detail Info ---
                     if (showApprovalInfo) 
-                      _buildApprovedByInfoRow(bookingData['approvedBy'], bookingData['approvalDateTime']),
+                      _buildStatusDetailInfoRow(
+                        'APPROVAL DETAILS', 
+                        'Approved by: ${bookingData['approvedBy'] ?? 'N/A'}', 
+                        'Date: ${bookingData['approvalDateTime'] ?? 'N/A'}', 
+                        null, // Added null for reason parameter
+                        kApprovedColor
+                      ),
+                    
+                    // --- START MODIFICATION 2: Update the call to pass the reason ---
+                    if (showCancellationInfo) 
+                      _buildStatusDetailInfoRow(
+                        'CANCELLATION DETAILS', 
+                        'Cancelled by: ${bookingData['cancelledBy'] ?? 'N/A'}', 
+                        'Date: ${bookingData['cancellationDateTime'] ?? 'N/A'}', 
+                        bookingData['cancellationReason'], // Pass the reason
+                        kCancelledColor 
+                      ),
+                    // --- END MODIFICATION 2 ---
                     
                     // --- HIGHLIGHTABLE FIELDS (ALL SEARCHABLE FIELDS) ---
                     _buildHighlightableDetailRow('Booking ID', bookingData['bookingId']),
@@ -935,6 +1012,9 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                     _buildHighlightedInfoRow('Reason for Rejection', bookingData['rejectionReason'], kRejectColor),
                     _buildHighlightedInfoRow('Reason for Vehicle Change', bookingData['vehicleChangeReason'], kWarning),
                     _buildHighlightedInfoRow('Reason for No Driver', bookingData['noDriverReason'], kWarning),
+                    
+                    // --- MODIFICATION 3: REMOVED REDUNDANT CANCELLATION REASON ROW ---
+                    // The reason is now included in the _buildStatusDetailInfoRow (CANCELLATION DETAILS) at the top.
                   ],
                 ),
               ),
@@ -1071,12 +1151,6 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
       ),
     );
   }
-
-  // RENAMED from _buildEditableInfoRow (now handled by _buildHighlightableDetailRow)
-  // DEPRECATED: Widget _buildEditableInfoRow(String title, String? model, String? plate) {
-  // DEPRECATED:   final String value = '${model ?? 'N/A'} (${plate ?? 'N/A'})';
-  // DEPRECATED:   return _buildBaseInfoRow(title, value);
-  // DEPRECATED: }
 
   // RENAMED to _buildInfoRow for non-highlightable/simple rows
   Widget _buildInfoRow(String title, String? value) {

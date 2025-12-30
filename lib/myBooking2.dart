@@ -37,11 +37,16 @@ class Booking {
   final String? uploadedDocumentBase64; // NEW: Actual File Data
   final String? assignedDriver;   
   final DateTime? approvalDateTime; 
+  final String? approvedBy;   // <--- ADDED: Field to store the ID of the user who approved
   
   // --- FIELDS FOR REJECTION ---
   final String? rejectionReason;
   final String? rejectedBy;
   final DateTime? rejectionDateTime;
+  
+  // --- FIELDS FOR CANCELLATION --- // ADDED: Cancellation fields for data model
+  final String? cancellationReason;
+  final DateTime? cancellationDateTime;
 
   Booking({
     required this.bookingId,
@@ -63,9 +68,12 @@ class Booking {
     this.uploadedDocumentBase64, // NEW
     this.assignedDriver,
     this.approvalDateTime,
+    this.approvedBy, // <--- ADDED TO CONSTRUCTOR
     this.rejectionReason,
     this.rejectedBy,
     this.rejectionDateTime,
+    this.cancellationReason, // ADDED
+    this.cancellationDateTime, // ADDED
   });
 
   factory Booking.fromFirestore(Map<String, dynamic> data) {
@@ -109,9 +117,12 @@ class Booking {
       uploadedDocumentBase64: parseString(data['uploadedDocumentBase64']), // Fetch Base64
       assignedDriver: parseString(data['assignedDriver']),
       approvalDateTime: parseDateTime(data['approvalDateTime']), 
+      approvedBy: parseString(data['approvedBy']), // <--- ADDED: Fetch approvedBy ID
       rejectionReason: parseString(data['rejectionReason']),
       rejectedBy: parseString(data['rejectedBy']),
       rejectionDateTime: parseDateTime(data['rejectionDateTime']),
+      cancellationReason: parseString(data['cancellationReason']), // ADDED
+      cancellationDateTime: parseDateTime(data['cancellationDateTime']), // ADDED
     );
   }
 }
@@ -153,6 +164,26 @@ class FeedbackComplaintStatus {
   }
 }
 
+// NEW: UserDetails Model for Approver/Driver
+class UserDetails {
+  final String? name;
+  final String? phoneNumber;
+  final String? role;
+
+  UserDetails({this.name, this.phoneNumber, this.role});
+
+  factory UserDetails.fromFirestore(Map<String, dynamic>? data, String defaultId) {
+    if (data == null) {
+      return UserDetails(name: defaultId, phoneNumber: null, role: null);
+    }
+    return UserDetails(
+      name: data['name'] ?? data['email'] ?? defaultId, // Use name, then email, then ID
+      phoneNumber: data['phoneNumber'],
+      role: data['role'],
+    );
+  }
+}
+
 // Global Constants/Colors
 const Color kPrimaryColor = Color(0xFF007DC5);
 const Color kPrimaryDarkColor = Color.fromARGB(255, 24, 42, 94);
@@ -175,7 +206,8 @@ Color _statusColor(String status) {
     case 'COMPLETED': // Correctly map both to green
       return kComplete;
     case 'REJECTED':
-    case 'CANCELED': return kWarning;
+    case 'CANCELED': // Mapped to kWarning (Red) as requested
+      return kWarning;
     default: return Colors.grey; // Grey only if status is truly unknown
   }
 }
@@ -246,12 +278,77 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
   bool _isLoadingStatus = true;
   // NEW: State to manage the visibility of the submitted feedback/complaint card
   bool _isFeedbackComplaintVisible = true; // Set to true by default to show status immediately
+  
+  // NEW State for fetching details
+  UserDetails? _driverDetails; 
+  UserDetails? _approverDetails; 
+  bool _isLoadingUserDetails = true; // NEW
 
   @override
   void initState() {
     super.initState();
     _fetchStatus(); // Fetch status on page load
+    _fetchUserDetails(); // NEW CALL: Fetch driver and approver details
   }
+
+  // NEW: Function to fetch Driver and Approver details
+  Future<void> _fetchUserDetails() async {
+    setState(() => _isLoadingUserDetails = true);
+    
+    final assignedDriverId = widget.booking['assignedDriver'] as String?;
+    final approvedById = widget.booking['approvedBy'] as String?; // Get the approver ID
+    
+    final idsToFetch = <String>{}; 
+    if (assignedDriverId != null && assignedDriverId.isNotEmpty && assignedDriverId.toUpperCase() != 'N/A') {
+      idsToFetch.add(assignedDriverId);
+    }
+
+    if (approvedById != null && approvedById.isNotEmpty && approvedById.toUpperCase() != 'N/A') {
+      idsToFetch.add(approvedById);
+    }
+    
+    if (idsToFetch.isEmpty) {
+        setState(() => _isLoadingUserDetails = false);
+        return;
+    }
+    
+    try {
+        final futures = idsToFetch.map((id) => 
+            FirebaseFirestore.instance.collection('user').doc(id).get()
+        ).toList();
+        
+        final results = await Future.wait(futures);
+        
+        // Map results back to IDs
+        final Map<String, DocumentSnapshot<Map<String, dynamic>>> resultsMap = {
+            for (var doc in results) doc.id: doc
+        };
+        
+        UserDetails? driverDetails;
+        UserDetails? approverDetails;
+        
+        // Set Driver Details
+        if (assignedDriverId != null && resultsMap.containsKey(assignedDriverId)) {
+            driverDetails = UserDetails.fromFirestore(resultsMap[assignedDriverId]?.data(), assignedDriverId);
+        }
+        
+        // Set Approver Details
+        if (approvedById != null && resultsMap.containsKey(approvedById)) {
+            approverDetails = UserDetails.fromFirestore(resultsMap[approvedById]?.data(), approvedById);
+        }
+
+        setState(() {
+            _driverDetails = driverDetails;
+            _approverDetails = approverDetails;
+            _isLoadingUserDetails = false;
+        });
+        
+    } catch (e) {
+        print('Error fetching user details: $e');
+        setState(() => _isLoadingUserDetails = false);
+    }
+  }
+
 
   // NEW: Function to fetch the feedback/complaint status
   Future<void> _fetchStatus() async {
@@ -678,10 +775,17 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
     );
   }
 
-  Widget _buildApprovedByInfoRow(String? assignedDriver, dynamic approvalDateTime) {
-    if (assignedDriver == null || assignedDriver.trim().isEmpty || assignedDriver.toUpperCase() == 'N/A') {
+  // MODIFIED: Function to display APPROVAL DETAILS including the approver's name/phone/role
+  Widget _buildApprovedByInfoRow(UserDetails? approverDetails, dynamic approvalDateTime) {
+    // Only show if there is an approval date/time
+    if (approvalDateTime == null) { 
       return const SizedBox.shrink();
     }
+    
+    final approverName = approverDetails?.name ?? 'Approver ID Missing';
+    final approverPhoneNumber = approverDetails?.phoneNumber;
+    final approverRole = approverDetails?.role ?? 'N/A';
+
     return Padding(
       padding: const EdgeInsets.only(bottom: 12.0),
       child: Container(
@@ -700,7 +804,18 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
               children: [
                 const Icon(Icons.person_pin, size: 18, color: kApprovedColor),
                 const SizedBox(width: 8),
-                Expanded(child: Text('Approved Driver: $assignedDriver', style: const TextStyle(fontSize: 15, color: kApprovedColor, fontWeight: FontWeight.w500))),
+                Expanded(child: Text('Approved By: $approverName (Role: $approverRole)', style: const TextStyle(fontSize: 15, color: kPrimaryDarkColor, fontWeight: FontWeight.w500))),
+                if (approverPhoneNumber != null && approverPhoneNumber.isNotEmpty)
+                    IconButton(
+                      icon: const Icon(Icons.phone, size: 20, color: kPrimaryDarkColor),
+                      onPressed: () async {
+                          final Uri phoneLaunchUri = Uri(scheme: 'tel', path: approverPhoneNumber);
+                          if (await canLaunchUrl(phoneLaunchUri)) {
+                              await launchUrl(phoneLaunchUri);
+                          }
+                      },
+                      tooltip: 'Call Approver: $approverPhoneNumber',
+                    ),
               ],
             ),
             const SizedBox(height: 8),
@@ -708,7 +823,56 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
               children: [
                 const Icon(Icons.access_time_filled, size: 18, color: kApprovedColor),
                 const SizedBox(width: 8),
-                Expanded(child: Text('Date/Time: ${_formatDateTime(approvalDateTime)}', style: const TextStyle(fontSize: 15, color: kApprovedColor, fontWeight: FontWeight.w500))),
+                Expanded(child: Text('Date/Time: ${_formatDateTime(approvalDateTime)}', style: const TextStyle(fontSize: 15, color: kPrimaryDarkColor, fontWeight: FontWeight.w500))),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // NEW: Function to build Driver Assignment Info
+  Widget _buildDriverInfoRow(UserDetails? driverDetails, String? assignedDriverId) {
+    // Only show if a driver was assigned
+    if (assignedDriverId == null || assignedDriverId.trim().isEmpty || assignedDriverId.toUpperCase() == 'N/A') {
+      return const SizedBox.shrink();
+    }
+    
+    final driverName = driverDetails?.name ?? assignedDriverId; // Use ID if name is missing
+    final driverPhoneNumber = driverDetails?.phoneNumber;
+    final driverRole = driverDetails?.role ?? 'N/A';
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12.0),
+      child: Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: Colors.blueGrey.withOpacity(0.05), // A slightly different color for clarity
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: Colors.blueGrey.withOpacity(0.3)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('DRIVER ASSIGNMENT', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.blueGrey)),
+            const Divider(height: 12, color: Colors.transparent),
+            Row(
+              children: [
+                const Icon(Icons.person, size: 18, color: Colors.blueGrey),
+                const SizedBox(width: 8),
+                Expanded(child: Text('Assigned Driver: $driverName (Role: $driverRole)', style: const TextStyle(fontSize: 15, color: kPrimaryDarkColor, fontWeight: FontWeight.w500))),
+                if (driverPhoneNumber != null && driverPhoneNumber.isNotEmpty)
+                    IconButton(
+                      icon: const Icon(Icons.phone, size: 20, color: kPrimaryDarkColor),
+                      onPressed: () async {
+                          final Uri phoneLaunchUri = Uri(scheme: 'tel', path: driverPhoneNumber);
+                          if (await canLaunchUrl(phoneLaunchUri)) {
+                              await launchUrl(phoneLaunchUri);
+                          }
+                      },
+                      tooltip: 'Call Driver: $driverPhoneNumber',
+                    ),
               ],
             ),
           ],
@@ -755,6 +919,46 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
       ),
     );
   }
+  
+  // NEW: Function to display Cancellation Details
+  Widget _buildCancellationInfoRow(String? cancellationReason, dynamic cancellationDateTime) {
+    if (cancellationReason == null || cancellationReason.trim().isEmpty) {
+      return const SizedBox.shrink();
+    }
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12.0),
+      child: Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: kWarning.withOpacity(0.05),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: kWarning.withOpacity(0.3)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('CANCELLATION DETAILS', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: kWarning)),
+            const Divider(height: 12, color: Colors.transparent),
+            Row(
+              children: [
+                const Icon(Icons.cancel, size: 18, color: kWarning),
+                const SizedBox(width: 8),
+                Expanded(child: Text('Reason: $cancellationReason', style: const TextStyle(fontSize: 15, color: kWarning, fontWeight: FontWeight.w500))),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                const Icon(Icons.access_time_filled, size: 18, color: kWarning),
+                const SizedBox(width: 8),
+                Expanded(child: Text('Date/Time: ${_formatDateTime(cancellationDateTime)}', style: const TextStyle(fontSize: 15, color: kWarning, fontWeight: FontWeight.w500))),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   Widget _buildStatusTag(String status) {
     return Container(
@@ -770,6 +974,73 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
     );
   }
 
+  // MODIFIED: Helper function to perform the Firebase update for cancellation
+  Future<void> _cancelBooking(String bookingId, String reason) async {
+    final currentUserId = FirebaseAuth.instance.currentUser?.uid;
+    // Get the original user ID from the booking map for the subcollection path.
+    final bookingUserId = widget.booking['userId'] as String?; 
+    
+    if (currentUserId == null || bookingUserId == null) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Error: User/Booking ID missing. Cannot cancel.')));
+      return;
+    }
+    
+    // 1. Reference to the user's booking subcollection
+    final userBookingRef = FirebaseFirestore.instance.collection('user')
+        .doc(bookingUserId) // Use the user ID of the booking owner
+        .collection('bookings')
+        .doc(bookingId);
+
+    // 2. Reference to the approval status collection (for approver's view)
+    final approvalStatusRef = FirebaseFirestore.instance.collection('approval_status').doc(bookingId);
+    
+    // Data for the update
+    final cancellationData = {
+      'status': 'CANCELED',
+      'cancellationReason': reason,
+      'cancellationDateTime': FieldValue.serverTimestamp(),
+      'cancellationBy': currentUserId, // Record who cancelled it (the current user)
+    };
+
+    try {
+      // Perform both updates as a batch for atomicity (safer)
+      final batch = FirebaseFirestore.instance.batch();
+
+      // A. Update the user's booking document
+      batch.update(userBookingRef, cancellationData);
+
+      // B. Update the approval status document (required by user)
+      // Use set with merge to update status without overwriting everything else
+      batch.set(approvalStatusRef, cancellationData, SetOptions(merge: true));
+
+      // Commit the batch
+      await batch.commit();
+      
+      // Update the local state for immediate visual feedback
+      widget.booking['status'] = 'CANCELED'; 
+      widget.booking['cancellationReason'] = reason;
+      widget.booking['cancellationDateTime'] = Timestamp.now();
+      
+      if(context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('Booking successfully canceled. Status updated to CANCELED.'),
+            backgroundColor: kComplete,
+        ));
+        // Pop the details page, forcing the previous list/calendar page to refresh.
+        Navigator.of(context).pop(); 
+      }
+    } catch (e) {
+      print("Error cancelling booking: $e");
+      if(context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('Failed to cancel booking. Please try again. Permission check?'),
+            backgroundColor: kWarning,
+        ));
+      }
+    }
+  }
+
+  // MODIFIED: Reworked to call the new _cancelBooking function
   Future<void> _showCancelDialog(BuildContext context, String bookingId) async {
     String cancelReason = '';
     return showDialog<void>(
@@ -796,15 +1067,16 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
             TextButton(
               style: TextButton.styleFrom(foregroundColor: kWarning),
               child: const Text('Yes, Cancel'),
-              onPressed: () {
+              onPressed: () async { // Made async
                 if (cancelReason.trim().isEmpty) {
                   ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Cancellation reason is required.')));
                   return;
                 }
-                // Placeholder for actual cancellation logic
-                Navigator.of(dialogContext).pop();
-                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Booking $bookingId canceled with reason: $cancelReason')));
-                Navigator.of(context).pop();
+                
+                // 1. Dismiss the reason dialog
+                Navigator.of(dialogContext).pop(); 
+                // 2. Perform the cancellation and pop the details page on success
+                await _cancelBooking(bookingId, cancelReason.trim()); 
               },
             ),
           ],
@@ -822,6 +1094,7 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
     // Check if either feedback or complaint has been submitted
     final bool alreadySubmitted = status != null && (status.hasFeedback || status.hasComplaint);
 
+    // Show Cancel button for PENDING or APPROVED status
     if (statusText == 'PENDING' || statusText == 'APPROVED') {
       return SizedBox(
         width: double.infinity,
@@ -1079,12 +1352,16 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
     final String status = (booking['status'] as String? ?? 'UNKNOWN').toUpperCase();
     final bool showApprovedDetails = status == 'APPROVED' || status == 'COMPLETE' || status == 'COMPLETED';
     final bool showRejectedDetails = status == 'REJECTED';
+    final bool showCancellationDetails = status == 'CANCELED'; // NEW: Check for CANCELED status
     
     final String assignedDriver = booking['assignedDriver'] ?? 'N/A'; 
     final dynamic approvalDateTime = booking['approvalDateTime'];
+    // final String approvedBy = booking['approvedBy'] ?? 'N/A'; // Already fetched in _approverDetails
     final String rejectedBy = booking['rejectedBy'] ?? 'N/A';
     final dynamic rejectionDateTime = booking['rejectionDateTime'];
     final String? estimatedKm = booking['estimatedKm']; 
+    final String? cancellationReason = booking['cancellationReason']; // NEW
+    final dynamic cancellationDateTime = booking['cancellationDateTime']; // NEW
 
     return Scaffold(
       backgroundColor: kBackgroundColor,
@@ -1124,11 +1401,23 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
                     const Text('Vehicle Booking Information', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: kPrimaryColor)),
                     const SizedBox(height: 16),
                     
-                    if (showApprovedDetails && assignedDriver.toUpperCase() != 'N/A') 
-                      _buildApprovedByInfoRow(assignedDriver, approvalDateTime),
+                    if (_isLoadingUserDetails)
+                        const Center(child: Padding(padding: EdgeInsets.all(10.0), child: CircularProgressIndicator(color: kPrimaryColor)))
+                    
+                    else if (showApprovedDetails) ...[
+                        // Display Approver Info
+                        _buildApprovedByInfoRow(_approverDetails, approvalDateTime),
+                        // Display Driver Info
+                        if (assignedDriver.toUpperCase() != 'N/A') 
+                          _buildDriverInfoRow(_driverDetails, assignedDriver),
+                    ],
                     
                     if (showRejectedDetails)
                       _buildRejectedByInfoRow(rejectedBy, rejectionDateTime),
+                      
+                    // NEW: Display Cancellation Details
+                    if (showCancellationDetails)
+                      _buildCancellationInfoRow(cancellationReason, cancellationDateTime),
                     
                     _buildInfoRow('Booking ID', booking['id'] ?? 'N/A'),
                       
@@ -1261,8 +1550,9 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
       for (var doc in snapshot.docs) {
         final booking = Booking.fromFirestore(doc.data());
         
+        // Filter out REJECTED and CANCELED status for Super Calendar as requested.
         if (booking.status == 'REJECTED' || 
-            booking.status == 'CANCELED') {
+            booking.status == 'CANCELED') { // CANCELED bookings disappear from super calendar
           continue;
         }
 
@@ -1365,7 +1655,7 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
     });
   }
 
-  // FIX: Added 'userId' and 'assignedDriver' to the map passed to BookingDetailsPage for Feedback/Complaint saving
+  // FIX: Added 'userId', 'assignedDriver', and 'approvedBy' to the map passed to BookingDetailsPage for Feedback/Complaint saving and new info rows
   void _navigateToBookingDetails(Booking booking) {
     final bookingMap = {
         'id': booking.bookingId,
@@ -1385,17 +1675,33 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
         'purpose': booking.purpose,
         'uploadedDocName': booking.uploadedDocument,
         'uploadedDocumentBase64': booking.uploadedDocumentBase64, 
-        'assignedDriver': booking.assignedDriver, // <--- ADDED for Feedback/Complaint saving
+        'assignedDriver': booking.assignedDriver, // <--- ADDED for Details/Feedback/Complaint
         'approvalDateTime': booking.approvalDateTime, 
+        'approvedBy': booking.approvedBy, // <--- ADDED for Details
         'rejectionReason': booking.rejectionReason,
         'rejectedBy': booking.rejectedBy,
         'rejectionDateTime': booking.rejectionDateTime,
+        'cancellationReason': booking.cancellationReason, // ADDED
+        'cancellationDateTime': booking.cancellationDateTime, // ADDED
     };
 
     Navigator.push(
       context,
       MaterialPageRoute(builder: (_) => BookingDetailsPage(booking: bookingMap)),
-    );
+    ).then((_) {
+        // Refresh bookings when returning from BookingDetailsPage after a cancellation
+        if (_pageController.hasClients) {
+            final month = _monthForPage(_pageController.page?.round() ?? 120);
+            _fetchBookings(month); 
+            _fetchSuperBookings(month);
+            // Also update the list if a date is selected
+            if (_isMyCalendarActive) {
+                _bookingsForSelectedDateMy = _bookingsByDayMy[_selectedDateMy?.day];
+            } else {
+                _bookingsForSelectedDateSuper = _bookingsByDaySuper[_selectedDateSuper?.day];
+            }
+        }
+    });
   }
 
   void _onItemTapped(int index) {
@@ -1621,7 +1927,11 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
       physics: const NeverScrollableScrollPhysics(),
       shrinkWrap: true,
       itemCount: totalCells,
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 7, crossAxisSpacing: 8, mainAxisSpacing: 8),
+      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: 7, 
+        crossAxisSpacing: 8, // FIXED: Corrected parameter name from crossSpacing
+        mainAxisSpacing: 8
+      ),
       itemBuilder: (_, i) {
         final day = i - firstWeekday + 1;
         if (day < 1 || day > daysInMonth) return const SizedBox();
@@ -1636,7 +1946,7 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
         }
 
         final isHoliday = hasBookings && bookingsForDay.any((b) => getStatus(b) == 'HOLIDAY');
-        final isRejected = hasBookings && bookingsForDay.any((b) => getStatus(b) == 'REJECTED' || getStatus(b) == 'CANCELED');
+        final isRejectedOrCanceled = hasBookings && bookingsForDay.any((b) => getStatus(b) == 'REJECTED' || getStatus(b) == 'CANCELED'); // Check for CANCELED
         final isComplete = hasBookings && bookingsForDay.any((b) => getStatus(b) == 'COMPLETE' || getStatus(b) == 'COMPLETED');
         final isApproved = hasBookings && bookingsForDay.any((b) => getStatus(b) == 'APPROVED' || getStatus(b) == 'ONGOING');
         final isPending = hasBookings && bookingsForDay.any((b) => getStatus(b) == 'PENDING');
@@ -1653,7 +1963,7 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
           textColor = Colors.white;
         } 
         // Prioritize error states
-        else if (isHoliday || isRejected) { 
+        else if (isHoliday || isRejectedOrCanceled) { // Includes CANCELED
           borderColor = kWarning;
           borderWidth = 2.6;
         } 

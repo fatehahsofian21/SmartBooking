@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:intl/intl.dart'; 
 // Ensure these imports match your actual file structure
-import 'package:smartbooking/AppBookingDetail.dart'; 
+import 'package:smartbooking/AppBookingDetail.dart'; // ASSUMED: This is the file containing AppBookingDetailPage
 import 'package:smartbooking/AppDash.dart'; 
 import 'package:smartbooking/approval.dart'; 
 import 'package:smartbooking/comfeed.dart'; 
@@ -18,9 +18,10 @@ const Color kRejectColor = Color(0xFFdc3545);     // Red
 const Color kCompleteColor = Color(0xFF28a745);   // Standardized green for Completed
 const Color kWarningColor = Color(0xFFFFC107);    // Amber/Warning for HOLIDAY/Warning status
 const Color kOngoingColor = kPrimaryColor;        // Primary blue for Ongoing status
+const Color kCancelledColor = kRejectColor;       // Red (Same as Reject for strong visual cue) 
 
 // =========================================================================
-// 1. BOOKING MODEL 
+// 1. BOOKING MODEL (UPDATED)
 // =========================================================================
 class Booking {
   // IDs
@@ -58,6 +59,12 @@ class Booking {
 
   final String? uploadedDocumentBase64; 
   
+  // --- ADDED CANCELLATION FIELDS (CRUCIAL) ---
+  final String? cancellationReason;   // <--- ADDED
+  final String? cancelledBy;          // <--- ADDED
+  final dynamic cancellationDateTime; // <--- ADDED
+  // --- END ADDED FIELDS ---
+  
   // --- ADDED FOR SEARCH/FILTERING/SORTING LOGIC ---
   String requesterName = 'N/A';
   String requesterDepartment = 'N/A';
@@ -86,6 +93,9 @@ class Booking {
     this.approvalDateTime,
     this.estimatedKm,
     this.uploadedDocumentBase64,
+    this.cancellationReason,   // <--- ADDED TO CONSTRUCTOR
+    this.cancelledBy,          // <--- ADDED TO CONSTRUCTOR
+    this.cancellationDateTime, // <--- ADDED TO CONSTRUCTOR
   });
 
   DateTime? _parseDate(dynamic input) {
@@ -104,7 +114,8 @@ class Booking {
   }
 
   DateTime get lastActivityDate {
-    if (status == 'APPROVED' || status == 'REJECTED' || status == 'ONGOING') {
+    // Check status-related timestamps for recency
+    if (['APPROVED', 'REJECTED', 'ONGOING', 'CANCELLED'].contains(status)) { 
       final decisionTime = _parseDate(approvalDateTime);
       if (decisionTime != null) return decisionTime;
     }
@@ -124,6 +135,13 @@ class Booking {
     if (uid.isEmpty && doc.reference.parent.parent != null) {
       uid = doc.reference.parent.parent!.id;
     }
+    
+    // --- START: Status Standardization Fix for 'CANCELED' -> 'CANCELLED' ---
+    String rawStatus = (data['status'] as String? ?? 'PENDING').trim().toUpperCase();
+    if (rawStatus == 'CANCELED') {
+        rawStatus = 'CANCELLED'; // Force standardization to double-L
+    }
+    // --- END: Status Standardization Fix ---
 
     return Booking(
       bookingId: data['bookingId'] ?? doc.id, 
@@ -140,7 +158,7 @@ class Booking {
       returnLocation: data['returnLocation'] ?? 'N/A',
       pax: (data['pax'] is int) ? data['pax'] : int.tryParse(data['pax']?.toString() ?? '0') ?? 0,
       purpose: data['purpose'] ?? 'N/A',
-      status: (data['status'] as String? ?? 'PENDING').trim().toUpperCase(), 
+      status: rawStatus, // Use the standardized status
       requireDriver: data['requireDriver'] ?? false,
       driverName: data['assignedDriver'] ?? data['driverName'],
       rejectionReason: data['rejectionReason'],
@@ -152,9 +170,14 @@ class Booking {
       uploadedDocumentBase64: data['uploadedDocumentBase64'] as String? 
                             ?? data['documentBase64'] as String? 
                             ?? data['uploadedDocument'] as String?, 
+      // --- ADDED CANCELLATION FIELDS TO CONSTRUCTOR ---
+      cancellationReason: data['cancellationReason'] as String?,   // <--- ADDED
+      cancelledBy: data['cancellationBy'] as String?,             // <--- ADDED
+      cancellationDateTime: data['cancellationDateTime'],          // <--- ADDED
     );
   }
 
+  // --- UPDATED: toDetailMap() to include cancellation fields ---
   Map<String, dynamic> toDetailMap() {
     return {
       'docId': bookingId, 
@@ -180,6 +203,10 @@ class Booking {
       'approvalDateTime': approvalDateTime,
       'estimatedKm': estimatedKm,
       'uploadedDocumentBase64': uploadedDocumentBase64, 
+      // --- ADDED CANCELLATION FIELDS (THE DIRECT FIX FOR DETAIL PAGE) ---
+      'cancellationReason': cancellationReason,    // <--- ADDED
+      'cancellationBy': cancelledBy,              // <--- ADDED
+      'cancellationDateTime': cancellationDateTime, // <--- ADDED
     };
   }
 }
@@ -199,7 +226,8 @@ class _AppHistoryPageState extends State<AppHistoryPage> with SingleTickerProvid
   final int _bottomNavIndex = 2; 
   late TabController _tabController;
 
-  final List<String> _filterCategories = ['All', 'PENDING', 'APPROVED', 'ONGOING', 'COMPLETED', 'REJECTED'];
+  // The tab name remains 'CANCELLED' (double L)
+  final List<String> _filterCategories = ['All', 'PENDING', 'APPROVED', 'ONGOING', 'COMPLETED', 'REJECTED', 'CANCELLED'];
 
   bool _isSearching = false;
   String _searchQuery = '';
@@ -400,7 +428,9 @@ class _AppHistoryPageState extends State<AppHistoryPage> with SingleTickerProvid
                      b.status == 'COMPLETED' || b.status == 'COMPLETE'
                  ).toList();
               }
-              else {
+              // This else block handles PENDING, APPROVED, ONGOING, REJECTED, and CANCELLED
+              // Note: Due to standardization in Booking.fromSnapshot, this check uses 'CANCELLED'
+              else { 
                 filteredList = allBookings.where((b) => b.status == status).toList();
               }
 
@@ -511,6 +541,8 @@ class _HistoryCard extends StatelessWidget {
   
   const _HistoryCard({required this.booking, required this.searchQuery}); 
 
+  // Since Booking.fromSnapshot standardizes 'CANCELED' to 'CANCELLED', 
+  // we only need to check for 'CANCELLED' here.
   Color _getStatusColor(String status) {
     final String cleanStatus = status.trim().toUpperCase();
     
@@ -521,6 +553,7 @@ class _HistoryCard extends StatelessWidget {
       case 'COMPLETE': 
       case 'COMPLETED': return kCompleteColor; 
       case 'REJECTED': return kRejectColor; 
+      case 'CANCELLED': return kCancelledColor; 
       case 'HOLIDAY': return kWarningColor; 
       default: return Colors.grey.shade700;
     }
@@ -535,8 +568,6 @@ class _HistoryCard extends StatelessWidget {
     defaultStyle = defaultStyle ?? const TextStyle(fontSize: 15, color: Colors.black87);
     
     // 1. Check if highlighting is needed for this specific field
-    // Note: The logic here is fine. If the user searches by hidden Requester ID, this only highlights 
-    // the Booking ID/Destination IF they also contain the same characters.
     if (highlightText.isEmpty || !fullText.toLowerCase().contains(highlightText.toLowerCase())) {
         // No match in this specific field or no search query: just display the text
         return Row(
@@ -712,14 +743,45 @@ class _HistoryCard extends StatelessWidget {
             SizedBox(
               width: double.infinity, 
               child: ElevatedButton(
-                onPressed: () {
+                onPressed: () async { // <--- FIXED: Made onPressed ASYNC
+                   
+                  Map<String, dynamic> detailData = booking.toDetailMap();
+                  
+                  // ** FIXED: Fetch cancellation/rejection data from approval_status on tap **
+                  if (booking.status == 'CANCELLED' || booking.status == 'REJECTED' || booking.status == 'COMPLETED') {
+                      try {
+                          final approvalDoc = await FirebaseFirestore.instance
+                              .collection('approval_status')
+                              .doc(booking.bookingId)
+                              .get();
+                          
+                          if (approvalDoc.exists) {
+                              final approvalData = approvalDoc.data();
+                              if (approvalData != null) {
+                                  // Merge the cancellation/rejection/completion details into the detailData map
+                                  detailData['cancellationReason'] = approvalData['cancellationReason'];
+                                  detailData['cancellationBy'] = approvalData['cancellationBy'];
+                                  detailData['cancellationDateTime'] = approvalData['cancellationDateTime'];
+                                  detailData['rejectionReason'] = approvalData['rejectionReason'];
+                                  detailData['approvedBy'] = approvalData['approvedBy'];
+                                  detailData['approvalDateTime'] = approvalData['approvalDateTime'];
+                                  // Note: The status and status-related info must be kept from the main doc.
+                              }
+                          }
+                      } catch (e) {
+                          debugPrint('Error fetching approval status for details: $e');
+                          // Continue with incomplete data
+                      }
+                  }
+                  // ** END FIXED DATA FETCH **
+
                    Navigator.push(
                     context,
                     MaterialPageRoute(
                       builder: (context) => AppBookingDetailPage(
-                        bookingDetails: booking.toDetailMap(), 
+                        bookingDetails: detailData, // <--- Use the merged data
                         sourcePage: 'history',
-                        searchQuery: searchQuery, // IMPORTANT: Passing search query for detail page highlighting
+                        searchQuery: searchQuery, 
                       ),
                     ),
                   );
