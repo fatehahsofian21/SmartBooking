@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:intl/intl.dart';
-import 'package:url_launcher/url_launcher.dart';
+import 'package:url_launcher/url_launcher.dart'; // IMPORTANT: This dependency is used
 import 'package:flutter/foundation.dart' show kIsWeb; 
 import 'package:share_plus/share_plus.dart'; 
 
@@ -155,6 +155,9 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
   String _requesterDisplayName = 'Loading...';
   String _requesterDepartment = 'Loading...';
   String? _requesterPhoneNumber; 
+  
+  // FINAL: Added a private controller for the key pickup note
+  final TextEditingController _keyPickupNoteController = TextEditingController();
 
   final List<Map<String, String>> availableVehicles = [
     {'plate': 'BNM7729', 'type': 'Car', 'model': 'Toyota Alphard'}, 
@@ -305,11 +308,77 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
       'vehicleChangeReason': raw['vehicleChangeReason'], // Added for completeness
       'noDriverReason': raw['noDriverReason'], // Added for completeness
 
+      // NEW FIELD: Key Pickup Note for self-pickup
+      'keyPickupNote': raw['keyPickupNote'], 
+
       // ADDED CANCELLATION FIELDS (from the approval_status document)
       'cancellationReason': raw['cancellationReason'], 
       'cancelledBy': raw['cancellationBy'], 
       'cancellationDateTime': formatDate(raw['cancellationDateTime']), 
     };
+  }
+
+  // Helper to encode parameters for the URI (needed for multi-line body)
+  String? encodeQueryParameters(Map<String, String> params) {
+    return params.entries.map((e) => 
+        '${Uri.encodeComponent(e.key)}=${Uri.encodeComponent(e.value)}').join('&');
+  }
+  
+  // NEW: Client-side email launch using mailto: scheme (Free/Easy Alternative)
+  Future<void> _launchMailtoLink({
+    required String toEmail,
+    required Map<String, dynamic> finalBookingData,
+  }) async {
+    final String bookingId = finalBookingData['bookingId'] ?? 'N/A';
+    final String keyPickupNote = finalBookingData['keyPickupNote'] ?? 'N/A';
+    final String plate = finalBookingData['vehiclePlate'] ?? 'N/A';
+    final String model = finalBookingData['vehicleModel'] ?? 'N/A';
+    // Use the already formatted date from bookingData map
+    final String pickupDate = finalBookingData['pickupDate'] ?? 'N/A'; 
+    final String requesterName = _requesterDisplayName;
+    
+    // Construct the email body text
+    final String body = '''
+Dear ${requesterName},
+
+Your vehicle booking (${model} - ${plate}) has been successfully approved for self-pickup (no driver assigned).
+
+Key Pickup Instructions:
+----------------------------------
+${keyPickupNote}
+----------------------------------
+
+Booking Details:
+* Booking ID: ${bookingId}
+* Pick-Up Time: ${pickupDate}
+* Vehicle: ${model} (${plate})
+* Destination: ${finalBookingData['destination']}
+* Approved By: ${FirebaseAuth.instance.currentUser?.email ?? 'Admin'}
+
+Please contact the Admin if you have any questions.
+''';
+
+    final Uri emailLaunchUri = Uri(
+      scheme: 'mailto',
+      path: toEmail,
+      query: encodeQueryParameters(<String, String>{
+        'subject': '✅ Vehicle Booking Approved: ${model} Self-Pickup',
+        'body': body,
+      })
+    );
+
+    try {
+      if (await canLaunchUrl(emailLaunchUri)) {
+        await launchUrl(emailLaunchUri);
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Could not launch email client. Please manually contact the requester.'),
+          backgroundColor: kRejectColor,
+        ));
+      }
+    } catch (e) {
+      debugPrint('Error launching email: $e');
+    }
   }
 
   void _onCallOptionSelected(BuildContext context, CallOption result) {
@@ -496,6 +565,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                           'rejectionReason': reasonController.text,
                           'rejectedBy': FirebaseAuth.instance.currentUser?.uid ?? 'Admin',
                           'rejectionDateTime': FieldValue.serverTimestamp(),
+                          'keyPickupNote': FieldValue.delete(), // Ensure note is removed on rejection
                     };
 
                     await FirebaseFirestore.instance
@@ -541,6 +611,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
     final formKey = GlobalKey<FormState>();
     final carChangeReasonController = TextEditingController();
     final noDriverReasonController = TextEditingController();
+    final keyPickupNoteController = TextEditingController(); // NEW CONTROLLER
 
     final String requestedPlate = bookingData['plate'] ?? '';
     
@@ -563,6 +634,10 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
         return StatefulBuilder(
           builder: (context, setState) {
             String? selectedPlate = initialSelectedPlate;
+            
+            // NEW LOGIC: Determine if the key pickup note field should be shown
+            // It's shown if driver is not required, OR if approver selects 'No Driver' option
+            final bool showKeyPickupNote = !requireDriver || selectedDriverId == 'NO_DRIVER';
 
             return AlertDialog(
               title: const Text('Approve & Assign'),
@@ -646,6 +721,27 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                           ),
                         ],
                       ],
+
+                      // --- NEW: KEY PICKUP NOTE (Conditional for self-pickup) ---
+                      if (showKeyPickupNote) ...[
+                        const SizedBox(height: 20),
+                        const Text(
+                          'Key Pickup Note (Required for user pickup):',
+                          style: TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                        const SizedBox(height: 8),
+                        TextFormField(
+                          controller: keyPickupNoteController,
+                          decoration: const InputDecoration(
+                            labelText: 'Key Pickup Location and Time',
+                            hintText: 'e.g., Pickup key at Security Counter, Level 1 at 9:00 AM',
+                            border: OutlineInputBorder(),
+                          ),
+                          // REQUIRED Validator
+                          validator: (value) => value == null || value.trim().isEmpty ? 'Key pickup note is required.' : null,
+                          maxLines: 3,
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -658,113 +754,154 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                 ElevatedButton(
                   style: ElevatedButton.styleFrom(backgroundColor: kApprovedColor),
                   onPressed: () async {
-                    bool shouldProceed = formKey.currentState!.validate();
-                    
-                    if (!requireDriver) {
-                      if(formKey.currentState!.validate()){ 
-                         shouldProceed = true; 
-                      } else {
-                         shouldProceed = false;
-                      }
+                    // Validate the form content
+                    if (!formKey.currentState!.validate()) {
+                      return;
                     }
 
-                    if (shouldProceed) {
-                      try {
-                        final vehicleObj = availableVehicles.firstWhere((v) => v['plate'] == initialSelectedPlate);
-                        
-                        String bookingId = bookingData['bookingId'];
-                        String userId = bookingData['userId'];
+                    try {
+                      final vehicleObj = availableVehicles.firstWhere((v) => v['plate'] == initialSelectedPlate);
+                      
+                      String bookingId = bookingData['bookingId'];
+                      String userId = bookingData['userId'];
 
-                        if (userId.isEmpty) throw "User ID missing";
-                        
-                        String assignedDriverValue;
-                        bool isDriverAssigned = false; 
+                      if (userId.isEmpty) throw "User ID missing";
+                      
+                      String assignedDriverValue;
+                      bool isDriverAssigned = false; 
+                      bool userWillPickup = false; // NEW FLAG
 
-                        if (!requireDriver) {
-                           assignedDriverValue = 'No Driver Required';
-                        } else if (selectedDriverId == 'NO_DRIVER') {
-                           assignedDriverValue = 'No Driver';
-                        } else {
-                           assignedDriverValue = selectedDriverId!;
-                           isDriverAssigned = true;
-                        }
-                        
-                        const String finalStatus = 'APPROVED';
-
-                        Map<String, dynamic> updateData = {
-                          'status': finalStatus, 
-                          'vehiclePlate': vehicleObj['plate'],
-                          'vehicleModel': vehicleObj['model'],
-                          'approvedBy': FirebaseAuth.instance.currentUser?.uid ?? 'Admin',
-                          'approvalDateTime': FieldValue.serverTimestamp(),
-                          'assignedDriver': assignedDriverValue,
-                        };
-                        
-                        if (carChangeReasonController.text.isNotEmpty) {
-                            updateData['vehicleChangeReason'] = carChangeReasonController.text;
-                        }
-                        
-                        if (requireDriver && selectedDriverId == 'NO_DRIVER') {
-                            updateData['noDriverReason'] = noDriverReasonController.text;
-                        } else {
-                             updateData['noDriverReason'] = FieldValue.delete();
-                        }
-
-                        await FirebaseFirestore.instance
-                            .collection('user')
-                            .doc(userId)
-                            .collection('bookings')
-                            .doc(bookingId)
-                            .update(updateData);
-
-                        await FirebaseFirestore.instance
-                            .collection('approval_status')
-                            .doc(bookingId) 
-                            .update(updateData); 
-                            
-                        if (isDriverAssigned) {
-                            Map<String, dynamic> assignedTripData = Map.from(widget.bookingDetails);
-                            
-                            assignedTripData.remove('icon');
-                            assignedTripData.remove('title');
-                            assignedTripData.remove('subtitle1');
-                            assignedTripData.remove('subtitle2');
-                            assignedTripData.remove('requester');
-                            assignedTripData.remove('department');
-                            assignedTripData.remove('model');
-                            assignedTripData.remove('plate');
-                            assignedTripData.remove('pickupDate');
-                            assignedTripData.remove('returnDate');
-                            assignedTripData.remove('pickupDateTimeObject'); 
-                            
-                            Map<String, dynamic> updatesForDriver = Map.from(updateData);
-                            updatesForDriver.removeWhere((key, value) => value == FieldValue.delete());
-
-                            assignedTripData.addAll(updatesForDriver);
-                            
-                            assignedTripData['status'] = 'APPROVED'; 
-                            assignedTripData['bookingId'] = bookingId; 
-                            
-                            await FirebaseFirestore.instance
-                                .collection('user')
-                                .doc(assignedDriverValue) 
-                                .collection('assigned_trip')
-                                .doc(bookingId) 
-                                .set(assignedTripData); 
-                        }
-
-                        if (mounted) {
-                          Navigator.pop(dialogContext);
-                          _showConfirmationDialog(
-                            title: 'Booking Approved',
-                            content: 'Booking has been approved successfully.', 
-                          );
-                        }
-
-                      } catch (e) {
-                         debugPrint('Error approving: $e'); 
-                         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error approving: $e')));
+                      if (!requireDriver) {
+                         // Case 1: Driver was NOT required (User pickup)
+                         assignedDriverValue = 'No Driver Required';
+                         userWillPickup = true;
+                      } else if (selectedDriverId == 'NO_DRIVER') {
+                         // Case 2: Driver WAS required, but approver selected 'No Driver' (User pickup override)
+                         assignedDriverValue = 'No Driver';
+                         userWillPickup = true;
+                      } else {
+                         // Case 3: Driver WAS required and a driver is assigned
+                         assignedDriverValue = selectedDriverId!;
+                         isDriverAssigned = true;
                       }
+                      
+                      const String finalStatus = 'APPROVED';
+
+                      Map<String, dynamic> updateData = {
+                        'status': finalStatus, 
+                        'vehiclePlate': vehicleObj['plate'],
+                        'vehicleModel': vehicleObj['model'],
+                        'approvedBy': FirebaseAuth.instance.currentUser?.uid ?? 'Admin',
+                        'approvalDateTime': FieldValue.serverTimestamp(),
+                        'assignedDriver': assignedDriverValue,
+                        'driverRequired': isDriverAssigned, // Explicitly set driverRequired for clarity
+                      };
+                      
+                      if (carChangeReasonController.text.isNotEmpty) {
+                          updateData['vehicleChangeReason'] = carChangeReasonController.text;
+                      }
+                      
+                      // Handle No Driver Reason and Key Pickup Note for user-pickup scenarios
+                      if (userWillPickup) {
+                          if (requireDriver && selectedDriverId == 'NO_DRIVER') {
+                              updateData['noDriverReason'] = noDriverReasonController.text;
+                          } else {
+                              updateData['noDriverReason'] = FieldValue.delete();
+                          }
+                          
+                          // CRITICAL: Add the new note field
+                          updateData['keyPickupNote'] = keyPickupNoteController.text.trim();
+                          
+                      } else {
+                          // Ensure note and no-driver reason fields are removed/nullified if a driver is assigned
+                          updateData['keyPickupNote'] = FieldValue.delete();
+                          updateData['noDriverReason'] = FieldValue.delete();
+                      }
+
+                      // 1. Update User's Booking
+                      await FirebaseFirestore.instance
+                          .collection('user')
+                          .doc(userId)
+                          .collection('bookings')
+                          .doc(bookingId)
+                          .update(updateData);
+
+                      // 2. Update Master Approval Status
+                      await FirebaseFirestore.instance
+                          .collection('approval_status')
+                          .doc(bookingId) 
+                          .update(updateData); 
+                          
+                      // 3. Assign Trip to Driver (if applicable)
+                      if (isDriverAssigned) {
+                          Map<String, dynamic> assignedTripData = Map.from(widget.bookingDetails);
+                          
+                          // Filter out unnecessary map items before adding new data
+                          // NOTE: A more robust filter is usually better, but keeping close to original intent
+                          assignedTripData.removeWhere((key, value) => !['pickupDateTime', 'returnDateTime', 'destination', 'pickupLocation', 'returnLocation', 'pax', 'purpose', 'estimatedKm', 'userId'].contains(key));
+                          
+                          Map<String, dynamic> updatesForDriver = Map.from(updateData);
+                          updatesForDriver.removeWhere((key, value) => value == FieldValue.delete());
+
+                          assignedTripData.addAll(updatesForDriver);
+                          assignedTripData['status'] = 'APPROVED'; 
+                          assignedTripData['bookingId'] = bookingId; 
+                          
+                          await FirebaseFirestore.instance
+                              .collection('user')
+                              .doc(assignedDriverValue) 
+                              .collection('assigned_trip')
+                              .doc(bookingId) 
+                              .set(assignedTripData); 
+                      }
+                      
+                      // 4. Send Email Trigger (if user will pickup)
+                      if (userWillPickup) {
+                          // --- NEW: FETCH USER EMAIL FOR CLIENT-SIDE MAILTO ---
+                          String requesterEmail = '';
+                          try {
+                              final userDoc = await FirebaseFirestore.instance.collection('user').doc(userId).get();
+                              // Assuming user document has an 'email' field
+                              requesterEmail = userDoc.data()?['email'] ?? ''; 
+                          } catch (e) {
+                              debugPrint('Error fetching user email: $e');
+                          }
+                          
+                          if (requesterEmail.isNotEmpty) {
+                              // Pass the combined data to the mailto function
+                              Map<String, dynamic> mailData = {
+                                ...bookingData, // Contains formatted 'pickupDate', 'destination', etc.
+                                ...updateData,  // Contains new 'keyPickupNote', 'vehiclePlate', etc.
+                              };
+
+                              await _launchMailtoLink(
+                                toEmail: requesterEmail,
+                                finalBookingData: mailData, 
+                              );
+                              
+                          } else {
+                              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                                content: Text('Requester email not found in user data. Email not pre-filled.'),
+                                backgroundColor: kWarning,
+                              ));
+                          }
+                          
+                          // --- END NEW EMAIL LOGIC ---
+                      }
+
+                      if (mounted) {
+                        Navigator.pop(dialogContext);
+                        _showConfirmationDialog(
+                          title: 'Booking Approved',
+                          content: userWillPickup 
+                              ? 'Booking has been approved successfully. Please send the confirmation email that will now open.' 
+                              : 'Booking has been approved and driver has been assigned.', 
+                        );
+                      }
+
+                    } catch (e) {
+                       debugPrint('Error approving: $e'); 
+                       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error approving: $e')));
                     }
                   },
                   child: const Text('Approve', style: TextStyle(color: Colors.white)),
@@ -854,7 +991,6 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
   // ** END NEW HELPER **
 
   // New reusable widget for status detail display (Approval or Cancellation)
-  // --- START MODIFICATION 1: Update function signature and body ---
   Widget _buildStatusDetailInfoRow(String title, String detail1, String detail2, String? reason, Color color) {
     // Check if the first detail has meaningful content before rendering the block
     if (detail1.contains('N/A') || detail1.isEmpty || detail1.contains('null')) return const SizedBox.shrink();
@@ -876,7 +1012,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
             Text(title, style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: color)),
             const Divider(height: 12, color: Colors.transparent),
             
-            // ADDED: Prominently display the reason inside the box
+            // Added: Prominently display the reason inside the box
             if (hasReason) ...[ 
               Text('Reason for Cancellation:', style: TextStyle(fontSize: 15, color: color, fontWeight: FontWeight.bold)),
               Text(reason!, style: TextStyle(fontSize: 15, color: color)),
@@ -891,7 +1027,6 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
       ),
     );
   }
-  // --- END MODIFICATION 1 ---
 
   @override
   Widget build(BuildContext context) {
@@ -902,7 +1037,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
     final String currentStatus = (bookingData['status']?.toUpperCase() ?? 'PENDING');
     final bool showApprovalInfo = (currentStatus == 'APPROVED' || currentStatus == 'COMPLETED');
     final bool showCancellationInfo = (currentStatus == 'CANCELLED'); // Check for standardized status
-    final bool showAssignedDriver = currentStatus != 'PENDING' && (bookingData['driverName'] != null && bookingData['driverName'] != 'N/A');
+    final bool showAssignedDriver = currentStatus != 'PENDING' && (bookingData['driverName'] != null && bookingData['driverName'] != 'N/A' && bookingData['driverName'] != 'No Driver' && bookingData['driverName'] != 'No Driver Required');
 
     return Scaffold(
       backgroundColor: kBackgroundColor,
@@ -958,20 +1093,18 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                         'APPROVAL DETAILS', 
                         'Approved by: ${bookingData['approvedBy'] ?? 'N/A'}', 
                         'Date: ${bookingData['approvalDateTime'] ?? 'N/A'}', 
-                        null, // Added null for reason parameter
+                        null, 
                         kApprovedColor
                       ),
                     
-                    // --- START MODIFICATION 2: Update the call to pass the reason ---
                     if (showCancellationInfo) 
                       _buildStatusDetailInfoRow(
                         'CANCELLATION DETAILS', 
                         'Cancelled by: ${bookingData['cancelledBy'] ?? 'N/A'}', 
                         'Date: ${bookingData['cancellationDateTime'] ?? 'N/A'}', 
-                        bookingData['cancellationReason'], // Pass the reason
+                        bookingData['cancellationReason'], 
                         kCancelledColor 
                       ),
-                    // --- END MODIFICATION 2 ---
                     
                     // --- HIGHLIGHTABLE FIELDS (ALL SEARCHABLE FIELDS) ---
                     _buildHighlightableDetailRow('Booking ID', bookingData['bookingId']),
@@ -1008,13 +1141,13 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                     if (showAssignedDriver)
                       _buildHighlightableDetailRow('Approved Driver', bookingData['driverName']),
 
+                    // NEW: Key Pickup Note (Highlight with approved color)
+                    _buildHighlightedInfoRow('Key Pickup Note', bookingData['keyPickupNote'], kApprovedColor),
+                    
                     // Rejection/Reason info (already highlighted with color)
                     _buildHighlightedInfoRow('Reason for Rejection', bookingData['rejectionReason'], kRejectColor),
                     _buildHighlightedInfoRow('Reason for Vehicle Change', bookingData['vehicleChangeReason'], kWarning),
                     _buildHighlightedInfoRow('Reason for No Driver', bookingData['noDriverReason'], kWarning),
-                    
-                    // --- MODIFICATION 3: REMOVED REDUNDANT CANCELLATION REASON ROW ---
-                    // The reason is now included in the _buildStatusDetailInfoRow (CANCELLATION DETAILS) at the top.
                   ],
                 ),
               ),
@@ -1056,8 +1189,6 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
     );
   }
   // ** END MODIFIED ROW BUILDER **
-
-  // The rest of the build helpers are kept for date/pax/driver/etc.
 
   Widget _buildApproverHeader(String? pickupDate, String? status) {
     final dateParts = (pickupDate ?? 'N/A • N/A').split('•');
@@ -1235,32 +1366,6 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
     );
   }
   
-  Widget _buildApprovedByInfoRow(String? approvedBy, String? approvalDateTime) {
-    if (approvedBy == null || approvedBy.trim().isEmpty) return const SizedBox.shrink();
-    // We can also apply the generic highlighting here for approvedBy, but skipping to keep the existing visual style
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12.0),
-      child: Container(
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: kApprovedColor.withOpacity(0.05),
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: kApprovedColor.withOpacity(0.3)),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('APPROVAL DETAILS', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: kApprovedColor)),
-            const Divider(height: 12, color: Colors.transparent),
-            Text('Approved by: $approvedBy', style: const TextStyle(fontSize: 15, color: kApprovedColor)),
-            const SizedBox(height: 4),
-            Text('Date: ${approvalDateTime ?? 'N/A'}', style: const TextStyle(fontSize: 15, color: kApprovedColor)),
-          ],
-        ),
-      ),
-    );
-  }
-
   Widget _buildApproverActionButtons() {
     final String currentStatus = (bookingData['status']?.toUpperCase() ?? 'PENDING');
     
