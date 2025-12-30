@@ -21,6 +21,13 @@ class ComfeedPage extends StatefulWidget {
 class _ComfeedPageState extends State<ComfeedPage> {
   final int _currentIndex = 3;
   
+  // Define two collection names for the two feedback sources
+  final String _userToDriverCollection = 'feedback_complaint'; 
+  final String _driverToUserCollection = 'driver_feedback_complaint'; 
+
+  // Source Filter State (Controls which collection(s) to query, including the new Rating option)
+  String _selectedSourceFilter = 'All Sources'; // Options: 'All Sources', 'User to Driver', 'Driver to User', 'Driver Rating'
+
   // *** SEARCH IMPLEMENTATION ***
   bool _isSearching = false;
   String _searchQuery = '';
@@ -63,12 +70,11 @@ class _ComfeedPageState extends State<ComfeedPage> {
     }
   }
 
-  final String _collectionName = 'feedback_complaint'; 
-
   @override
   Widget build(BuildContext context) {
+    // Tab length is now 3: All, Complaint, Feedback
     return DefaultTabController(
-      length: 4, 
+      length: 3, 
       child: Scaffold(
         backgroundColor: kBackgroundColor,
         appBar: AppBar(
@@ -87,7 +93,36 @@ class _ComfeedPageState extends State<ComfeedPage> {
                   FocusScope.of(context).unfocus();
                 },
               )
-            : const Text('Complaints & Feedback'),
+            : Row( // Combined title and dropdown filter
+                children: [
+                  const Text('C/F: '),
+                  Flexible(
+                    child: DropdownButton<String>(
+                      value: _selectedSourceFilter,
+                      dropdownColor: kPrimaryColor,
+                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 17),
+                      icon: const Icon(Icons.filter_list_rounded, color: Colors.white),
+                      underline: const SizedBox(),
+                      items: <String>['All Sources', 'User to Driver', 'Driver to User', 'Driver Rating'] // Added Driver Rating
+                            .map<DropdownMenuItem<String>>((String value) {
+                              return DropdownMenuItem<String>(
+                                value: value,
+                                child: Text(value, style: const TextStyle(color: Colors.white, fontSize: 15)),
+                              );
+                            }).toList(),
+                      onChanged: (String? newValue) {
+                        setState(() {
+                          _selectedSourceFilter = newValue!;
+                          // Clear search on major filter change
+                          _searchController.clear();
+                          _searchQuery = '';
+                          FocusScope.of(context).unfocus(); 
+                        });
+                      },
+                    ),
+                  ),
+                ],
+              ),
           
           backgroundColor: kPrimaryColor,
           foregroundColor: Colors.white,
@@ -127,27 +162,57 @@ class _ComfeedPageState extends State<ComfeedPage> {
               },
             ),
           ],
-          bottom: const TabBar(
-            isScrollable: false,
-            indicatorColor: Colors.white,
-            labelColor: Colors.white,
-            unselectedLabelColor: Colors.white70,
-            tabs: [
-              Tab(text: 'All'),
-              Tab(text: 'Complaint'),
-              Tab(text: 'Feedback'),
-              Tab(text: 'Rating'),
-            ],
-          ),
+          // TabBar only appears when not viewing the Rating Summary
+          bottom: _selectedSourceFilter != 'Driver Rating'
+            ? const TabBar(
+                isScrollable: false,
+                indicatorColor: Colors.white,
+                labelColor: Colors.white,
+                unselectedLabelColor: Colors.white70,
+                tabs: [
+                  Tab(text: 'All'),
+                  Tab(text: 'Complaint'),
+                  Tab(text: 'Feedback'),
+                  // Removed Rating Tab
+                ],
+              )
+            : null, // No TabBar for Rating Summary
         ),
-        body: TabBarView(
-          children: [
-            _AllFeedbackView(collectionName: _collectionName, searchQuery: _searchQuery),
-            _ComplaintFeedbackFilteredView(collectionName: _collectionName, filterType: 'COMPLAINT', searchQuery: _searchQuery),
-            _ComplaintFeedbackFilteredView(collectionName: _collectionName, filterType: 'FEEDBACK', searchQuery: _searchQuery),
-            _DriverRatingSummary(collectionName: _collectionName),
-          ],
-        ),
+        body: _selectedSourceFilter == 'Driver Rating'
+          // Body for Rating Summary
+          ? _DriverRatingSummary(
+              userToDriverCollection: _userToDriverCollection, 
+              driverToUserCollection: _driverToUserCollection
+            )
+          // Body for All, Complaint, Feedback Tabs
+          : TabBarView(
+              children: [
+                // Tab 1: All Type - uses the source filter
+                _FeedbackTypeView(
+                    selectedSourceFilter: _selectedSourceFilter,
+                    filterType: 'ALL', 
+                    userToDriverCollection: _userToDriverCollection, 
+                    driverToUserCollection: _driverToUserCollection, 
+                    searchQuery: _searchQuery
+                ),
+                // Tab 2: Complaint Type - uses the source filter
+                _FeedbackTypeView(
+                    selectedSourceFilter: _selectedSourceFilter,
+                    filterType: 'COMPLAINT', 
+                    userToDriverCollection: _userToDriverCollection, 
+                    driverToUserCollection: _driverToUserCollection, 
+                    searchQuery: _searchQuery
+                ),
+                // Tab 3: Feedback Type - uses the source filter
+                _FeedbackTypeView(
+                    selectedSourceFilter: _selectedSourceFilter,
+                    filterType: 'FEEDBACK', 
+                    userToDriverCollection: _userToDriverCollection, 
+                    driverToUserCollection: _driverToUserCollection, 
+                    searchQuery: _searchQuery
+                ),
+              ],
+            ),
         bottomNavigationBar: BottomNavigationBar(
           currentIndex: _currentIndex,
           onTap: _onTabTapped,
@@ -177,6 +242,7 @@ class FeedbackDisplayItem {
   final String? severity; 
   final String? driverId;
   final String? userId;
+  final String source; 
 
   FeedbackDisplayItem({
     required this.type,
@@ -188,6 +254,7 @@ class FeedbackDisplayItem {
     this.severity,
     this.driverId,
     this.userId,
+    required this.source, 
   });
 }
 
@@ -196,83 +263,165 @@ bool _filterFeedback(Map<String, dynamic> data, String searchQuery) {
   if (searchQuery.isEmpty) return true;
   final queryLower = searchQuery.toLowerCase();
 
-  if (data['bookingId']?.toString().toLowerCase().contains(queryLower) == true) return true;
-  if (data['driverId']?.toString().toLowerCase().contains(queryLower) == true) return true;
+  if (data['bookingId']?.toString().toLowerCase().contains(queryLower) == true) return true; 
+  if (data['driverId']?.toString().toLowerCase().contains(queryLower) == true) return true; 
   if (data['userId']?.toString().toLowerCase().contains(queryLower) == true) return true;
-  if (data['status']?.toString().toLowerCase().contains(queryLower) == true) return true;
-  if (data['type']?.toString().toLowerCase().contains(queryLower) == true) return true;
+  if (data['requesterId']?.toString().toLowerCase().contains(queryLower) == true) return true; 
 
   final complaint = data['complaint'] as Map<String, dynamic>?;
   if (complaint != null) {
     if (complaint['category']?.toString().toLowerCase().contains(queryLower) == true) return true;
     if (complaint['details']?.toString().toLowerCase().contains(queryLower) == true) return true;
+    if (complaint['type']?.toString().toLowerCase().contains(queryLower) == true) return true; 
   }
 
   final feedback = data['feedback'] as Map<String, dynamic>?;
   if (feedback != null) {
     if (feedback['comment']?.toString().toLowerCase().contains(queryLower) == true) return true;
+    if (feedback['type']?.toString().toLowerCase().contains(queryLower) == true) return true; 
   }
   
+  // Fallback for simple/legacy documents
+  final simpleType = data['type'] as String?;
+  final simpleComment = data['comment'] as String?;
+  if (simpleType?.toLowerCase().contains(queryLower) == true) return true;
+  if (simpleComment?.toLowerCase().contains(queryLower) == true) return true;
+
   return false;
 }
 
-// --- WIDGET: All Tab View ---
-class _AllFeedbackView extends StatelessWidget {
-  final String collectionName;
+// --- HELPER FUNCTION: Process Documents from a Single Collection ---
+List<FeedbackDisplayItem> _processDocuments(List<QueryDocumentSnapshot> docs, String source, String searchQuery, String filterType) {
+  final List<FeedbackDisplayItem> items = [];
+  final bool filterAll = filterType == 'ALL';
+  final bool filterComplaint = filterType == 'COMPLAINT';
+  final bool filterFeedback = filterType == 'FEEDBACK';
+  
+  for (var doc in docs) {
+    final data = doc.data() as Map<String, dynamic>;
+    if (!_filterFeedback(data, searchQuery)) continue;
+
+    final bookingId = data['bookingId'] ?? doc.id;
+    final driverId = data['driverId'];
+    final userId = data['userId'] ?? data['requesterId']; 
+
+    final complaint = data['complaint'] as Map<String, dynamic>?;
+    final feedback = data['feedback'] as Map<String, dynamic>?;
+    
+    // Check for Complaint data
+    if (complaint != null && complaint.isNotEmpty && (filterAll || filterComplaint)) {
+      items.add(FeedbackDisplayItem(
+        type: complaint['type'] ?? 'COMPLAINT',
+        bookingId: bookingId,
+        message: complaint['details'] ?? 'No complaint details.',
+        rating: (complaint['rating'] as num?)?.toDouble(),
+        timestamp: complaint['submittedAt'] as Timestamp? ?? Timestamp.now(),
+        category: complaint['category'],
+        driverId: driverId,
+        userId: userId,
+        source: source, 
+      ));
+    }
+
+    // Check for Feedback data
+    if (feedback != null && feedback.isNotEmpty && (filterAll || filterFeedback)) {
+      items.add(FeedbackDisplayItem(
+        type: feedback['type'] ?? 'FEEDBACK', 
+        bookingId: bookingId,
+        message: feedback['comment'] ?? 'No feedback comment.',
+        rating: (feedback['rating'] as num?)?.toDouble(),
+        timestamp: feedback['submittedAt'] as Timestamp? ?? Timestamp.now(),
+        driverId: driverId,
+        userId: userId,
+        source: source, 
+      ));
+    }
+    
+    // Fallback for simple/legacy documents (must match type filter)
+    if (complaint == null && feedback == null) {
+       final simpleType = data['type'] as String?;
+       final simpleComment = data['comment'] as String?;
+       final isSimpleComplaint = simpleType?.toUpperCase() == 'COMPLAINT';
+       final isSimpleFeedback = simpleType?.toUpperCase() == 'FEEDBACK';
+
+       if (simpleType != null && simpleComment != null) {
+          if (filterAll || (filterComplaint && isSimpleComplaint) || (filterFeedback && isSimpleFeedback)) {
+             items.add(FeedbackDisplayItem(
+              type: simpleType,
+              bookingId: bookingId,
+              message: simpleComment,
+              rating: (data['rating'] as num?)?.toDouble(),
+              timestamp: data['submittedAt'] as Timestamp? ?? Timestamp.now(),
+              driverId: driverId,
+              userId: userId,
+              source: source,
+            ));
+          }
+       }
+    }
+  }
+  return items;
+}
+
+
+// --- WIDGET: Combined Type/Source View (Replaces All/Complaint/Feedback Tabs) ---
+class _FeedbackTypeView extends StatelessWidget {
+  final String selectedSourceFilter;
+  final String filterType; 
+  final String userToDriverCollection;
+  final String driverToUserCollection;
   final String searchQuery;
-  const _AllFeedbackView({required this.collectionName, required this.searchQuery});
+  
+  const _FeedbackTypeView({
+    required this.selectedSourceFilter,
+    required this.filterType,
+    required this.userToDriverCollection, 
+    required this.driverToUserCollection, 
+    required this.searchQuery
+  });
+
+  // Fetch data based on the selected filter
+  Future<List<FeedbackDisplayItem>> _fetchData() async {
+    final firestore = FirebaseFirestore.instance;
+    List<QuerySnapshot> snapshots = [];
+
+    if (selectedSourceFilter == 'All Sources') {
+      snapshots = await Future.wait([
+        firestore.collection(userToDriverCollection).get(),
+        firestore.collection(driverToUserCollection).get(),
+      ]);
+    } else if (selectedSourceFilter == 'User to Driver') {
+      snapshots = [await firestore.collection(userToDriverCollection).get()];
+    } else if (selectedSourceFilter == 'Driver to User') {
+      snapshots = [await firestore.collection(driverToUserCollection).get()];
+    } else {
+      return []; 
+    }
+
+    final List<FeedbackDisplayItem> combinedItems = [];
+    if (selectedSourceFilter == 'All Sources') {
+      combinedItems.addAll(_processDocuments(snapshots[0].docs, 'User to Driver', searchQuery, filterType));
+      combinedItems.addAll(_processDocuments(snapshots[1].docs, 'Driver to User', searchQuery, filterType));
+    } else if (selectedSourceFilter == 'User to Driver') {
+      combinedItems.addAll(_processDocuments(snapshots[0].docs, 'User to Driver', searchQuery, filterType));
+    } else if (selectedSourceFilter == 'Driver to User') {
+      combinedItems.addAll(_processDocuments(snapshots[0].docs, 'Driver to User', searchQuery, filterType));
+    }
+    
+    return combinedItems;
+  }
 
   @override
   Widget build(BuildContext context) {
-    final Query query = FirebaseFirestore.instance.collection(collectionName);
-
-    return StreamBuilder<QuerySnapshot>(
-      stream: query.snapshots(),
+    return FutureBuilder<List<FeedbackDisplayItem>>(
+      future: _fetchData(),
       builder: (context, snapshot) {
-        if (snapshot.hasError) return Center(child: Text('Error: ${snapshot.error}'));
         if (snapshot.connectionState == ConnectionState.waiting) return const Center(child: CircularProgressIndicator());
+        if (snapshot.hasError) return Center(child: Text('Error: ${snapshot.error}'));
 
-        final List<QueryDocumentSnapshot> docs = snapshot.data?.docs ?? [];
-        final List<FeedbackDisplayItem> displayItems = [];
+        final List<FeedbackDisplayItem> displayItems = snapshot.data ?? [];
 
-        for (var doc in docs) {
-          final data = doc.data() as Map<String, dynamic>;
-          if (!_filterFeedback(data, searchQuery)) continue;
-
-          final bookingId = data['bookingId'] ?? doc.id;
-          final driverId = data['driverId'];
-          final userId = data['userId'];
-
-          final complaint = data['complaint'] as Map<String, dynamic>?;
-          final feedback = data['feedback'] as Map<String, dynamic>?;
-
-          if (complaint != null && complaint.isNotEmpty) {
-            displayItems.add(FeedbackDisplayItem(
-              type: complaint['type'] ?? 'COMPLAINT',
-              bookingId: bookingId,
-              message: complaint['details'] ?? 'No complaint details.',
-              rating: (complaint['rating'] as num?)?.toDouble(),
-              timestamp: complaint['submittedAt'] as Timestamp? ?? Timestamp.now(),
-              category: complaint['category'],
-              driverId: driverId,
-              userId: userId,
-            ));
-          }
-
-          if (feedback != null && feedback.isNotEmpty) {
-            displayItems.add(FeedbackDisplayItem(
-              type: 'FEEDBACK', 
-              bookingId: bookingId,
-              message: feedback['comment'] ?? 'No feedback comment.',
-              rating: (feedback['rating'] as num?)?.toDouble(),
-              timestamp: feedback['submittedAt'] as Timestamp? ?? Timestamp.now(),
-              driverId: driverId,
-              userId: userId,
-            ));
-          }
-        }
-        
-        // Advanced Sorting Logic
+        // Apply sorting (timestamp desc)
         if (searchQuery.isNotEmpty) {
            displayItems.sort((a, b) {
              final aMatch = a.bookingId.toLowerCase().contains(searchQuery.toLowerCase());
@@ -284,82 +433,13 @@ class _AllFeedbackView extends StatelessWidget {
         } else {
              displayItems.sort((a, b) => b.timestamp.compareTo(a.timestamp));
         }
-
-        if (displayItems.isEmpty) return _NoItemsFound(message: searchQuery.isEmpty ? "No items found." : "No matches for \"$searchQuery\"");
-
-        return ListView.builder(
-          padding: const EdgeInsets.all(8.0),
-          itemCount: displayItems.length,
-          itemBuilder: (context, index) {
-            return _FeedbackCard(item: displayItems[index], searchQuery: searchQuery);
-          },
-        );
-      },
-    );
-  }
-}
-
-// --- WIDGET: Complaint/Feedback Filtered View ---
-class _ComplaintFeedbackFilteredView extends StatelessWidget {
-  final String collectionName;
-  final String filterType; 
-  final String searchQuery;
-  const _ComplaintFeedbackFilteredView({required this.collectionName, required this.filterType, required this.searchQuery});
-
-  @override
-  Widget build(BuildContext context) {
-    final Query query = FirebaseFirestore.instance.collection(collectionName);
-
-    return StreamBuilder<QuerySnapshot>(
-      stream: query.snapshots(),
-      builder: (context, snapshot) {
-        if (snapshot.hasError) return Center(child: Text('Error: ${snapshot.error}'));
-        if (snapshot.connectionState == ConnectionState.waiting) return const Center(child: CircularProgressIndicator());
-
-        final List<QueryDocumentSnapshot> docs = snapshot.data?.docs ?? [];
-        final List<FeedbackDisplayItem> displayItems = [];
-
-        for (var doc in docs) {
-          final data = doc.data() as Map<String, dynamic>;
-          if (!_filterFeedback(data, searchQuery)) continue;
-
-          final bookingId = data['bookingId'] ?? doc.id;
-          final driverId = data['driverId'];
-          final userId = data['userId'];
-
-          if (filterType == 'COMPLAINT') {
-            final complaint = data['complaint'] as Map<String, dynamic>?;
-            if (complaint != null && complaint.isNotEmpty) {
-              displayItems.add(FeedbackDisplayItem(
-                type: complaint['type'] ?? 'COMPLAINT',
-                bookingId: bookingId,
-                message: complaint['details'] ?? 'No complaint details.',
-                rating: (complaint['rating'] as num?)?.toDouble(),
-                timestamp: complaint['submittedAt'] as Timestamp? ?? Timestamp.now(),
-                category: complaint['category'],
-                driverId: driverId,
-                userId: userId,
-              ));
-            }
-          } else if (filterType == 'FEEDBACK') {
-            final feedback = data['feedback'] as Map<String, dynamic>?;
-            if (feedback != null && feedback.isNotEmpty) {
-              displayItems.add(FeedbackDisplayItem(
-                type: 'FEEDBACK', 
-                bookingId: bookingId,
-                message: feedback['comment'] ?? 'No feedback comment.',
-                rating: (feedback['rating'] as num?)?.toDouble(),
-                timestamp: feedback['submittedAt'] as Timestamp? ?? Timestamp.now(),
-                driverId: driverId,
-                userId: userId,
-              ));
-            }
-          }
-        }
         
-        displayItems.sort((a, b) => b.timestamp.compareTo(a.timestamp));
+        final filterLabel = filterType == 'ALL' ? 'items' : filterType.toLowerCase();
+        final noItemsMessage = searchQuery.isEmpty 
+          ? "No $filterLabel found for $selectedSourceFilter."
+          : "No matches for \"$searchQuery\" in $selectedSourceFilter.";
 
-        if (displayItems.isEmpty) return _NoItemsFound(message: "No ${filterType.toLowerCase()} found.");
+        if (displayItems.isEmpty) return _NoItemsFound(message: noItemsMessage);
 
         return ListView.builder(
           padding: const EdgeInsets.all(8.0),
@@ -373,7 +453,7 @@ class _ComplaintFeedbackFilteredView extends StatelessWidget {
   }
 }
 
-// --- WIDGET: Individual Card with Highlighting ---
+// --- WIDGET: Individual Card with Highlighting (from previous step) ---
 class _FeedbackCard extends StatefulWidget {
   final FeedbackDisplayItem item;
   final String searchQuery;
@@ -423,7 +503,9 @@ class _FeedbackCardState extends State<_FeedbackCard> {
 
   @override
   Widget build(BuildContext context) {
-    Color iconColor = widget.item.type.toUpperCase() == 'COMPLAINT' ? Colors.red.shade700 : Colors.blue.shade700;
+    final isComplaint = widget.item.type.toUpperCase().contains('COMPLAINT');
+    Color iconColor = isComplaint ? Colors.red.shade700 : Colors.blue.shade700;
+    
     final submittedDate = DateFormat('dd MMM yyyy, hh:mm a').format(widget.item.timestamp.toDate());
 
     return Card(
@@ -438,14 +520,24 @@ class _FeedbackCardState extends State<_FeedbackCard> {
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Expanded(
-                  child: _buildHighlightedText(
-                    'Booking ID: ${widget.item.bookingId}',
-                    widget.searchQuery,
-                    defaultStyle: const TextStyle(fontWeight: FontWeight.bold, fontSize: 17, color: Colors.black87),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _buildHighlightedText(
+                        'Booking ID: ${widget.item.bookingId}',
+                        widget.searchQuery,
+                        defaultStyle: const TextStyle(fontWeight: FontWeight.bold, fontSize: 17, color: Colors.black87),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'Source: ${widget.item.source}', 
+                        style: TextStyle(fontSize: 12, color: Colors.grey[600], fontStyle: FontStyle.italic)
+                      ),
+                    ],
                   ),
                 ),
                 Text(
-                  widget.item.type.toUpperCase() == 'COMPLAINT' ? 'Complaint' : 'Feedback',
+                  isComplaint ? 'Complaint' : 'Feedback',
                   style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: iconColor),
                 ),
               ],
@@ -470,7 +562,27 @@ class _FeedbackCardState extends State<_FeedbackCard> {
                     ],
                   ),
                   const SizedBox(height: 8),
-                  if (widget.item.type.toUpperCase() == 'COMPLAINT') ...[
+                  if (widget.item.driverId != null) ...[
+                     Row(
+                      children: [
+                        Icon(Icons.local_taxi_rounded, size: 18, color: Colors.grey[600]),
+                        const SizedBox(width: 8),
+                        _buildHighlightedText('Driver ID: ${widget.item.driverId}', widget.searchQuery, defaultStyle: TextStyle(color: Colors.grey[600], fontSize: 13)),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                  ],
+                  if (widget.item.userId != null) ...[
+                     Row(
+                      children: [
+                        Icon(Icons.person_rounded, size: 18, color: Colors.grey[600]),
+                        const SizedBox(width: 8),
+                        _buildHighlightedText('User ID: ${widget.item.userId}', widget.searchQuery, defaultStyle: TextStyle(color: Colors.grey[600], fontSize: 13)),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                  ],
+                  if (isComplaint && widget.item.category != null) ...[
                     Row(
                       children: [
                         Icon(Icons.category_rounded, size: 18, color: Colors.grey[600]),
@@ -519,10 +631,15 @@ class _FeedbackCardState extends State<_FeedbackCard> {
   }
 }
 
-// --- WIDGET: Rating Summary with Batch Updates ---
+// --- WIDGET: Rating Summary with Batch Updates (FIXED document data access) ---
 class _DriverRatingSummary extends StatelessWidget {
-  final String collectionName;
-  const _DriverRatingSummary({required this.collectionName});
+  final String userToDriverCollection;
+  final String driverToUserCollection;
+  
+  const _DriverRatingSummary({
+    required this.userToDriverCollection,
+    required this.driverToUserCollection,
+  });
 
   Future<void> _updateDriverRatingsInFirebase(Map<String, List<double>> driverRatings, List<MapEntry<String, double>> averageRatings) async {
     if (averageRatings.isEmpty) return;
@@ -530,69 +647,132 @@ class _DriverRatingSummary extends StatelessWidget {
     final usersCollection = firestore.collection('user');
     final batch = firestore.batch();
 
-    final driverQuerySnapshot = await usersCollection.where('role', isEqualTo: 'driver').get();
-    final Set<String> validDriverIds = driverQuerySnapshot.docs.map((doc) => doc.id).toSet();
-    
-    int driversToUpdate = 0;
-    for (var entry in averageRatings) {
-      final driverId = entry.key;
-      final averageRating = entry.value;
+    try {
+      final driverQuerySnapshot = await usersCollection.where('role', isEqualTo: 'driver').get();
+      final Set<String> validDriverIds = driverQuerySnapshot.docs.map((doc) => doc.id).toSet();
+      
+      int driversToUpdate = 0;
+      for (var entry in averageRatings) {
+        final driverId = entry.key;
+        final averageRating = entry.value;
 
-      if (driverId != 'DRIVER_N/A' && validDriverIds.contains(driverId)) {
-        final driverDocRef = usersCollection.doc(driverId);
-        final totalReviews = driverRatings[driverId]!.length;
-        batch.set(driverDocRef, {
-            'averageRating': double.parse(averageRating.toStringAsFixed(2)), 
-            'totalReviews': totalReviews, 
-          }, SetOptions(merge: true));
-        driversToUpdate++;
+        if (driverId != 'DRIVER_N/A' && validDriverIds.contains(driverId)) {
+          final driverDocRef = usersCollection.doc(driverId);
+          final totalReviews = driverRatings[driverId]!.length;
+          batch.set(driverDocRef, {
+              'averageRating': double.parse(averageRating.toStringAsFixed(2)), 
+              'totalReviews': totalReviews, 
+            }, SetOptions(merge: true));
+          driversToUpdate++;
+        }
       }
+      if (driversToUpdate > 0) await batch.commit();
+    } on FirebaseException catch (e) {
+      if (e.code == 'permission-denied') {
+        debugPrint("PERMISSION DENIED FOR RATING UPDATE: ${e.message}");
+      }
+      rethrow;
     }
-    if (driversToUpdate > 0) await batch.commit();
+  }
+  
+  Future<List<MapEntry<String, double>>> _fetchAndCalculateRatings() async {
+     final firestore = FirebaseFirestore.instance;
+     
+    final results = await Future.wait([
+        firestore.collection(userToDriverCollection).get(),
+        firestore.collection(driverToUserCollection).get(), 
+    ]);
+    
+    final allDocs = [...results[0].docs, ...results[1].docs];
+
+    final Map<String, List<double>> driverRatings = {};
+    for (var doc in allDocs) {
+      final data = doc.data() as Map<String, dynamic>;
+      final driverId = data['driverId'] as String? ?? 'DRIVER_N/A'; 
+      if (driverId == 'DRIVER_N/A') continue; 
+
+      final f = data['feedback'] as Map<String, dynamic>?;
+      if (f != null && f['rating'] != null) {
+        driverRatings.putIfAbsent(driverId, () => []).add((f['rating'] as num).toDouble());
+      }
+      final c = data['complaint'] as Map<String, dynamic>?;
+      if (c != null && c['rating'] != null) {
+        driverRatings.putIfAbsent(driverId, () => []).add((c['rating'] as num).toDouble());
+      }
+      
+       if (f == null && c == null && data['rating'] != null) {
+         driverRatings.putIfAbsent(driverId, () => []).add((data['rating'] as num).toDouble());
+       }
+    }
+    
+    final averageRatings = driverRatings.entries.map((e) => MapEntry(e.key, e.value.reduce((a, b) => a + b) / e.value.length)).toList();
+    
+    _updateDriverRatingsInFirebase(driverRatings, averageRatings);
+    
+    return averageRatings;
   }
 
   @override
   Widget build(BuildContext context) {
-    return StreamBuilder<QuerySnapshot>(
-      stream: FirebaseFirestore.instance.collection(collectionName).snapshots(),
+    return FutureBuilder<List<MapEntry<String, double>>>(
+      future: _fetchAndCalculateRatings(),
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) return const Center(child: CircularProgressIndicator());
-
-        final Map<String, List<double>> driverRatings = {};
-        for (var doc in snapshot.data!.docs) {
-          final data = doc.data() as Map<String, dynamic>;
-          final driverId = data['driverId'] as String? ?? 'DRIVER_N/A'; 
-          if (driverId == 'DRIVER_N/A') continue; 
-
-          final f = data['feedback'] as Map<String, dynamic>?;
-          if (f != null && f['rating'] != null) {
-            driverRatings.putIfAbsent(driverId, () => []).add((f['rating'] as num).toDouble());
+        if (snapshot.hasError) {
+          if (snapshot.error.toString().contains('permission-denied')) {
+            return const _NoItemsFound(
+              message: "Permission Denied: Cannot update/read driver ratings. Check Firestore rules.", 
+              icon: Icons.security_rounded
+            );
           }
-          final c = data['complaint'] as Map<String, dynamic>?;
-          if (c != null && c['rating'] != null) {
-            driverRatings.putIfAbsent(driverId, () => []).add((c['rating'] as num).toDouble());
-          }
+          return Center(child: Text('Error: ${snapshot.error}'));
         }
         
-        final averageRatings = driverRatings.entries.map((e) => MapEntry(e.key, e.value.reduce((a, b) => a + b) / e.value.length)).toList();
-        _updateDriverRatingsInFirebase(driverRatings, averageRatings);
+        final averageRatings = snapshot.data ?? [];
         averageRatings.sort((a, b) => b.value.compareTo(a.value));
         
-        if (averageRatings.isEmpty) return const _NoItemsFound(message: "No ratings yet.");
+        if (averageRatings.isEmpty) return const _NoItemsFound(message: "No driver ratings yet.");
 
         return ListView.builder(
           padding: const EdgeInsets.all(8.0),
           itemCount: averageRatings.length,
           itemBuilder: (context, index) {
             final entry = averageRatings[index];
-            return Card(
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-              child: ListTile(
-                leading: const CircleAvatar(backgroundColor: kPrimaryColor, child: Icon(Icons.person, color: Colors.white)),
-                title: Text('Driver ID: ${entry.key}', style: const TextStyle(fontWeight: FontWeight.bold)),
-                subtitle: Text('${driverRatings[entry.key]!.length} reviews'),
-                trailing: Text(entry.value.toStringAsFixed(2), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: kPrimaryColor)),
-              ),
+            final firestore = FirebaseFirestore.instance;
+
+            return FutureBuilder<DocumentSnapshot>(
+              future: firestore.collection('user').doc(entry.key).get(),
+              builder: (context, userSnapshot) {
+                 
+                 final exists = userSnapshot.hasData && userSnapshot.data!.exists;
+                 final docData = exists ? userSnapshot.data!.data() as Map<String, dynamic>? : null;
+
+                 final totalReviews = exists && docData!.containsKey('totalReviews')
+                    ? docData['totalReviews']?.toString() ?? '...' 
+                    : '...';
+                 
+                 // FIX: Logic to use Driver ID as the primary fallback, checking for 'name' first
+                 String driverIdentifier = 'Driver ID: ${entry.key}';
+                 if (exists && docData != null) {
+                   if (docData.containsKey('name') && docData['name'] != null) {
+                     // Use name if it exists
+                     driverIdentifier = docData['name'].toString();
+                   } else {
+                     // Fallback to Driver ID (already set)
+                     driverIdentifier = 'Driver ID: ${entry.key}';
+                   }
+                 }
+
+                return Card(
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  child: ListTile(
+                    leading: const CircleAvatar(backgroundColor: kPrimaryColor, child: Icon(Icons.person, color: Colors.white)),
+                    title: Text(driverIdentifier, style: const TextStyle(fontWeight: FontWeight.bold)),
+                    subtitle: Text('$totalReviews reviews'),
+                    trailing: Text(entry.value.toStringAsFixed(2), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: kPrimaryColor)),
+                  ),
+                );
+              },
             );
           },
         );
@@ -609,7 +789,7 @@ class _NoItemsFound extends StatelessWidget {
   const _NoItemsFound({
     super.key,
     this.message = "No items found.",
-    this.icon = Icons.info_outline, // Added default initialization
+    this.icon = Icons.info_outline, 
   });
 
   @override
