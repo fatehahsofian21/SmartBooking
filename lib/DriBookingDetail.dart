@@ -10,6 +10,7 @@ import 'package:share_plus/share_plus.dart';
 import 'dart:io' if (dart.library.html) 'dart:typed_data'; 
 import 'package:path_provider/path_provider.dart' if (dart.library.html) 'package:path_provider/path_provider.dart';
 import 'package:firebase_auth/firebase_auth.dart'; // Import for current driver UID
+// REMOVED: import 'package:flutter_rating_bar/flutter_rating_bar.dart';
 
 // --- Brand Guideline Colors ---
 const Color kPrimaryColor = Color(0xFF007DC5);
@@ -172,8 +173,8 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
   
   static const Duration _maxLateTolerance = Duration(hours: 1); 
   bool _hasSubmittedDriverFeedback = false; 
-  Map<String, dynamic>? _submittedFeedbackData; // ⭐️ NEW: To hold the submitted data
-  bool _showFeedbackDetails = true; // ⭐️ NEW: Toggle state for show/hide, set to true by default for visibility
+  Map<String, dynamic>? _submittedFeedbackData; // ⭐️ To hold the submitted data
+  bool _showFeedbackDetails = true; // ⭐️ Toggle state for show/hide, set to true by default for visibility
 
   @override
   void initState() {
@@ -193,7 +194,8 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
     }
     
     // Check for existing feedback/complaint by the driver
-    if ((bookingData['status']?.toUpperCase() ?? 'N/A') == 'COMPLETED') {
+    final currentStatus = (bookingData['status']?.toUpperCase() ?? 'N/A');
+    if (currentStatus == 'COMPLETED' || currentStatus == 'COMPLETE') { 
        _checkExistingDriverFeedback();
     }
   }
@@ -520,7 +522,7 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
     }
   }
 
-  // ⭐️ MODIFIED FUNCTION: Submit driver's feedback/complaint ⭐️
+  // ⭐️ MODIFIED FUNCTION: Submit driver's feedback/complaint - REMOVED RATING ⭐️
   Future<void> _submitDriverFeedback(String type, String comment) async {
     final String? bookingId = bookingData['bookingId'];
     final String? requesterId = bookingData['userId'];
@@ -545,6 +547,7 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
         'comment': comment,
         'type': type.toUpperCase(), // 'FEEDBACK' or 'COMPLAINT'
         'submittedAt': FieldValue.serverTimestamp(),
+        // REMOVED: 'rating' field
     };
 
     try {
@@ -562,9 +565,11 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
           _submittedFeedbackData = doc.data(); // Store the submitted data
           _showFeedbackDetails = true; // Show the details
         });
+        
+        // --- Snackbar message updated to reflect permanent display of card ---
         // ignore: use_build_context_synchronously
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('$type submitted successfully. Button is now hidden.')),
+          SnackBar(content: Text('$type submitted successfully! You can now view/update it below.')),
         );
       }
     } catch (e) {
@@ -576,7 +581,7 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
     }
   }
   
-  // ⭐️ NEW WIDGET: Driver feedback/complaint dialog ⭐️
+  // ⭐️ MODIFIED WIDGET: Driver feedback/complaint dialog - REMOVED RATING ⭐️
   void _showDriverFeedbackDialog() {
     final TextEditingController commentController = TextEditingController();
     String selectedType = 'Feedback'; 
@@ -881,19 +886,39 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
     }
     
     // 2. Button for COMPLETED status
-    // ⭐️ FIX: Button is only visible if feedback HAS NOT been submitted ⭐️
-    if (currentStatus == 'COMPLETED' && !_hasSubmittedDriverFeedback) { 
+    // ⭐️ FIX: Button is only visible if status is COMPLETED/COMPLETE and feedback HAS NOT been submitted ⭐️
+    if ((currentStatus == 'COMPLETED' || currentStatus == 'COMPLETE') && !_hasSubmittedDriverFeedback) { 
        debugPrint('DEBUG: Status COMPLETED, Feedback button visible.');
        return SizedBox(
         width: double.infinity,
         child: ElevatedButton.icon(
           icon: const Icon(Icons.rate_review),
-          label: const Text('Submit Feedback/Complaint'), // Changed to static label
+          label: const Text('Submit Feedback/Complaint'), 
           onPressed: _showDriverFeedbackDialog,
           style: ElevatedButton.styleFrom(backgroundColor: kPrimaryColor, foregroundColor: Colors.white, padding: const EdgeInsets.symmetric(vertical: 14)),
         ),
       );
     }
+    
+    // If completed and feedback submitted, we can show a 'View/Update Feedback' button, but for now, just hide it.
+    // If you want to allow update:
+    if ((currentStatus == 'COMPLETED' || currentStatus == 'COMPLETE') && _hasSubmittedDriverFeedback) {
+        final type = (_submittedFeedbackData?['type'] ?? 'Feedback').toString();
+        return SizedBox(
+            width: double.infinity,
+            child: ElevatedButton.icon(
+              icon: const Icon(Icons.edit_note),
+              label: Text('View/Update Your $type'), 
+              onPressed: _showDriverFeedbackDialog,
+              style: ElevatedButton.styleFrom(
+                backgroundColor: kCompletedColor, // A different color for 'Update'
+                foregroundColor: Colors.white, 
+                padding: const EdgeInsets.symmetric(vertical: 14)
+              ),
+            ),
+        );
+    }
+
     
     return const SizedBox.shrink();
   }
@@ -964,7 +989,7 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
     );
   }
 
-  // ⭐️ NEW WIDGET: Display submitted feedback/complaint ⭐️
+  // ⭐️ MODIFIED WIDGET: Display submitted feedback/complaint - REMOVED RATING DISPLAY ⭐️
   Widget _buildSubmittedDriverFeedback() {
     if (!_hasSubmittedDriverFeedback || _submittedFeedbackData == null) {
       return const SizedBox.shrink();
@@ -973,11 +998,12 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
     final data = _submittedFeedbackData!;
     final type = (data['type'] ?? 'FEEDBACK').toString();
     final comment = data['comment'] ?? 'No comment provided.';
+    // Convert 'submittedAt' to a readable format if it's a Timestamp
     final date = data['submittedAt'] is Timestamp 
         ? _formatTimestamp(data['submittedAt']) 
-        : 'N/A'; // Assuming it's already a String or not present
+        : (data['submittedAt'] is String ? data['submittedAt'] : 'N/A');
 
-    final color = type == 'COMPLAINT' ? kWarning : kPrimaryColor;
+    final color = type.toUpperCase() == 'COMPLAINT' ? kWarning : kPrimaryColor;
     
     return Container(
       margin: const EdgeInsets.only(top: 20),
@@ -1014,9 +1040,10 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
           
           if (_showFeedbackDetails) ...[
             const Divider(height: 20),
-            _buildSubmittedDetailRow('Type', type, color),
-            _buildSubmittedDetailRow('Submitted On', date ?? 'N/A'),
+            // REMOVED: Rating display
+            // _buildSubmittedDetailRow('Type', type, color), // Keeping Type visible for context
             _buildSubmittedDetailRow('Comment', comment),
+            _buildSubmittedDetailRow('Submitted On', date ?? 'N/A'),
           ],
         ],
       ),
@@ -1066,12 +1093,13 @@ class _DriBookingDetailPageState extends State<DriBookingDetailPage> {
               ]),
             ),
             
-            // ⭐️ This is the button and details under the main container ⭐️
-            if (currentStatus == 'COMPLETED') _buildSubmittedDriverFeedback(),
+            // ⭐️ This is the submitted feedback/complaint section - NOW PERMANENT ⭐️
+            if (currentStatus == 'COMPLETED' || currentStatus == 'COMPLETE') _buildSubmittedDriverFeedback(),
             
           ]),
         ),
       ),
+      // ⭐️ The button appears at the bottom here ⭐️
       bottomNavigationBar: Padding(padding: const EdgeInsets.all(16.0), child: _buildDriverActionButtons()),
     );
   }

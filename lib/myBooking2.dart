@@ -245,7 +245,7 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
   FeedbackComplaintStatus? _status;
   bool _isLoadingStatus = true;
   // NEW: State to manage the visibility of the submitted feedback/complaint card
-  bool _isFeedbackComplaintVisible = false;
+  bool _isFeedbackComplaintVisible = true; // Set to true by default to show status immediately
 
   @override
   void initState() {
@@ -269,7 +269,7 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
                 _status = FeedbackComplaintStatus.fromFirestore(doc.data()!);
                 _isLoadingStatus = false;
                 // Automatically show the card if a complaint was filed, as complaints are usually urgent
-                if(_status!.hasComplaint) {
+                if(_status!.hasComplaint || _status!.hasFeedback) {
                     _isFeedbackComplaintVisible = true;
                 }
             });
@@ -277,6 +277,7 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
             setState(() {
                 _status = FeedbackComplaintStatus();
                 _isLoadingStatus = false;
+                _isFeedbackComplaintVisible = false;
             });
         }
     } catch (e) {
@@ -284,6 +285,7 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
         setState(() {
             _status = FeedbackComplaintStatus();
             _isLoadingStatus = false;
+            _isFeedbackComplaintVisible = false;
         });
     }
   }
@@ -310,6 +312,7 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
               'type': 'FEEDBACK',
           },
           'hasFeedback': true, 
+          'hasComplaint': false, // Ensure complaint is unset if submitting feedback
       };
       
       try {
@@ -355,6 +358,7 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
               'status': 'NEW', // Initial status for complaint
           },
           'hasComplaint': true,
+          'hasFeedback': false, // Ensure feedback is unset if filing a complaint
       };
       
       try {
@@ -373,10 +377,13 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
       }
   }
   
-  // MODIFIED: Updated to call _submitFeedback with driverId
+  // MODIFIED: Updated to call _submitFeedback with driverId and handle pre-fill
   Future<void> _showFeedbackDialog(BuildContext context) async {
-    double rating = 3.0;
-    final feedbackController = TextEditingController();
+    // Check for existing data
+    final existingData = _status?.feedbackData; // Use existing status for pre-fill
+    
+    double rating = (existingData?['rating'] as num?)?.toDouble() ?? 3.0;
+    final feedbackController = TextEditingController(text: existingData?['comment'] ?? '');
     
     // Get booking data for submission
     final bookingId = widget.booking['id'] as String? ?? '';
@@ -392,7 +399,7 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
       context: context,
       builder: (context) {
         return AlertDialog(
-          title: const Text('Add Feedback'),
+          title: Text(existingData != null ? 'Update Feedback' : 'Add Feedback'), // Dynamic Title
           content: StatefulBuilder(
             builder: (BuildContext context, StateSetter setState) {
               return SingleChildScrollView(
@@ -439,7 +446,7 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
                     Navigator.of(context).pop();
                 }
               },
-              child: const Text('Submit', style: TextStyle(color: Colors.white)),
+              child: Text(existingData != null ? 'Update' : 'Submit', style: const TextStyle(color: Colors.white)), // Dynamic Button Text
             ),
           ],
         );
@@ -447,11 +454,14 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
     );
   }
 
-  // MODIFIED: Removed severity, added rating input, updated call with driverId and rating
+  // MODIFIED: Removed severity, added rating input, updated call with driverId and rating, added pre-fill
   Future<void> _showComplaintDialog(BuildContext context) async {
-    String? selectedCategory;
-    double rating = 3.0; // MODIFIED: Use rating instead of severity
-    final complaintController = TextEditingController();
+    // Check for existing data
+    final existingData = _status?.complaintData; // Use existing status for pre-fill
+
+    String? selectedCategory = existingData?['category'] as String?;
+    double rating = (existingData?['rating'] as num?)?.toDouble() ?? 3.0; // MODIFIED: Use rating instead of severity
+    final complaintController = TextEditingController(text: existingData?['details'] ?? '');
     final List<String> categories = ['Driver Behavior', 'Vehicle Condition', 'Punctuality', 'Other'];
     
     // Get booking data for submission
@@ -468,7 +478,7 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
       context: context,
       builder: (context) {
         return AlertDialog(
-          title: const Text('File a Complaint'),
+          title: Text(existingData != null ? 'Update Complaint' : 'File a Complaint'), // Dynamic Title
           content: StatefulBuilder(
             builder: (BuildContext context, StateSetter setState) {
               return SingleChildScrollView(
@@ -504,20 +514,6 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
                         onRatingUpdate: (newRating) => setState(() => rating = newRating),
                       ),
                     ),
-                    // REMOVED: Severity Level slider
-                    /*
-                    const SizedBox(height: 20),
-                    const Text('Severity Level', style: TextStyle(fontWeight: FontWeight.bold)),
-                    Slider(
-                      value: severity,
-                      min: 0,
-                      max: 2,
-                      divisions: 2,
-                      label: severity == 0 ? 'Minor' : (severity == 1 ? 'Moderate' : 'Urgent'),
-                      activeColor: severity == 2 ? kWarning : (severity == 1 ? kPending : kComplete),
-                      onChanged: (value) => setState(() => severity = value),
-                    ),
-                    */
                     const SizedBox(height: 20),
                     TextField(
                       controller: complaintController,
@@ -551,7 +547,7 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
                     Navigator.of(context).pop();
                 }
               },
-              child: const Text('Submit', style: TextStyle(color: Colors.white)),
+              child: Text(existingData != null ? 'Update' : 'Submit', style: const TextStyle(color: Colors.white)), // Dynamic Button Text
             ),
           ],
         );
@@ -817,7 +813,7 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
     );
   }
 
-  // MODIFIED: Clickable row for Document
+  // MODIFIED: Reworked action buttons to include the "View/Update" button
   Widget _buildActionButtons(BuildContext context, FeedbackComplaintStatus? status) {
     // Normalize status for consistent checking
     final statusText = (widget.booking['status'] as String? ?? 'UNKNOWN').toUpperCase(); 
@@ -874,7 +870,32 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
         ],
       );
     }
-    return const SizedBox.shrink(); // Hide buttons if already submitted or status is not COMPLETE
+    // NEW: Show View/Update button if already submitted and status is complete (matching image)
+    else if ((statusText == 'COMPLETE' || statusText == 'COMPLETED') && alreadySubmitted) {
+        final type = status!.hasComplaint ? 'COMPLAINT' : 'FEEDBACK';
+        return SizedBox(
+            width: double.infinity,
+            child: ElevatedButton.icon(
+                onPressed: () {
+                  // Call the appropriate dialog based on what was submitted
+                  if (status.hasComplaint) {
+                      _showComplaintDialog(context); 
+                  } else {
+                      _showFeedbackDialog(context); 
+                  }
+                },
+                icon: const Icon(Icons.edit_note, color: Colors.white), 
+                label: Text('View/Update Your $type', style: const TextStyle(color: Colors.white)),
+                style: ElevatedButton.styleFrom(
+                    backgroundColor: kComplete, // Green color like the image
+                    padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(30)), // Rounder shape like the image
+                ),
+            ),
+        );
+    }
+    
+    return const SizedBox.shrink(); // Hide buttons if other statuses
   }
   
   // FIXED: Reworked to remove 'Type:' label and rearrange elements for both Feedback and Complaint
@@ -886,7 +907,7 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
     final isFeedback = status.hasFeedback;
     final data = status.hasFeedback ? status.feedbackData : status.complaintData;
     final typeText = isFeedback ? 'FEEDBACK' : 'COMPLAINT';
-    final color = isFeedback ? kComplete : kWarning;
+    final color = isFeedback ? kPrimaryColor : kWarning; // Use kPrimaryColor (Blue) for Feedback title/border
     
     if (data == null) {
       return const SizedBox.shrink();
@@ -964,7 +985,7 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
         ),
       );
     }
-
+    
     // 3. Comment (For both Feedback and Complaint)
     detailWidgets.add(
       Column(
@@ -987,11 +1008,7 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
       ),
     );
     
-    // 4. Submitted On 
-    // Re-added the 'Type:' row to match the image structure more closely, but with the value on the same line as the label
-    // Note: The user explicitly requested to *remove* type, but the image shows it. I'll respect the user's explicit request to *remove* it and only include the rest.
-    
-    // 5. Submitted On (Matching the line break style of the image, placed last as requested)
+    // 4. Submitted On (Matching the line break style of the image, placed last as requested)
     detailWidgets.add(
       Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1023,32 +1040,32 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           // 1. Title (Your Submitted COMPLAINT/FEEDBACK)
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-                Text(
-                  'Your Submitted $typeText', 
-                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: kWarning), 
-                ),
-                // Toggle icon
-                InkWell(
-                  onTap: () {
-                    setState(() {
-                      _isFeedbackComplaintVisible = !_isFeedbackComplaintVisible;
-                    });
-                  },
-                  child: Icon(
+          InkWell( // Toggle area covers the title row
+            onTap: () {
+              setState(() {
+                _isFeedbackComplaintVisible = !_isFeedbackComplaintVisible;
+              });
+            },
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                  Text(
+                    'Your Submitted $typeText', 
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: color), 
+                  ),
+                  // Toggle icon
+                  Icon(
                       _isFeedbackComplaintVisible ? Icons.expand_less : Icons.expand_more, 
                       color: color,
                       size: 24,
                   ),
-                ),
-            ],
+              ],
+            ),
           ),
-          const Divider(height: 10, thickness: 1.0, color: Colors.black), // Line under title
 
           // Content that is only visible when toggled
           if (_isFeedbackComplaintVisible) ...[
+            const Divider(height: 16, thickness: 1.0, color: Color(0xFFE9EDF3)), 
             ...detailWidgets, // Insert all the reorganized details
           ],
         ],
@@ -1150,11 +1167,17 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
                 _buildSubmittedFeedbackComplaint(_status!),
                 
               // NEW: Conditional action buttons based on status fetch
-              if (!_isLoadingStatus)
-                _buildActionButtons(context, _status),
+              // Buttons will appear at the bottom via the bottomNavigationBar slot
             ],
           ),
         ),
+      ),
+      // NEW: Button appears at the bottom
+      bottomNavigationBar: Padding(
+        padding: const EdgeInsets.all(16.0),
+        child: _isLoadingStatus 
+            ? const SizedBox.shrink() 
+            : _buildActionButtons(context, _status),
       ),
     );
   }
@@ -1342,7 +1365,7 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
     });
   }
 
-  // FIX: Added 'userId' to the map passed to BookingDetailsPage
+  // FIX: Added 'userId' and 'assignedDriver' to the map passed to BookingDetailsPage for Feedback/Complaint saving
   void _navigateToBookingDetails(Booking booking) {
     final bookingMap = {
         'id': booking.bookingId,
@@ -1362,7 +1385,7 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
         'purpose': booking.purpose,
         'uploadedDocName': booking.uploadedDocument,
         'uploadedDocumentBase64': booking.uploadedDocumentBase64, 
-        'assignedDriver': booking.assignedDriver,
+        'assignedDriver': booking.assignedDriver, // <--- ADDED for Feedback/Complaint saving
         'approvalDateTime': booking.approvalDateTime, 
         'rejectionReason': booking.rejectionReason,
         'rejectedBy': booking.rejectedBy,
