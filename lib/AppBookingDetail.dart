@@ -4,9 +4,13 @@ import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:intl/intl.dart';
-import 'package:url_launcher/url_launcher.dart'; // IMPORTANT: This dependency is used
+import 'package:url_launcher/url_launcher.dart'; 
 import 'package:flutter/foundation.dart' show kIsWeb; 
 import 'package:share_plus/share_plus.dart'; 
+
+// PDF IMPORTS
+import 'package:pdf/pdf.dart';
+import 'package:pdf/widgets.dart' as pw;
 
 // Conditional imports for mobile/desktop
 import 'dart:io' if (dart.library.html) 'dart:typed_data'; 
@@ -127,7 +131,7 @@ class AppActions {
 enum DocumentType { image, pdf, other, none }
 
 // =========================================================
-// 2. MAIN PAGE: AppBookingDetailPage (MODIFIED)
+// 2. MAIN PAGE: AppBookingDetailPage (MODIFIED FOR PDF)
 // =========================================================
 
 class AppBookingDetailPage extends StatefulWidget {
@@ -265,6 +269,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
       if (val is String) dt = DateTime.tryParse(val);
       
       if (dt != null) {
+        // Keeps the date format consistent (dd MMM yyyy (E) • hh:mm a)
         return DateFormat('dd MMM yyyy (E) • hh:mm a').format(dt);
       }
       return val.toString();
@@ -318,68 +323,227 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
     };
   }
 
-  // Helper to encode parameters for the URI (needed for multi-line body)
-  String? encodeQueryParameters(Map<String, String> params) {
-    return params.entries.map((e) => 
-        '${Uri.encodeComponent(e.key)}=${Uri.encodeComponent(e.value)}').join('&');
+  // Helper to extract the date part from "dd MMM yyyy (E) • hh:mm a"
+  String _extractDatePart(String formattedDate) {
+      if (formattedDate == 'N/A') return 'N/A';
+      return formattedDate.split('•')[0].trim(); // "dd MMM yyyy (E)"
   }
   
-  // NEW: Client-side email launch using mailto: scheme (Free/Easy Alternative)
-  Future<void> _launchMailtoLink({
+  // Helper to extract the time part from "dd MMM yyyy (E) • hh:mm a"
+  String _extractTimePart(String formattedDate) {
+      if (formattedDate == 'N/A' || !formattedDate.contains('•')) return 'N/A';
+      return formattedDate.split('•')[1].trim(); // "hh:mm a"
+  }
+  
+  // NEW: PDF GENERATION FUNCTION (MODIFIED to use manual pw.Table for absolute colon alignment)
+  Future<Uint8List> _generateApprovalPdf({
+    required Map<String, dynamic> finalBookingData,
+    required String requesterName,
+    required String requesterDepartment,
+    required String requesterEmail,
+  }) async {
+    final pdf = pw.Document();
+
+    // Prepare data for PDF
+    final String plate = finalBookingData['vehiclePlate'] ?? 'N/A';
+    final String model = finalBookingData['vehicleModel'] ?? 'N/A';
+    final String pickupDateFormatted = finalBookingData['pickupDate'] ?? 'N/A';
+    final String returnDateFormatted = finalBookingData['returnDate'] ?? 'N/A';
+    final String dateRange = '${_extractDatePart(pickupDateFormatted)} - ${_extractDatePart(returnDateFormatted)}';
+    final String timeRange = '${_extractTimePart(pickupDateFormatted)} - ${_extractTimePart(returnDateFormatted)}';
+    String approvedByDisplay = finalBookingData['approvedBy'] ?? (FirebaseAuth.instance.currentUser?.email ?? 'Admin');
+    
+    // Data rows for the PDF table (Label : Value)
+    // NOTE: The colon has been removed from the label in this list
+    final List<List<String>> data = [
+      ['Application No.', finalBookingData['bookingId'] ?? 'N/A'],
+      ['Status', finalBookingData['status'] ?? 'APPROVED'],
+      ['Requester Name', requesterName],
+      ['Department', requesterDepartment],
+      ['Vehicle Model', '$model ($plate)'],
+      ['Date', dateRange],
+      ['Time', timeRange],
+      ['Pax', '${finalBookingData['pax']?.toString() ?? 'N/A'} Persons'],
+      ['Destination', finalBookingData['destination'] ?? 'N/A'],
+      ['Pickup Location', finalBookingData['pickupLocation'] ?? 'N/A'],
+      ['Return Location', finalBookingData['returnLocation'] ?? 'N/A'],
+      ['Estimated KM', finalBookingData['estimatedKm'] ?? 'N/A'],
+      ['Purpose', finalBookingData['purpose'] ?? 'N/A'],
+      ['Approved By', approvedByDisplay],
+      ['Key Pickup Note', finalBookingData['keyPickupNote'] ?? 'N/A'],
+    ];
+
+    final PdfColor darkTextColor = PdfColor.fromInt(kPrimaryDarkColor.value);
+    final PdfColor blueColor = PdfColor.fromInt(kPrimaryColor.value);
+    
+    // ** FIX: Manually construct pw.TableRows for full control over alignment and styling **
+    final List<pw.TableRow> tableRows = data.map((row) {
+      final String label = row[0];
+      final String value = row[1];
+      final bool isApplicationNoRow = label.startsWith('Application No.');
+
+      // Define style based on the row content
+      final pw.TextStyle labelStyle = pw.TextStyle(
+        fontSize: 11,
+        // Revert: No special color for the label itself, only bolding for Application No.
+        fontWeight: isApplicationNoRow ? pw.FontWeight.bold : pw.FontWeight.normal,
+        color: darkTextColor,
+      );
+      
+      final pw.TextStyle valueStyle = pw.TextStyle(
+        fontSize: 11,
+        fontWeight: isApplicationNoRow ? pw.FontWeight.bold : pw.FontWeight.normal,
+        // Application No. value is blue in the image, others are black/dark.
+        color: isApplicationNoRow ? blueColor : darkTextColor, 
+      );
+
+      return pw.TableRow(
+        verticalAlignment: pw.TableCellVerticalAlignment.top,
+        children: [
+          // Column 1: Label (Left Aligned, wide column)
+          pw.Padding(
+            padding: const pw.EdgeInsets.symmetric(vertical: 4, horizontal: 0), 
+            child: pw.Text(
+              label,
+              textAlign: pw.TextAlign.left, 
+              style: labelStyle,
+            ),
+          ),
+          // Column 2: Colon (Right Aligned, Narrow Column - the alignment key)
+          pw.Padding(
+            padding: const pw.EdgeInsets.symmetric(vertical: 4, horizontal: 2),
+            child: pw.Text(
+              ":", // The colon
+              textAlign: pw.TextAlign.right, 
+              style: labelStyle, // Use label style for consistency
+            ),
+          ),
+          // Column 3: Value (Left Aligned, minimal left padding to start right after colon)
+          pw.Padding(
+            padding: const pw.EdgeInsets.symmetric(vertical: 4, horizontal: 4), 
+            child: pw.Text(
+              value,
+              textAlign: pw.TextAlign.left, 
+              style: valueStyle,
+            ),
+          ),
+        ],
+      );
+    }).toList();
+
+    pdf.addPage(
+      pw.Page(
+        pageFormat: PdfPageFormat.a4,
+        build: (pw.Context context) {
+          return pw.Column(
+            crossAxisAlignment: pw.CrossAxisAlignment.start,
+            children: [
+              pw.Text('Vehicle Booking Approval Confirmation', style: pw.TextStyle(fontSize: 20, fontWeight: pw.FontWeight.bold, color: darkTextColor)),
+              pw.SizedBox(height: 10),
+              pw.Text('Following is the confirmation of your vehicle booking approval. Please find the details below:', style: const pw.TextStyle(fontSize: 12)),
+              pw.SizedBox(height: 20),
+              
+              // Use a full pw.Table for absolute alignment control
+              pw.Table(
+                border: null, // No borders
+                columnWidths: {
+                    // C0: Label (Left Aligned) | C1: Colon (Right Aligned in narrow column) | C2: Value (Left Aligned)
+                    0: const pw.FlexColumnWidth(3.5), // Label Column
+                    1: const pw.FlexColumnWidth(0.15), // Colon Column (The smaller the Flex width, the tighter the colon cluster)
+                    2: const pw.FlexColumnWidth(6.35), // Value Column
+                },
+                children: tableRows, 
+              ),
+
+              pw.SizedBox(height: 30),
+              pw.Text('Note: Approved. Please ensure the vehicle is returned in an orderly state after use. Thank you.', style: pw.TextStyle(fontSize: 10, fontStyle: pw.FontStyle.italic)),
+            ],
+          );
+        },
+      ),
+    );
+
+    return pdf.save();
+  }
+
+  // ** MODIFIED: PDF SENDING FUNCTION (Added instruction to email body and removed 'recipients') **
+  Future<void> _sendApprovalPdf({
     required String toEmail,
     required Map<String, dynamic> finalBookingData,
   }) async {
-    final String bookingId = finalBookingData['bookingId'] ?? 'N/A';
-    final String keyPickupNote = finalBookingData['keyPickupNote'] ?? 'N/A';
-    final String plate = finalBookingData['vehiclePlate'] ?? 'N/A';
-    final String model = finalBookingData['vehicleModel'] ?? 'N/A';
-    // Use the already formatted date from bookingData map
-    final String pickupDate = finalBookingData['pickupDate'] ?? 'N/A'; 
-    final String requesterName = _requesterDisplayName;
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+      content: Text('Generating PDF confirmation...'),
+    ));
     
-    // Construct the email body text
-    final String body = '''
-Dear ${requesterName},
-
-Your vehicle booking (${model} - ${plate}) has been successfully approved for self-pickup (no driver assigned).
-
-Key Pickup Instructions:
-----------------------------------
-${keyPickupNote}
-----------------------------------
-
-Booking Details:
-* Booking ID: ${bookingId}
-* Pick-Up Time: ${pickupDate}
-* Vehicle: ${model} (${plate})
-* Destination: ${finalBookingData['destination']}
-* Approved By: ${FirebaseAuth.instance.currentUser?.email ?? 'Admin'}
-
-Please contact the Admin if you have any questions.
-''';
-
-    final Uri emailLaunchUri = Uri(
-      scheme: 'mailto',
-      path: toEmail,
-      query: encodeQueryParameters(<String, String>{
-        'subject': '✅ Vehicle Booking Approved: ${model} Self-Pickup',
-        'body': body,
-      })
-    );
-
     try {
-      if (await canLaunchUrl(emailLaunchUri)) {
-        await launchUrl(emailLaunchUri);
+      final pdfBytes = await _generateApprovalPdf(
+        finalBookingData: finalBookingData,
+        requesterName: _requesterDisplayName,
+        requesterDepartment: _requesterDepartment,
+        requesterEmail: toEmail,
+      );
+
+      final String fileName = 'Booking_Approval_${finalBookingData['bookingId'] ?? 'N/A'}.pdf';
+      
+      if (kIsWeb) {
+        // Web: Directly download the PDF
+        final blob = base64Encode(pdfBytes);
+        final href = 'data:application/pdf;base64,$blob';
+        
+        final Uri launchUri = Uri.parse(href);
+        await launchUrl(launchUri, mode: LaunchMode.externalApplication); 
+
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('PDF $fileName generated and downloading.')));
+
       } else {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('Could not launch email client. Please manually contact the requester.'),
-          backgroundColor: kRejectColor,
+        // Mobile/Desktop: Save to temp directory and use share_plus
+        final directory = await getTemporaryDirectory();
+        final filePath = '${directory.path}/$fileName';
+        final file = File(filePath);
+        await file.writeAsBytes(pdfBytes);
+        
+        // ** REFINED EMAIL BODY with instruction for approver **
+        final shareText = 
+          'Dear $_requesterDisplayName,\n\n'
+          'Your vehicle booking request (ID: ${finalBookingData['bookingId'] ?? 'N/A'}) has been APPROVED.\n\n'
+          'Please find the official Vehicle Booking Approval Confirmation PDF attached to this email.\n\n'
+          '*** Important: This email must be sent to $toEmail. Please manually enter this address in the "To" field. ***\n\n'
+          'Thank you.\n'
+          'System Administrator\n'
+          'Vehicle Booking System\n\n' // Add new lines
+          '*** Important: This is an automatically generated email. Please do not reply'; // <--- ADDED LINE
+
+        // ** END REFINED EMAIL BODY **
+
+        // Use Share.shareXFiles for attachment functionality
+        await Share.shareXFiles(
+          [XFile(filePath)],
+          subject: '✅ Vehicle Booking Approved: ${finalBookingData['vehicleModel']} (${finalBookingData['vehiclePlate'] ?? 'N/A'})',
+          text: shareText,
+          // 'recipients' parameter is intentionally omitted to avoid the previous error, as it's not reliable with attachments.
+        );
+        
+        // Clean up the temporary file immediately after sharing on platforms where possible
+        if (await file.exists()) {
+             await file.delete(); 
+        }
+
+        // UPDATED SNACKBAR: Simplified, confirming the share has been launched.
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('PDF $fileName attached. Please check your email app to send to $toEmail.'),
+          backgroundColor: kApprovedColor,
         ));
       }
+
     } catch (e) {
-      debugPrint('Error launching email: $e');
+      debugPrint('Error generating/sharing PDF: $e');
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('Error generating PDF. Please approve manually. Error: $e'),
+        backgroundColor: kRejectColor,
+      ));
     }
   }
+
 
   void _onCallOptionSelected(BuildContext context, CallOption result) {
     if (result == CallOption.admin) {
@@ -837,7 +1001,6 @@ Please contact the Admin if you have any questions.
                           Map<String, dynamic> assignedTripData = Map.from(widget.bookingDetails);
                           
                           // Filter out unnecessary map items before adding new data
-                          // NOTE: A more robust filter is usually better, but keeping close to original intent
                           assignedTripData.removeWhere((key, value) => !['pickupDateTime', 'returnDateTime', 'destination', 'pickupLocation', 'returnLocation', 'pax', 'purpose', 'estimatedKm', 'userId'].contains(key));
                           
                           Map<String, dynamic> updatesForDriver = Map.from(updateData);
@@ -857,44 +1020,44 @@ Please contact the Admin if you have any questions.
                       
                       // 4. Send Email Trigger (if user will pickup)
                       if (userWillPickup) {
-                          // --- NEW: FETCH USER EMAIL FOR CLIENT-SIDE MAILTO ---
+                          // --- PDF LOGIC: GENERATE AND SHARE PDF ---
                           String requesterEmail = '';
                           try {
                               final userDoc = await FirebaseFirestore.instance.collection('user').doc(userId).get();
-                              // Assuming user document has an 'email' field
                               requesterEmail = userDoc.data()?['email'] ?? ''; 
                           } catch (e) {
                               debugPrint('Error fetching user email: $e');
                           }
                           
                           if (requesterEmail.isNotEmpty) {
-                              // Pass the combined data to the mailto function
+                              // Pass the combined data to the PDF function
                               Map<String, dynamic> mailData = {
                                 ...bookingData, // Contains formatted 'pickupDate', 'destination', etc.
                                 ...updateData,  // Contains new 'keyPickupNote', 'vehiclePlate', etc.
                               };
 
-                              await _launchMailtoLink(
+                              await _sendApprovalPdf( // Call the new PDF function
                                 toEmail: requesterEmail,
                                 finalBookingData: mailData, 
                               );
                               
                           } else {
                               ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-                                content: Text('Requester email not found in user data. Email not pre-filled.'),
+                                content: Text('Requester email not found in user data. PDF must be sent manually.'),
                                 backgroundColor: kWarning,
                               ));
                           }
                           
-                          // --- END NEW EMAIL LOGIC ---
+                          // --- END PDF LOGIC ---
                       }
 
                       if (mounted) {
                         Navigator.pop(dialogContext);
                         _showConfirmationDialog(
                           title: 'Booking Approved',
+                          // MODIFIED confirmation message
                           content: userWillPickup 
-                              ? 'Booking has been approved successfully. Please send the confirmation email that will now open.' 
+                              ? 'Booking has been approved successfully. The email client has been launched with the PDF attachment. Please check the email body for the recipient address.' 
                               : 'Booking has been approved and driver has been assigned.', 
                         );
                       }
@@ -1015,7 +1178,7 @@ Please contact the Admin if you have any questions.
             // Added: Prominently display the reason inside the box
             if (hasReason) ...[ 
               Text('Reason for Cancellation:', style: TextStyle(fontSize: 15, color: color, fontWeight: FontWeight.bold)),
-              Text(reason!, style: TextStyle(fontSize: 15, color: color)),
+              Text(reason, style: TextStyle(fontSize: 15, color: color)),
               const Divider(height: 12, color: Colors.transparent),
             ],
             
@@ -1584,7 +1747,7 @@ class _SuperCalendarDialogWidgetState extends State<SuperCalendarDialogWidget> {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceAround,
       children: ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map((d) => 
-        Text(d, style: const TextStyle(color: Color(0xFF8B97A6), fontWeight: FontWeight.bold, fontSize: 13))).toList(),
+        Text(d, style: const TextStyle(color: Color(0xFF8B97A6), fontWeight: FontWeight.w700, fontSize: 13))).toList(),
     );
   }
 

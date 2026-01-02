@@ -57,6 +57,14 @@
     
     <!-- REQUIRED FOR url_launcher on Android 11/SDK 30+ -->
     <queries>
+        
+        <!-- *** FIX: ADDED FOR MAILTO SCHEME (Email Notification) *** -->
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="mailto" />
+        </intent>
+        <!-- *** END FIX *** -->
+        
         <!-- For launching web URLs (http/https) to view/download documents -->
         <intent>
             <action android:name="android.intent.action.VIEW" />

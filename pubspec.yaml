@@ -59,6 +59,7 @@ dependencies:
   web: ^1.1.1
   flutter_launcher_icons: ^0.14.4
   mailer: ^6.6.0
+  pdf: ^3.11.3
   # Removed flutter_launcher_icons from here 
   # ==============================================================================
 
