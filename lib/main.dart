@@ -3,7 +3,6 @@ import 'package:flutter/services.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_app_check/firebase_app_check.dart';
 import 'package:bcrypt/bcrypt.dart';
 import 'package:firebase_database/firebase_database.dart';
 
@@ -11,6 +10,7 @@ import 'dashboard.dart';
 import 'AppDash.dart';
 import 'DriDash.dart';
 
+// --- Firebase Configuration ---
 const FirebaseOptions kDefaultFirebaseOptions = FirebaseOptions(
   apiKey: "AIzaSyDv_Id7QCJKYDxZXSl0_wOU_GqGIZpFBM4",
   appId: "1:1026663384766:android:c9abcbaa2cdc386b4a00ef",
@@ -31,9 +31,6 @@ Future<void> main() async {
     if (Firebase.apps.isEmpty) {
       await Firebase.initializeApp(options: kDefaultFirebaseOptions);
     }
-    await FirebaseAppCheck.instance.activate(
-      androidProvider: AndroidProvider.debug,
-    );
   } catch (e) {
     debugPrint("Init Warning: $e");
   }
@@ -52,35 +49,84 @@ class IBookingApp extends StatelessWidget {
   }
 }
 
+// =============================================================================
+// AUTH WRAPPER: Fixed to be Smooth and find StaffNo Documents
+// =============================================================================
 class AuthWrapper extends StatelessWidget {
   const AuthWrapper({super.key});
+
   @override
   Widget build(BuildContext context) {
     return StreamBuilder<User?>(
       stream: FirebaseAuth.instance.authStateChanges(),
-      builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) return const Scaffold(body: Center(child: CircularProgressIndicator()));
-        if (!snapshot.hasData) return const LoginPage();
-        
-        return FutureBuilder<DocumentSnapshot>(
-          future: FirebaseFirestore.instance.collection('user').doc(snapshot.data!.uid).get(),
-          builder: (context, userDoc) {
-            if (userDoc.connectionState == ConnectionState.waiting) return const Scaffold(body: Center(child: CircularProgressIndicator()));
-            if (!userDoc.hasData || !userDoc.data!.exists) return const LoginPage();
+      builder: (context, authSnapshot) {
+        if (authSnapshot.connectionState == ConnectionState.waiting) {
+          return const Scaffold(body: Center(child: CircularProgressIndicator(color: kPrimaryBlue)));
+        }
 
-            final data = userDoc.data!.data() as Map<String, dynamic>;
-            final role = data['role']?.toString().toLowerCase() ?? "user";
-            
-            if (role == "driver") return const DriDash();
-            if (role == "approval" || role == "approver" || role == "admin") return const AppDash();
-            return const DashboardScreen();
+        if (!authSnapshot.hasData) {
+          return const LoginPage();
+        }
+
+        final uid = authSnapshot.data!.uid;
+
+        // SMOOTH SYNC: Look for the user by UID field (since DocID is now StaffNo)
+        return StreamBuilder<QuerySnapshot>(
+          stream: FirebaseFirestore.instance
+              .collection('user')
+              .where('uid', isEqualTo: uid)
+              .snapshots(),
+          builder: (context, userSnapshot) {
+            // 1. If found via Query (New StaffNo ID method)
+            if (userSnapshot.hasData && userSnapshot.data!.docs.isNotEmpty) {
+              final data = userSnapshot.data!.docs.first.data() as Map<String, dynamic>;
+              return _navigateByRole(data);
+            }
+
+            // 2. Fallback check for old UID-based Document IDs
+            return FutureBuilder<DocumentSnapshot>(
+              future: FirebaseFirestore.instance.collection('user').doc(uid).get(),
+              builder: (context, oldDocSnapshot) {
+                if (oldDocSnapshot.hasData && oldDocSnapshot.data!.exists) {
+                  final data = oldDocSnapshot.data!.data() as Map<String, dynamic>;
+                  return _navigateByRole(data);
+                }
+
+                // 3. Smooth Loading state while Firestore syncs after login
+                return const Scaffold(
+                  body: Center(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        CircularProgressIndicator(color: kPrimaryBlue),
+                        SizedBox(height: 20),
+                        Text("Setting up your dashboard...", 
+                          style: TextStyle(color: kPrimaryBlue, fontWeight: FontWeight.bold)),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            );
           },
         );
       },
     );
   }
+
+  Widget _navigateByRole(Map<String, dynamic> data) {
+    final role = data['role']?.toString().toLowerCase().trim() ?? "user";
+    if (role == "driver") return const DriDash();
+    if (role == "approval" || role == "approver" || role == "admin") {
+      return const AppDash();
+    }
+    return const DashboardScreen();
+  }
 }
 
+// =============================================================================
+// LOGIN PAGE: Uses Staff No as Document ID
+// =============================================================================
 class LoginPage extends StatefulWidget {
   const LoginPage({super.key});
   @override
@@ -96,7 +142,6 @@ class _LoginPageState extends State<LoginPage> {
 
   final DatabaseReference rtdbRef = FirebaseDatabase.instance.ref(); 
 
-  // HELPER: Safely converts Firebase's "List or Map" into a Map
   Map<dynamic, dynamic> _convertToMap(dynamic value) {
     if (value is Map) return value;
     if (value is List) {
@@ -121,39 +166,25 @@ class _LoginPageState extends State<LoginPage> {
     setState(() { _isLoading = true; errorMessage = null; });
 
     try {
-      final userQuery = rtdbRef.child('users').orderByChild('email').equalTo(emailInput);
-      final userSnapshot = await userQuery.get();
-
+      final userSnapshot = await rtdbRef.child('users').orderByChild('email').equalTo(emailInput).get();
       if (!userSnapshot.exists) throw "Email not found.";
 
       final usersMap = _convertToMap(userSnapshot.value);
-      if (usersMap.isEmpty) throw "User data structure error.";
-      
       final firstKey = usersMap.keys.first;
       final foundUser = usersMap[firstKey] as Map<dynamic, dynamic>;
       
       String storedHash = foundUser['password']?.toString() ?? "";
       bool isMatch = false;
 
-      // PASSWORD CHECK
       if (storedHash.startsWith('\$')) {
         String fixedHash = storedHash.replaceFirst('\$2y\$', '\$2a\$');
-        try {
-          isMatch = BCrypt.checkpw(passwordInput, fixedHash);
-        } catch (e) {
-          isMatch = false;
-        }
+        try { isMatch = BCrypt.checkpw(passwordInput, fixedHash); } catch (e) { isMatch = false; }
       } else {
         isMatch = (passwordInput == storedHash);
       }
 
-      debugPrint("--- DEBUG LOGIN ---");
-      debugPrint("Email: $emailInput");
-      debugPrint("Match Result: $isMatch");
-
       if (!isMatch) throw "Incorrect password.";
 
-      // FETCH ROLES & DEPTS
       final dataResults = await Future.wait([
         rtdbRef.child('roles').get(),
         rtdbRef.child('departments').get(),
@@ -163,18 +194,21 @@ class _LoginPageState extends State<LoginPage> {
       final deptsMap = _convertToMap(dataResults[1].value);
 
       String mappedRole = "user";
-      final roleId = foundUser['role_id'];
+      final roleId = foundUser['role_id']?.toString();
       rolesMap.forEach((k, v) {
-        if (v is Map && v['id'] == roleId) mappedRole = v['title'].toString().toLowerCase();
+        if (v is Map && v['id']?.toString() == roleId) {
+          mappedRole = v['title'].toString().toLowerCase().trim();
+        }
       });
 
       String mappedDept = "General";
-      final deptId = foundUser['dept_id'];
+      final deptId = foundUser['dept_id']?.toString();
       deptsMap.forEach((k, v) {
-        if (v is Map && v['id'] == deptId) mappedDept = v['dept'] ?? "General";
+        if (v is Map && v['id']?.toString() == deptId) {
+          mappedDept = v['dept'] ?? "General";
+        }
       });
 
-      // FIREBASE AUTH LOGIN
       UserCredential cred;
       try {
         cred = await FirebaseAuth.instance.signInWithEmailAndPassword(
@@ -185,32 +219,33 @@ class _LoginPageState extends State<LoginPage> {
           cred = await FirebaseAuth.instance.createUserWithEmailAndPassword(
             email: emailInput, password: passwordInput
           );
-        } else {
-          rethrow;
-        }
+        } else { rethrow; }
       }
 
-      // --- FIRESTORE SYNC (UPDATED WITH PHONE AND STAFF NO) ---
-      await FirebaseFirestore.instance.collection('user').doc(cred.user!.uid).set({
-        'uid': cred.user!.uid,
+      // SYNC TO FIRESTORE using Staff No as the Document ID
+      final String staffNo = (foundUser['nostaff'] ?? foundUser['noStaff'] ?? "").toString().trim();
+      if (staffNo.isEmpty) throw "Staff number missing for this account.";
+
+      await FirebaseFirestore.instance.collection('user').doc(staffNo).set({
+        'uid': cred.user!.uid, 
         'email': emailInput,
         'name': foundUser['name'] ?? foundUser['first_name'] ?? "User",
-        'phoneNumber': foundUser['mobile_no'] ?? "", // SYNC PHONE
-        'noStaff': foundUser['nostaff'] ?? "",      // SYNC STAFF NO
-        'officeNo': foundUser['office_no'] ?? "",   // SYNC OFFICE NO
-        'jawatan': foundUser['jawatan'] ?? "",      // SYNC JAWATAN
+        'phoneNumber': foundUser['mobile_no'] ?? "",
+        'noStaff': staffNo,      
+        'officeNo': foundUser['office_no'] ?? "",   
+        'jawatan': foundUser['jawatan'] ?? "",      
         'role': mappedRole, 
         'departmentName': mappedDept,
         'lastSync': FieldValue.serverTimestamp(),
       }, SetOptions(merge: true));
 
-      debugPrint("Successfully synced profile to Firestore for UID: ${cred.user!.uid}");
+      debugPrint("Logged in. Firestore Doc ID: $staffNo");
 
     } catch (e) {
-      debugPrint("LOGIN FAILED: $e");
-      setState(() => errorMessage = e.toString().replaceAll("Exception: ", ""));
-    } finally {
-      if (mounted) setState(() => _isLoading = false);
+      setState(() {
+        errorMessage = e.toString().replaceAll("Exception: ", "");
+        _isLoading = false;
+      });
     }
   }
 
@@ -249,11 +284,9 @@ class _LoginPageState extends State<LoginPage> {
                   ),
                   const SizedBox(height: 25),
                   if (errorMessage != null) 
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 10),
-                      child: Text(errorMessage!, style: const TextStyle(color: Colors.red, fontWeight: FontWeight.bold), textAlign: TextAlign.center),
-                    ),
-                  _isLoading ? const CircularProgressIndicator() : SizedBox(
+                    Text(errorMessage!, style: const TextStyle(color: Colors.red, fontWeight: FontWeight.bold), textAlign: TextAlign.center),
+                  const SizedBox(height: 10),
+                  _isLoading ? const CircularProgressIndicator(color: kPrimaryBlue) : SizedBox(
                     width: double.infinity, height: 55,
                     child: ElevatedButton(
                       style: ElevatedButton.styleFrom(backgroundColor: kPrimaryBlue, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
@@ -271,6 +304,7 @@ class _LoginPageState extends State<LoginPage> {
   }
 }
 
+// --- Wave UI Clippers ---
 class TopWaveClipper extends CustomClipper<Path> {
   @override Path getClip(Size size) {
     Path path = Path();

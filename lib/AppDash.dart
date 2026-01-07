@@ -1,12 +1,12 @@
 import 'package:flutter/material.dart';
-import 'package:cloud_firestore/cloud_firestore.dart'; 
-import 'package:firebase_auth/firebase_auth.dart'; 
-import 'package:intl/intl.dart'; 
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:intl/intl.dart';
 
 import '/AppBookingDetail.dart';
 import 'approval.dart';
 import 'dashboard2.dart';
-import 'main.dart'; 
+import 'main.dart';
 import 'profile.dart';
 
 // --- Brand Guideline Colors ---
@@ -21,18 +21,28 @@ class AppDash extends StatefulWidget {
 }
 
 class _AppDashState extends State<AppDash> with SingleTickerProviderStateMixin {
-  
   bool _isStackExpanded = false;
 
   @override
   void initState() {
     super.initState();
-    // Ensure user is logged in
     if (FirebaseAuth.instance.currentUser == null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _logout(context);
       });
     }
+  }
+
+  // =========================================================================
+  // FIXED: Fetch User Profile using a Query (since Doc ID is now Staff Number)
+  // =========================================================================
+  Stream<QuerySnapshot> _userProfileStream() {
+    final String? uid = FirebaseAuth.instance.currentUser?.uid;
+    return FirebaseFirestore.instance
+        .collection('user')
+        .where('uid', isEqualTo: uid)
+        .limit(1)
+        .snapshots();
   }
 
   // =========================================================================
@@ -56,7 +66,7 @@ class _AppDashState extends State<AppDash> with SingleTickerProviderStateMixin {
         final String formattedPickupDate = DateFormat('dd MMM yyyy (E)').format(pickupDt);
         subtitle1 = '$formattedPickupDate • $formattedPickupTime – $formattedReturnTime';
       }
-    } catch (_) { /* Date parsing failed */ }
+    } catch (_) {}
 
     IconData icon = Icons.directions_car;
     switch (data['vehicleType'] as String?) {
@@ -64,18 +74,18 @@ class _AppDashState extends State<AppDash> with SingleTickerProviderStateMixin {
       case 'Bus': icon = Icons.directions_bus; break;
       default: icon = Icons.directions_car; break;
     }
-    
-    String requesterName = data['userId']?.toString().substring(0, 8) ?? 'User'; 
+
+    String requesterName = data['userId']?.toString().substring(0, 8) ?? 'User';
 
     return {
       'docId': doc.id,
-      ...data, 
+      ...data,
       'icon': icon,
       'title': '${data['vehicleModel'] ?? 'Vehicle'} (${data['vehiclePlate'] ?? 'N/A'})',
       'subtitle1': subtitle1,
       'subtitle2': 'Requested by: $requesterName',
       'pickupDateTimeObject': pickupDt,
-      'returnDateTimeObject': returnDt, 
+      'returnDateTimeObject': returnDt,
     };
   }
 
@@ -90,44 +100,49 @@ class _AppDashState extends State<AppDash> with SingleTickerProviderStateMixin {
         .limit(10)
         .snapshots()
         .map((snapshot) {
-          return snapshot.docs.map((doc) => _convertBookingDocToMap(doc)).toList();
-        });
+      return snapshot.docs.map((doc) => _convertBookingDocToMap(doc)).toList();
+    });
   }
 
   // =========================================================================
-  // DATA FETCHING: Upcoming Bookings (Today + APPROVED/ONGOING + 30-min Grace)
+  // DATA FETCHING: Upcoming Bookings
   // =========================================================================
   Stream<List<Map<String, dynamic>>> _upcomingBookingsStream() {
     final currentUserId = FirebaseAuth.instance.currentUser?.uid;
     if (currentUserId == null) return Stream.value([]);
 
-    final now = DateTime.now();
-    final String todayStr = DateFormat('yyyy-MM-dd').format(now);
-    
-    final gracePeriodLimit = now.subtract(const Duration(minutes: 30));
-
+    // Logic: We must find the user's document first to access the 'bookings' subcollection
+    // because the document ID is the Staff Number, not the UID.
     return FirebaseFirestore.instance
         .collection('user')
-        .doc(currentUserId)
-        .collection('bookings')
-        // UPDATED: Filter to show only APPROVED and ONGOING statuses
-        .where('status', whereIn: ['APPROVED', 'ONGOING']) 
-        .where('pickupDateTime', isGreaterThanOrEqualTo: todayStr)
-        .where('pickupDateTime', isLessThanOrEqualTo: '$todayStr\uF7FF')
-        .orderBy('pickupDateTime', descending: false)
-        .snapshots() 
-        .map((snapshot) {
-          return snapshot.docs
-              .map((doc) => _convertBookingDocToMap(doc))
-              .where((booking) {
-                final pickupDt = booking['pickupDateTimeObject'] as DateTime?;
-                if (pickupDt == null) return false;
-                
-                // Still keep the 30-min grace logic or future bookings
-                return pickupDt.isAfter(gracePeriodLimit);
-              })
-              .toList();
-        });
+        .where('uid', isEqualTo: currentUserId)
+        .limit(1)
+        .snapshots()
+        .asyncMap((userQuery) async {
+      if (userQuery.docs.isEmpty) return [];
+
+      final userDocId = userQuery.docs.first.id; // This is the Staff Number
+      final now = DateTime.now();
+      final String todayStr = DateFormat('yyyy-MM-dd').format(now);
+      final gracePeriodLimit = now.subtract(const Duration(minutes: 30));
+
+      final bookingsSnapshot = await FirebaseFirestore.instance
+          .collection('user')
+          .doc(userDocId)
+          .collection('bookings')
+          .where('status', whereIn: ['APPROVED', 'ONGOING'])
+          .where('pickupDateTime', isGreaterThanOrEqualTo: todayStr)
+          .where('pickupDateTime', isLessThanOrEqualTo: '$todayStr\uF7FF')
+          .orderBy('pickupDateTime', descending: false)
+          .get();
+
+      return bookingsSnapshot.docs
+          .map((doc) => _convertBookingDocToMap(doc))
+          .where((booking) {
+        final pickupDt = booking['pickupDateTimeObject'] as DateTime?;
+        return pickupDt != null && pickupDt.isAfter(gracePeriodLimit);
+      }).toList();
+    });
   }
 
   Future<void> _confirmLogout(BuildContext context) async {
@@ -146,7 +161,7 @@ class _AppDashState extends State<AppDash> with SingleTickerProviderStateMixin {
   }
 
   Future<void> _logout(BuildContext context) async {
-    await FirebaseAuth.instance.signOut(); 
+    await FirebaseAuth.instance.signOut();
     if (context.mounted) {
       Navigator.of(context).pushAndRemoveUntil(
         MaterialPageRoute(builder: (context) => const LoginPage()),
@@ -181,8 +196,16 @@ class _AppDashState extends State<AppDash> with SingleTickerProviderStateMixin {
                 },
                 icon: const Icon(Icons.more_vert, color: Colors.white, size: 28),
                 itemBuilder: (ctx) => [
-                  const PopupMenuItem(value: 'profile', child: Row(children: [Icon(Icons.person, color: kPrimaryColor), SizedBox(width: 8), Text('Profile')])),
-                  const PopupMenuItem(value: 'logout', child: Row(children: [Icon(Icons.power_settings_new, color: Colors.red), SizedBox(width: 8), Text('Logout', style: TextStyle(color: Colors.red))])),
+                  const PopupMenuItem(
+                      value: 'profile',
+                      child: Row(children: [Icon(Icons.person, color: kPrimaryColor), SizedBox(width: 8), Text('Profile')])),
+                  const PopupMenuItem(
+                      value: 'logout',
+                      child: Row(children: [
+                        Icon(Icons.power_settings_new, color: Colors.red),
+                        SizedBox(width: 8),
+                        Text('Logout', style: TextStyle(color: Colors.red))
+                      ])),
                 ],
               ),
             ],
@@ -200,20 +223,67 @@ class _AppDashState extends State<AppDash> with SingleTickerProviderStateMixin {
           SliverList(
             delegate: SliverChildListDelegate([
               const SizedBox(height: 45),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  const Text('Ahmad Bin Hassan', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: Colors.black87)),
-                  const SizedBox(width: 8),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                    decoration: BoxDecoration(color: Colors.grey[200], borderRadius: BorderRadius.circular(8)),
-                    child: Text('Approver', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.grey[700])),
-                  ),
-                ],
+
+              // ======================= FIXED PROFILE HEADER =======================
+              StreamBuilder<QuerySnapshot>(
+                stream: _userProfileStream(),
+                builder: (context, snapshot) {
+                  if (snapshot.connectionState == ConnectionState.waiting) {
+                    return const Center(child: SizedBox(height: 20, width: 20, child: CircularProgressIndicator(strokeWidth: 2)));
+                  }
+
+                  if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
+                    return const Center(child: Text('User profile not found'));
+                  }
+
+                  // Get the first document from the query result
+                  final userData = snapshot.data!.docs.first.data() as Map<String, dynamic>;
+                  final String name = userData['name'] ?? 'Unknown User';
+                  final String department = userData['departmentName'] ?? 'No Department';
+                  final String role = userData['role'] ?? 'User';
+
+                  return Column(
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 20),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Flexible(
+                              child: Text(
+                                name,
+                                style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.black87),
+                                textAlign: TextAlign.center,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                              decoration: BoxDecoration(color: Colors.grey[200], borderRadius: BorderRadius.circular(8)),
+                              child: Text(
+                                role.toUpperCase(),
+                                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.grey[700]),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 30),
+                        child: Text(
+                          department,
+                          style: TextStyle(color: Colors.grey[700], fontSize: 13, fontWeight: FontWeight.w600),
+                          textAlign: TextAlign.center,
+                        ),
+                      ),
+                    ],
+                  );
+                },
               ),
-              const SizedBox(height: 4),
-              Text('Bahagian Strategi dan Transformasi & ICT', style: TextStyle(color: Colors.grey[700], fontSize: 14, fontWeight: FontWeight.w600), textAlign: TextAlign.center),
+
               const SizedBox(height: 30),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 24),
@@ -221,21 +291,29 @@ class _AppDashState extends State<AppDash> with SingleTickerProviderStateMixin {
                   mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                   children: [
                     _DashboardButton(iconData: Icons.meeting_room, label: 'Meeting Room', onTap: () {}),
-                    _DashboardButton(iconData: Icons.directions_car, label: 'Vehicle', onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const Dashboard2Screen()))),
-                    _DashboardButton(iconData: Icons.playlist_add_check_rounded, label: 'Approval', onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ApprovalPage()))),
+                    _DashboardButton(
+                        iconData: Icons.directions_car,
+                        label: 'Vehicle',
+                        onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const Dashboard2Screen()))),
+                    _DashboardButton(
+                        iconData: Icons.playlist_add_check_rounded,
+                        label: 'Approval',
+                        onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ApprovalPage()))),
                   ],
                 ),
               ),
               const SizedBox(height: 30),
-              
+
               // ======================= PENDING APPROVALS SECTION =======================
               StreamBuilder<List<Map<String, dynamic>>>(
                 stream: _pendingApprovalsStream(),
                 builder: (context, snapshot) {
                   final pendingApprovals = snapshot.data ?? [];
                   final bool isLoading = snapshot.connectionState == ConnectionState.waiting;
-                  final double stackedHeight = cardHeight + (pendingApprovals.isNotEmpty ? (pendingApprovals.length - 1) * verticalOffsetCollapsed : 0);
-                  final double expandedHeight = (cardHeight * pendingApprovals.length) + (verticalSpacingExpanded * (pendingApprovals.isNotEmpty ? pendingApprovals.length - 1 : 0));
+                  final double stackedHeight =
+                      cardHeight + (pendingApprovals.isNotEmpty ? (pendingApprovals.length - 1) * verticalOffsetCollapsed : 0);
+                  final double expandedHeight = (cardHeight * pendingApprovals.length) +
+                      (verticalSpacingExpanded * (pendingApprovals.isNotEmpty ? pendingApprovals.length - 1 : 0));
 
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -246,7 +324,8 @@ class _AppDashState extends State<AppDash> with SingleTickerProviderStateMixin {
                           padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 8.0),
                           child: Row(
                             children: [
-                              Text('Pending Approval (${pendingApprovals.length})', style: TextStyle(color: Colors.black.withOpacity(0.8), fontSize: 17, fontWeight: FontWeight.bold)),
+                              Text('Pending Approval (${pendingApprovals.length})',
+                                  style: TextStyle(color: Colors.black.withOpacity(0.8), fontSize: 17, fontWeight: FontWeight.bold)),
                               const SizedBox(width: 8),
                               if (pendingApprovals.isNotEmpty) const _PulsingDot(),
                               const Spacer(),
@@ -256,7 +335,9 @@ class _AppDashState extends State<AppDash> with SingleTickerProviderStateMixin {
                         ),
                       ),
                       if (isLoading)
-                        const Padding(padding: EdgeInsets.symmetric(horizontal: 24.0), child: Center(child: CircularProgressIndicator(color: kPrimaryColor, strokeWidth: 2)))
+                        const Padding(
+                            padding: EdgeInsets.symmetric(horizontal: 24.0),
+                            child: Center(child: CircularProgressIndicator(color: kPrimaryColor, strokeWidth: 2)))
                       else if (pendingApprovals.isEmpty)
                         const Padding(padding: EdgeInsets.symmetric(horizontal: 24.0), child: Center(child: Text('No pending approvals.')))
                       else
@@ -269,16 +350,22 @@ class _AppDashState extends State<AppDash> with SingleTickerProviderStateMixin {
                             child: Stack(
                               children: List.generate(pendingApprovals.length, (index) {
                                 final item = pendingApprovals[index];
-                                final top = _isStackExpanded ? index * (cardHeight + verticalSpacingExpanded) : index * verticalOffsetCollapsed;
+                                final top =
+                                    _isStackExpanded ? index * (cardHeight + verticalSpacingExpanded) : index * verticalOffsetCollapsed;
                                 return AnimatedPositioned(
                                   duration: const Duration(milliseconds: 350),
-                                  top: top, left: 0, right: 0,
+                                  top: top,
+                                  left: 0,
+                                  right: 0,
                                   child: AbsorbPointer(
                                     absorbing: !_isStackExpanded && index < pendingApprovals.length - 1,
                                     child: _buildApprovalCard(
-                                      icon: item['icon'], title: item['title'],
-                                      subtitle1: item['subtitle1'], subtitle2: item['subtitle2'],
-                                      onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => AppBookingDetailPage(bookingDetails: item))),
+                                      icon: item['icon'],
+                                      title: item['title'],
+                                      subtitle1: item['subtitle1'],
+                                      subtitle2: item['subtitle2'],
+                                      onTap: () => Navigator.push(
+                                          context, MaterialPageRoute(builder: (_) => AppBookingDetailPage(bookingDetails: item))),
                                     ),
                                   ),
                                 );
@@ -290,7 +377,7 @@ class _AppDashState extends State<AppDash> with SingleTickerProviderStateMixin {
                   );
                 },
               ),
-              
+
               const SizedBox(height: 24),
 
               // ======================= UPCOMING BOOKING SECTION =======================
@@ -307,7 +394,9 @@ class _AppDashState extends State<AppDash> with SingleTickerProviderStateMixin {
                         padding: const EdgeInsets.symmetric(horizontal: 24.0),
                         child: Row(
                           children: [
-                            Text('Upcoming Booking Today', style: TextStyle(color: Colors.black.withOpacity(0.8), fontSize: 17, fontWeight: FontWeight.bold, letterSpacing: 0.5)),
+                            Text('Upcoming Booking Today',
+                                style: TextStyle(
+                                    color: Colors.black.withOpacity(0.8), fontSize: 17, fontWeight: FontWeight.bold, letterSpacing: 0.5)),
                             const SizedBox(width: 8),
                             if (bookings.isNotEmpty) const _PulsingDot(),
                           ],
@@ -315,9 +404,13 @@ class _AppDashState extends State<AppDash> with SingleTickerProviderStateMixin {
                       ),
                       const SizedBox(height: 12),
                       if (isLoading)
-                        const Padding(padding: EdgeInsets.symmetric(horizontal: 24.0), child: Center(child: CircularProgressIndicator(color: kPrimaryColor, strokeWidth: 2)))
+                        const Padding(
+                            padding: EdgeInsets.symmetric(horizontal: 24.0),
+                            child: Center(child: CircularProgressIndicator(color: kPrimaryColor, strokeWidth: 2)))
                       else if (bookings.isEmpty)
-                        const Padding(padding: EdgeInsets.symmetric(horizontal: 24.0), child: Center(child: Text('No approved/ongoing bookings for today.')))
+                        const Padding(
+                            padding: EdgeInsets.symmetric(horizontal: 24.0),
+                            child: Center(child: Text('No approved/ongoing bookings for today.')))
                       else
                         Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 24.0),
@@ -330,7 +423,8 @@ class _AppDashState extends State<AppDash> with SingleTickerProviderStateMixin {
                                   title: upcoming['title'],
                                   subtitle1: upcoming['subtitle1'],
                                   subtitle2: upcoming['subtitle2'],
-                                  onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => AppBookingDetailPage(bookingDetails: upcoming))),
+                                  onTap: () => Navigator.push(
+                                      context, MaterialPageRoute(builder: (_) => AppBookingDetailPage(bookingDetails: upcoming))),
                                 ),
                               );
                             }).toList(),
@@ -348,12 +442,16 @@ class _AppDashState extends State<AppDash> with SingleTickerProviderStateMixin {
     );
   }
 
-  Widget _buildApprovalCard({required IconData icon, required String title, required String subtitle1, required String subtitle2, required VoidCallback onTap}) {
+  Widget _buildApprovalCard(
+      {required IconData icon, required String title, required String subtitle1, required String subtitle2, required VoidCallback onTap}) {
     return GestureDetector(
       onTap: onTap,
       child: Container(
         height: 88.0,
-        decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(14), boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.08), blurRadius: 10, offset: const Offset(0, 4))]),
+        decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(14),
+            boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.08), blurRadius: 10, offset: const Offset(0, 4))]),
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         child: Row(
           children: [
@@ -364,7 +462,10 @@ class _AppDashState extends State<AppDash> with SingleTickerProviderStateMixin {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  Text(title, style: const TextStyle(color: Colors.black87, fontSize: 15, fontWeight: FontWeight.bold), maxLines: 1, overflow: TextOverflow.ellipsis),
+                  Text(title,
+                      style: const TextStyle(color: Colors.black87, fontSize: 15, fontWeight: FontWeight.bold),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis),
                   Text(subtitle1, style: TextStyle(color: Colors.grey[700], fontSize: 13), maxLines: 1),
                   Text(subtitle2, style: TextStyle(color: Colors.grey[700], fontSize: 13), maxLines: 1),
                 ],
@@ -402,12 +503,16 @@ class _PulsingDotState extends State<_PulsingDot> with SingleTickerProviderState
 
   @override
   Widget build(BuildContext context) {
-    return FadeTransition(opacity: _animation, child: Container(width: 10, height: 10, decoration: BoxDecoration(color: Colors.red.shade700, shape: BoxShape.circle)));
+    return FadeTransition(
+        opacity: _animation,
+        child: Container(width: 10, height: 10, decoration: BoxDecoration(color: Colors.red.shade700, shape: BoxShape.circle)));
   }
 }
 
 class _DashboardButton extends StatelessWidget {
-  final IconData iconData; final String label; final VoidCallback onTap; 
+  final IconData iconData;
+  final String label;
+  final VoidCallback onTap;
   const _DashboardButton({required this.iconData, required this.label, required this.onTap});
 
   @override
@@ -417,8 +522,11 @@ class _DashboardButton extends StatelessWidget {
       child: Column(
         children: [
           Container(
-            height: 75, width: 75,
-            decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(18), boxShadow: [BoxShadow(color: Colors.grey.withOpacity(0.1), blurRadius: 10, offset: const Offset(0, 4))]),
+            height: 75,
+            width: 75,
+            decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(18), boxShadow: [
+              BoxShadow(color: Colors.grey.withOpacity(0.1), blurRadius: 10, offset: const Offset(0, 4))
+            ]),
             child: Icon(iconData, size: 38, color: kPrimaryColor),
           ),
           const SizedBox(height: 8),

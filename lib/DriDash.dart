@@ -23,100 +23,65 @@ class _DriDashState extends State<DriDash> {
   bool _isTripStackExpanded = false;
   final String? userId = FirebaseAuth.instance.currentUser?.uid;
 
+  // =========================================================================
+  // DATA FETCHING: User Profile Data
+  // =========================================================================
+  Stream<DocumentSnapshot> _userStream() {
+    return FirebaseFirestore.instance.collection('user').doc(userId).snapshots();
+  }
+
   // =====================================================================
-  // FIX: New Helper function to safely convert value to DateTime
-  // Handles String, Timestamp, and null/other types
+  // Helper function to safely convert value to DateTime
   // =====================================================================
   DateTime? _getDateTimeFromData(dynamic value) {
     if (value == null) return null;
-
-    if (value is Timestamp) {
-      return value.toDate();
-    } else if (value is String) {
-      return DateTime.tryParse(value);
-    }
-    // If it's already a DateTime (less common from Firestore)
+    if (value is Timestamp) return value.toDate();
+    if (value is String) return DateTime.tryParse(value);
     if (value is DateTime) return value;
-    
-    // ignore: avoid_print
-    print('Warning: pickupDateTime is neither String nor Timestamp: ${value.runtimeType}');
     return null;
   }
 
-  // =====================================================================
-  // Updated logic for 'Upcoming Trip' (from trip_status or assigned_trip)
-  // =====================================================================
+  // logic for 'Upcoming Trip'
   bool _shouldShowTrip(Map<String, dynamic> data) {
     String status = (data['status'] ?? "").toString().toLowerCase();
-    
-    // 1. Check Status: Must be ongoing OR approved
-    // 'assigned' status is often used before the driver starts the trip.
     if (status != "ongoing" && status != "approved" && status != "assigned") return false;
-
-    // FIX: Use the new helper function
     DateTime? pickup = _getDateTimeFromData(data['pickupDateTime']);
     if (pickup == null) return false;
-    
     DateTime now = DateTime.now();
-
-    // 2. Check Date: Must be today
     bool isToday = pickup.year == now.year && pickup.month == now.month && pickup.day == now.day;
     if (!isToday) return false;
-
-    // 3. Check Time: Pickup time should not have passed by more than 30 minutes
     final timeWindowEnd = pickup.add(const Duration(minutes: 30));
-    
     return now.isBefore(timeWindowEnd);
   }
 
-  // =====================================================================
-  // Updated logic for 'Upcoming Booking' (Driver's Own Booking)
-  // =====================================================================
+  // logic for 'Upcoming Booking'
   bool _shouldShowBooking(Map<String, dynamic> data) {
     String status = (data['status'] ?? "").toString().toUpperCase();
-    
-    // 1. Check Status: Must be APPROVED
     if (status != "APPROVED") return false;
-
-    // FIX: Use the new helper function
     DateTime? pickup = _getDateTimeFromData(data['pickupDateTime']);
     if (pickup == null) return false;
-
     DateTime now = DateTime.now();
-
-    // 2. Check Date: Must be today
     bool isToday = pickup.year == now.year && pickup.month == now.month && pickup.day == now.day;
     if (!isToday) return false;
-    
-    // 3. Check Time: Pickup time should not have passed by more than 30 minutes
     final timeWindowEnd = pickup.add(const Duration(minutes: 30));
-    
     return now.isBefore(timeWindowEnd);
   }
 
-  // =====================================================================
-  // FIX: Updated logic for subtitle formatting
-  // =====================================================================
   String _formatBookingSubtitle(Map<String, dynamic> data) {
     try {
-      // FIX: Use the new helper function
       final pDate = _getDateTimeFromData(data['pickupDateTime']);
       final rDate = _getDateTimeFromData(data['returnDateTime']);
-      
       if (pDate == null) return "N/A";
       final String datePart = DateFormat('dd MMM yyyy (E)').format(pDate);
       final String pTime = DateFormat('h:mm a').format(pDate);
       final String rTime = rDate != null ? DateFormat('h:mm a').format(rDate) : "End";
       return '$datePart • $pTime – $rTime';
     } catch (e) {
-      // ignore: avoid_print
-      print('Error formatting date: $e');
       return "N/A";
     }
   }
 
   Future<void> _confirmLogout(BuildContext context) async {
-    // ... (Logout logic remains the same)
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -180,25 +145,62 @@ class _DriDashState extends State<DriDash> {
           SliverList(
             delegate: SliverChildListDelegate([
               const SizedBox(height: 45),
-              Column(
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
+
+              // ======================= DYNAMIC USER PROFILE SECTION =======================
+              StreamBuilder<DocumentSnapshot>(
+                stream: _userStream(),
+                builder: (context, snapshot) {
+                  if (snapshot.connectionState == ConnectionState.waiting) {
+                    return const Center(child: SizedBox(height: 20, width: 20, child: CircularProgressIndicator(strokeWidth: 2)));
+                  }
+                  
+                  final userData = snapshot.data?.data() as Map<String, dynamic>?;
+                  final String name = userData?['name'] ?? 'User';
+                  final String dept = userData?['departmentName'] ?? 'No Department';
+                  final String role = userData?['role'] ?? 'Driver';
+
+                  return Column(
                     children: [
-                      const Text('Ismail Bin Sabri', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: Colors.black87)),
-                      const SizedBox(width: 8),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                        decoration: BoxDecoration(color: Colors.grey[200], borderRadius: BorderRadius.circular(8)),
-                        child: Text('Driver', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.grey[700])),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 20),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Flexible(
+                              child: Text(
+                                name, 
+                                style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.black87),
+                                textAlign: TextAlign.center,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                              decoration: BoxDecoration(color: Colors.grey[200], borderRadius: BorderRadius.circular(8)),
+                              child: Text(
+                                role.toUpperCase(), 
+                                style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.grey[700]),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 30),
+                        child: Text(
+                          dept, 
+                          style: TextStyle(color: Colors.grey[700], fontSize: 13, fontWeight: FontWeight.w500),
+                          textAlign: TextAlign.center,
+                        ),
                       ),
                     ],
-                  ),
-                  const SizedBox(height: 4),
-                  Text('Bahagian Strategi dan Transformasi & ICT', 
-                    style: TextStyle(color: Colors.grey[700], fontSize: 13, fontWeight: FontWeight.w500)),
-                ],
+                  );
+                },
               ),
+
               const SizedBox(height: 30),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 24),
@@ -213,8 +215,7 @@ class _DriDashState extends State<DriDash> {
               ),
               const SizedBox(height: 30),
 
-              // ======================= UPCOMING TRIP SECTION (Assigned Work) =======================
-              // FIX: Use the driver's 'assigned_trip' subcollection as per the image structure
+              // ======================= UPCOMING TRIP SECTION =======================
               StreamBuilder<QuerySnapshot>(
                 stream: FirebaseFirestore.instance
                     .collection('user')
@@ -247,12 +248,11 @@ class _DriDashState extends State<DriDash> {
 
               const SizedBox(height: 24),
 
-              // ======================= UPCOMING BOOKING SECTION (Driver's Own Booking) =======================
-              // FIX: Use the global 'trip_status' collection filtered by the driver's userId (as requester)
+              // ======================= UPCOMING BOOKING SECTION =======================
               StreamBuilder<QuerySnapshot>(
                 stream: FirebaseFirestore.instance
                     .collection('trip_status')
-                    .where('userId', isEqualTo: userId) // Filter for driver's own bookings
+                    .where('userId', isEqualTo: userId)
                     .where('status', isEqualTo: 'APPROVED')
                     .snapshots(),
                 builder: (context, snapshot) {
@@ -287,7 +287,7 @@ class _DriDashState extends State<DriDash> {
   }
 }
 
-// --- WIDGET CLASSES BELOW ARE NOT MODIFIED ---
+// --- WIDGET CLASSES BELOW ---
 
 class _CollapsibleCardStack extends StatelessWidget {
   final String title; final List<Map<String, dynamic>> items; final bool isExpanded;
@@ -301,7 +301,6 @@ class _CollapsibleCardStack extends StatelessWidget {
     const double verticalSpacing = 12.0;
     const double verticalOffset = 18.0;
 
-    // Height logic: If empty, we use a much smaller height (no box)
     final double stackedHeight = items.isNotEmpty ? cardHeight + (items.length - 1) * verticalOffset : 30.0;
     final double expandedHeight = items.isNotEmpty ? (cardHeight * items.length) + (verticalSpacing * (items.length - 1)) : 30.0;
 
@@ -311,7 +310,7 @@ class _CollapsibleCardStack extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           GestureDetector(
-            onTap: items.isNotEmpty ? onToggle : null, // Only allow toggle if items exist
+            onTap: items.isNotEmpty ? onToggle : null,
             child: Row(
               children: [
                 Text('$title (${items.length})', style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
@@ -374,11 +373,11 @@ class _TripInfoCard extends StatelessWidget {
                     decoration: BoxDecoration(color: Colors.green.shade100, borderRadius: BorderRadius.circular(4)),
                     child: const Text("ONGOING", style: TextStyle(color: Colors.green, fontSize: 10, fontWeight: FontWeight.bold)),
                   )
-                else if (status == "APPROVED")
+                else if (status == "APPROVED" || status == "ASSIGNED")
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                     decoration: BoxDecoration(color: kPrimaryColor.withOpacity(0.1), borderRadius: BorderRadius.circular(4)),
-                    child: Text("APPROVED", style: TextStyle(color: kPrimaryColor, fontSize: 10, fontWeight: FontWeight.bold)),
+                    child: Text(status, style: const TextStyle(color: kPrimaryColor, fontSize: 10, fontWeight: FontWeight.bold)),
                   ),
               ],
             ),
@@ -421,7 +420,7 @@ class _BookingInfoCard extends StatelessWidget {
                 children: [
                   Text(carTitle, style: const TextStyle(color: Colors.black87, fontSize: 15, fontWeight: FontWeight.bold), maxLines: 1, overflow: TextOverflow.ellipsis),
                   Text(subtitle, style: TextStyle(color: Colors.grey[700], fontSize: 12), maxLines: 1),
-                  Text('Dept: ${item['department'] ?? 'BST Department'}', style: TextStyle(color: kPrimaryColor, fontSize: 12, fontWeight: FontWeight.bold), maxLines: 1),
+                  Text('Dept: ${item['department'] ?? 'BST Department'}', style: const TextStyle(color: kPrimaryColor, fontSize: 12, fontWeight: FontWeight.bold), maxLines: 1),
                 ],
               ),
             ),
