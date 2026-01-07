@@ -687,7 +687,7 @@ class _DriverRatingSummary extends StatelessWidget {
 
     final Map<String, List<double>> driverRatings = {};
     for (var doc in allDocs) {
-      final data = doc.data() as Map<String, dynamic>;
+      final data = doc.data();
       final driverId = data['driverId'] as String? ?? 'DRIVER_N/A'; 
       if (driverId == 'DRIVER_N/A') continue; 
 
@@ -787,7 +787,6 @@ class _NoItemsFound extends StatelessWidget {
   final IconData icon;
 
   const _NoItemsFound({
-    super.key,
     this.message = "No items found.",
     this.icon = Icons.info_outline, 
   });

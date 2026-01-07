@@ -34,6 +34,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
   DateTime? _licenseExpiryDate; // Expiry date state
   String? _licenseFileName; // To show file name if not image
 
+  // --- ADDED FIELDS ---
+  String? _noStaff;
+  String? _jawatan;
+
   // State for Driver Role and Rating
   String? _userRole; 
   double _driverAverageRating = 5.0; // Defaults to 5.0 as requested
@@ -45,6 +49,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
   final TextEditingController _emailController = TextEditingController();
   final TextEditingController _phoneController = TextEditingController();
   final TextEditingController _licenseExpiryController = TextEditingController(); 
+
+  // --- ADDED CONTROLLERS ---
+  final TextEditingController _noStaffController = TextEditingController();
+  final TextEditingController _jawatanController = TextEditingController();
   
   bool _isLoading = false;
   final ImagePicker _imagePicker = ImagePicker();
@@ -62,6 +70,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
     _emailController.dispose();
     _phoneController.dispose();
     _licenseExpiryController.dispose();
+    // --- DISPOSE ADDED CONTROLLERS ---
+    _noStaffController.dispose();
+    _jawatanController.dispose();
     super.dispose();
   }
 
@@ -111,8 +122,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
         
         if (feedbackData != null) {
           final rating = (feedbackData['rating'] is num) ? feedbackData['rating'].toDouble() : null;
-          final type = (feedbackData['type'] is String) ? feedbackData['rating'] : 'FEEDBACK'; // Check type if necessary
-
+          
           if (rating != null && rating >= 1.0 && rating <= 5.0) {
             totalRating += rating;
             count++;
@@ -169,7 +179,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
       final fetchedEmail = user.email ?? 'N/A';
       final String derivedName = _displayNameFromEmail(fetchedEmail);
       final fetchedName = data?['name'] ?? derivedName; 
-      final fetchedDept = data?['department'] ?? 'Bahagian Strategi dan Transformasi & ICT';
+      
+      // UPDATED: fetch using 'departmentName', 'noStaff', and 'jawatan' from Firestore
+      final fetchedDept = data?['departmentName'] ?? 'N/A';
+      final fetchedNoStaff = data?['noStaff'] ?? 'N/A';
+      final fetchedJawatan = data?['jawatan'] ?? 'N/A';
       
       // Fetch user role
       final fetchedRole = data?['role']; 
@@ -191,6 +205,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
       setState(() {
         _userName = fetchedName;
         _userDepartment = fetchedDept;
+        _noStaff = fetchedNoStaff;
+        _jawatan = fetchedJawatan;
         _userEmail = fetchedEmail;
         _userPhoneNumber = data?['phoneNumber']; 
         _userLicenseBase64 = data?['licenseImageBase64']; 
@@ -205,6 +221,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
       // Update controllers for display
       _nameController.text = _userName;
       _departmentController.text = _userDepartment;
+      _noStaffController.text = _noStaff ?? '';
+      _jawatanController.text = _jawatan ?? '';
       _emailController.text = _userEmail;
       _phoneController.text = _userPhoneNumber ?? ''; 
       
@@ -910,7 +928,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           ),
                           const Divider(height: 25),
 
-                          // Removed: Name (Read-only)
+                          // ADDED: Staff No (Read-only as it is administrative)
+                          _buildInfoField(controller: _noStaffController, label: 'Staff No.', isEditable: false),
+
+                          // ADDED: Position / Jawatan (Read-only as it is administrative)
+                          _buildInfoField(controller: _jawatanController, label: 'Position (Jawatan)', isEditable: false),
 
                           // Department (Read-only)
                           _buildInfoField(controller: _departmentController, label: 'Department', isEditable: false),

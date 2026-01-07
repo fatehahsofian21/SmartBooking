@@ -595,7 +595,7 @@ class _DriTripPageState extends State<DriTripPage> {
           nextStage = TripStage.arrivedAtPickup;
           _currentDriverStatusText = isReturnTrip ? 'Arrived at Return Pickup.' : 'Arrived at First Pickup.';
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Status updated to: ${_currentDriverStatusText}')),
+            SnackBar(content: Text('Status updated to: $_currentDriverStatusText')),
           );
           break;
         

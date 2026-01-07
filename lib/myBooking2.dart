@@ -1145,7 +1145,7 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
     }
     // NEW: Show View/Update button if already submitted and status is complete (matching image)
     else if ((statusText == 'COMPLETE' || statusText == 'COMPLETED') && alreadySubmitted) {
-        final type = status!.hasComplaint ? 'COMPLAINT' : 'FEEDBACK';
+        final type = status.hasComplaint ? 'COMPLAINT' : 'FEEDBACK';
         return SizedBox(
             width: double.infinity,
             child: ElevatedButton.icon(

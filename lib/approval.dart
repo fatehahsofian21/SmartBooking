@@ -1,5 +1,3 @@
-// approval.dart
-
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart'; 
 import 'package:intl/intl.dart';
@@ -52,11 +50,127 @@ class _ApprovalPageState extends State<ApprovalPage> {
         break;
     }
   }
+  
+  // New method for the key pickup note and approval
+  Future<void> _approveBookingWithNote({
+    required String userId,
+    required String docId,
+    required Map<String, dynamic> bookingData,
+  }) async {
+    final TextEditingController noteController = TextEditingController();
+    
+    // 1. Get the user's email for notification
+    // ASSUMPTION: 'userEmail' is stored in the booking document. 
+    final String userEmail = bookingData['userEmail'] ?? 'User email not found'; 
+    
+    // Show the dialog
+    return showDialog<void>(
+      context: context,
+      barrierDismissible: false, 
+      builder: (BuildContext dialogContext) {
+        return AlertDialog(
+          title: const Text('Approve Booking (User Pickup)'),
+          content: SingleChildScrollView(
+            child: ListBody(
+              children: <Widget>[
+                const Text(
+                  'Enter the key pickup location and time. This note will be sent to the user via email.',
+                  style: TextStyle(fontSize: 14),
+                ),
+                const SizedBox(height: 16),
+                TextField(
+                  controller: noteController,
+                  decoration: const InputDecoration(
+                    labelText: 'Key Pickup Note',
+                    hintText: 'e.g., Pickup key at Security Counter, Level 1 at 9:00 AM',
+                    border: OutlineInputBorder(),
+                  ),
+                  maxLines: 3,
+                ),
+              ],
+            ),
+          ),
+          actions: <Widget>[
+            TextButton(
+              child: const Text('Cancel'),
+              onPressed: () {
+                Navigator.of(dialogContext).pop();
+              },
+            ),
+            TextButton(
+              onPressed: () async {
+                if (userId == 'MISSING_USER_ID') {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Error: User ID is missing in booking data.')),
+                  );
+                  Navigator.of(dialogContext).pop();
+                  return;
+                }
+
+                if (noteController.text.trim().isEmpty) {
+                   ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Pickup note is required for this type of approval.')),
+                  );
+                  return;
+                }
+
+                // 1. Update Firestore
+                await FirebaseFirestore.instance
+                    // Path: users/{userId}/bookings/{docId}
+                    .collection('users')
+                    .doc(userId)
+                    .collection('bookings')
+                    .doc(docId)
+                    .update({
+                      'status': 'Approved',
+                      'keyPickupNote': noteController.text.trim(), // The new field
+                      'driverRequired': false, // Explicitly set no driver
+                      'approvalTimestamp': FieldValue.serverTimestamp(),
+                    }).then((_) {
+                      // 2. Trigger Email (Simulated/Placeholder)
+                      _sendApprovalEmail(
+                        toEmail: userEmail,
+                        bookingDetails: {...bookingData, 'keyPickupNote': noteController.text.trim()},
+                      );
+
+                      // Close the dialog and show success
+                      Navigator.of(dialogContext).pop(); 
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('Booking approved and key pickup note sent!')),
+                      );
+                    }).catchError((error) {
+                      // Handle errors
+                      Navigator.of(dialogContext).pop(); 
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text('Failed to approve booking: $error')),
+                      );
+                    });
+              },
+              child: const Text('Approve', style: TextStyle(color: kApprovedColor, fontWeight: FontWeight.bold)),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  // PLACEHOLDER: Function to trigger email sending
+  // CRITICAL: This is a placeholder. The actual email must be sent via a 
+  // secure server-side component (Firebase Cloud Functions). See Part 2.
+  void _sendApprovalEmail({
+    required String toEmail,
+    required Map<String, dynamic> bookingDetails,
+  }) {
+    // In a real application, the Firestore update in _approveBookingWithNote
+    // would trigger a background Cloud Function that handles this securely.
+    debugPrint('--- [EMAIL SIMULATION] Preparing to send email to $toEmail ---');
+    debugPrint('Key Pickup Note: ${bookingDetails['keyPickupNote']}');
+    debugPrint('Booking ID: ${bookingDetails['docId']}');
+  }
 
   @override
   Widget build(BuildContext context) {
     // 1. QUERY: Get ALL 'Pending' bookings across ALL users using collectionGroup
-    // This allows fetching pending bookings regardless of which user subcollection they reside in.
     final Query pendingQuery = FirebaseFirestore.instance
         .collectionGroup('bookings')
         .where('status', isEqualTo: 'Pending');
@@ -152,8 +266,23 @@ class _ApprovalPageState extends State<ApprovalPage> {
                           final doc = docs[index];
                           final data = doc.data() as Map<String, dynamic>;
                           data['docId'] = doc.id; 
-                          // The `userId` is available in `data` implicitly
-                          return _BookingApprovalCard(booking: data);
+                          
+                          // CRITICAL: Extract userId from the collection group path
+                          // The path is 'users/{userId}/bookings/{docId}'
+                          final String? userId = doc.reference.parent.parent?.id;
+
+                          // Pass the approval callback
+                          return _BookingApprovalCard(
+                            booking: data,
+                            onApproveWithoutDriver: (bookingData) {
+                               // Pass all required details to the approval function
+                              _approveBookingWithNote(
+                                userId: userId ?? 'MISSING_USER_ID', 
+                                docId: data['docId'],
+                                bookingData: bookingData,
+                              );
+                            },
+                          );
                         },
                       ),
               ),
@@ -186,14 +315,10 @@ class _ApprovalPageState extends State<ApprovalPage> {
   }
 }
 
-// --- WIDGETS: _ApprovedWeeklyCard, _StatCard, _BookingApprovalCard (remain unchanged) ---
-// ... (The rest of the code in approval.dart remains the same)
-// I omit the rest for brevity, but they should be included in your file.
-
-// --- WIDGET: Weekly Approved Card ---
+// --- WIDGET: Weekly Approved Card (Unchanged) ---
 class _ApprovedWeeklyCard extends StatelessWidget {
   const _ApprovedWeeklyCard();
-// ... (implementation) ...
+  // ... (implementation) ...
   @override
   Widget build(BuildContext context) {
     // FIX: Added "APPROVED" to the list to match your Firestore data
@@ -261,7 +386,8 @@ class _ApprovedWeeklyCard extends StatelessWidget {
   }
 }
 
-// --- WIDGET: Stat Card UI ---
+
+// --- WIDGET: Stat Card UI (Unchanged) ---
 class _StatCard extends StatelessWidget {
   final int count;
   final String label;
@@ -305,10 +431,16 @@ class _StatCard extends StatelessWidget {
   }
 }
 
-// --- WIDGET: Approval Card Details ---
+// --- WIDGET: Approval Card Details (MODIFIED) ---
 class _BookingApprovalCard extends StatelessWidget {
   final Map<String, dynamic> booking;
-  const _BookingApprovalCard({required this.booking});
+  // NEW: Callback function to trigger the dialog/logic in the State widget
+  final void Function(Map<String, dynamic> bookingData) onApproveWithoutDriver; // MODIFIED FUNCTION SIGNATURE
+
+  const _BookingApprovalCard({
+    required this.booking, 
+    required this.onApproveWithoutDriver // NEW REQUIRED FIELD
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -461,32 +593,60 @@ class _BookingApprovalCard extends StatelessWidget {
 
             const SizedBox(height: 16),
             
-            // --- ACTION BUTTON ---
-            SizedBox(
-              width: double.infinity, 
-              child: ElevatedButton(
-                onPressed: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (context) =>
-                          AppBookingDetailPage(bookingDetails: booking),
+            // --- ACTION BUTTONS (MODIFIED TO ROW) ---
+            Row(
+              children: [
+                // 1. View Details (Existing)
+                Expanded(
+                  child: ElevatedButton(
+                    onPressed: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (context) =>
+                              AppBookingDetailPage(bookingDetails: booking),
+                        ),
+                      );
+                    },
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: kPrimaryColor,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8)),
+                      elevation: 0,
                     ),
-                  );
-                },
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: kPrimaryColor,
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8)),
-                  elevation: 0,
+                    child: const Text(
+                      'View Details',
+                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                    ),
+                  ),
                 ),
-                child: const Text(
-                  'View Details',
-                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                
+                const SizedBox(width: 10), // Separator
+
+                // 2. Approve (No Driver) (New)
+                Expanded(
+                  child: ElevatedButton(
+                    onPressed: () {
+                      // Trigger the approval dialog with note
+                      onApproveWithoutDriver(booking);
+                    },
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: kApprovedColor, // Use the Approved Color
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8)),
+                      elevation: 0,
+                    ),
+                    child: const Text(
+                      'Approve (No Driver)',
+                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                    ),
+                  ),
                 ),
-              ),
+              ],
             ),
           ],
         ),

@@ -60,6 +60,11 @@ dependencies:
   flutter_launcher_icons: ^0.14.4
   mailer: ^6.6.0
   pdf: ^3.11.3
+  bcrypt: ^1.2.0
+  firebase_app_check: ^0.3.2+10
+  firebase: ^9.0.3
+  database: ^0.4.0
+  firebase_database: ^11.3.10
   # Removed flutter_launcher_icons from here 
   # ==============================================================================
 
@@ -105,7 +110,12 @@ flutter:
     - assets/van1.jpg
     - assets/van2.jpg
     - assets/bus.jpg
-    - assets/logo.png  # ⭐️ ADDED: Registration for the logo file ⭐️
+    - assets/logo.png  
+    - assets/json/department.json  
+    - assets/json/role_user.json    
+    - assets/json/roles.json        
+    - assets/json/test.json 
+    - assets/json/database.json 
 
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/to/resolution-aware-images
