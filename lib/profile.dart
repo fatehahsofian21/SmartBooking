@@ -37,6 +37,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   // --- ADDED FIELDS ---
   String? _noStaff;
   String? _jawatan;
+  String? _staffDocId; // ⭐️ Store the Document ID (Staff No) for future updates
 
   // State for Driver Role and Rating
   String? _userRole; 
@@ -102,8 +103,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
   // ⭐️ NEW FUNCTION: Fetch and Calculate Driver Rating ⭐️
   Future<void> _fetchDriverRating() async {
     final user = FirebaseAuth.instance.currentUser;
-    if (user == null || _userRole != 'driver') {
-      return; // Only fetch rating for drivers
+    // Check if staffDocId exists
+    if (user == null || _userRole != 'driver' || _staffDocId == null) {
+      return; 
     }
 
     try {
@@ -135,8 +137,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
         newAverage = totalRating / count;
       }
       
-      // 3. Update the Firestore user document with the new aggregate data
-      await FirebaseFirestore.instance.collection('user').doc(user.uid).set(
+      // 3. Update the Firestore user document using the Staff Doc ID (e.g. "INTERN")
+      await FirebaseFirestore.instance.collection('user').doc(_staffDocId).set(
         {
           'averageRating': newAverage,
           'totalReviews': count,
@@ -154,7 +156,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
     } catch (e) {
       print('Error fetching driver rating: $e');
-      // If error occurs, keep the default 5.0 rating (or previously fetched rating)
     }
   }
 
@@ -173,34 +174,49 @@ class _ProfileScreenState extends State<ProfileScreen> {
     });
 
     try {
-      final userDoc = await FirebaseFirestore.instance.collection('user').doc(user.uid).get();
+      // ⭐️ FIX: Since Document ID is now the Staff No, we query by the 'uid' field to find the correct document
+      final querySnapshot = await FirebaseFirestore.instance
+          .collection('user')
+          .where('uid', isEqualTo: user.uid)
+          .limit(1)
+          .get();
+
+      if (querySnapshot.docs.isEmpty) {
+        setState(() {
+          _userName = 'Profile Not Found';
+          _isLoading = false;
+        });
+        return;
+      }
+
+      final userDoc = querySnapshot.docs.first;
+      _staffDocId = userDoc.id; // This will be "INTERN" based on your screenshot
       final data = userDoc.data();
 
       final fetchedEmail = user.email ?? 'N/A';
       final String derivedName = _displayNameFromEmail(fetchedEmail);
-      final fetchedName = data?['name'] ?? derivedName; 
+      final fetchedName = data['name'] ?? derivedName; 
       
-      // UPDATED: fetch using 'departmentName', 'noStaff', and 'jawatan' from Firestore
-      final fetchedDept = data?['departmentName'] ?? 'N/A';
-      final fetchedNoStaff = data?['noStaff'] ?? 'N/A';
-      final fetchedJawatan = data?['jawatan'] ?? 'N/A';
+      // fetch using fields from your screenshot
+      final fetchedDept = data['departmentName'] ?? 'N/A';
+      final fetchedNoStaff = data['noStaff'] ?? 'N/A';
+      final fetchedJawatan = data['jawatan'] ?? 'N/A';
       
       // Fetch user role
-      final fetchedRole = data?['role']; 
+      final fetchedRole = data['role']; 
 
       // Fetch license data
-      final Timestamp? expiryTimestamp = data?['licenseExpiryDate'];
+      final Timestamp? expiryTimestamp = data['licenseExpiryDate'];
       final DateTime? fetchedExpiryDate = expiryTimestamp?.toDate();
-      final String? fetchedLicenseName = data?['licenseFileName'];
+      final String? fetchedLicenseName = data['licenseFileName'];
 
-      // Fetch driver rating data from user document (will be overwritten if _fetchDriverRating runs)
-      final double fetchedAverageRating = (data?['averageRating'] is num) 
-          ? data!['averageRating'].toDouble() 
-          : 5.0; // Default to 5.0 locally if not found
-      final int fetchedTotalReviews = (data?['totalReviews'] is num) 
-          ? data!['totalReviews'].toInt() 
+      // Fetch driver rating data
+      final double fetchedAverageRating = (data['averageRating'] is num) 
+          ? data['averageRating'].toDouble() 
+          : 5.0; 
+      final int fetchedTotalReviews = (data['totalReviews'] is num) 
+          ? data['totalReviews'].toInt() 
           : 0;
-
 
       setState(() {
         _userName = fetchedName;
@@ -208,11 +224,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
         _noStaff = fetchedNoStaff;
         _jawatan = fetchedJawatan;
         _userEmail = fetchedEmail;
-        _userPhoneNumber = data?['phoneNumber']; 
-        _userLicenseBase64 = data?['licenseImageBase64']; 
+        _userPhoneNumber = data['phoneNumber']?.toString(); // Handle number or string
+        _userLicenseBase64 = data['licenseImageBase64']; 
         _licenseExpiryDate = fetchedExpiryDate; 
         _licenseFileName = fetchedLicenseName;
-        // NEW STATE UPDATES
         _userRole = fetchedRole; 
         _driverAverageRating = fetchedAverageRating;
         _totalReviews = fetchedTotalReviews;
@@ -238,7 +253,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
     } catch (e) {
       print('Error fetching user data: $e');
-      // ignore: use_build_context_synchronously
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Failed to load profile data.')),
       );
@@ -290,14 +304,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
           _licenseFileName = fileName;
         });
 
-        // ignore: use_build_context_synchronously
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('$fileName selected. Press "Update Profile" to save.')),
         );
       }
     } catch (e) {
       print('Error picking/encoding file: $e');
-      // ignore: use_build_context_synchronously
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Failed to process file.')),
       );
@@ -359,19 +371,17 @@ class _ProfileScreenState extends State<ProfileScreen> {
               maxHeight: MediaQuery.of(context).size.height * 0.75, 
               maxWidth: MediaQuery.of(context).size.width * 0.9,
             ),
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16), // Padding adjusted for header
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16), 
             child: Column(
               mainAxisSize: MainAxisSize.min, 
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Header (Title and Close Button) - Using Row/Spacer for proper alignment
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    // Title
                     Flexible(
                       child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 12.0), // Adds vertical padding around the title
+                        padding: const EdgeInsets.symmetric(vertical: 12.0),
                         child: Text(
                           title,
                           style: const TextStyle(color: Colors.black87, fontSize: 16, fontWeight: FontWeight.bold),
@@ -379,7 +389,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         ),
                       ),
                     ),
-                    // Close Button
                     IconButton(
                       icon: const Icon(Icons.close, color: Colors.black, size: 24),
                       onPressed: () => Navigator.of(context).pop(),
@@ -387,10 +396,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     ),
                   ],
                 ),
-                const Divider(height: 1, thickness: 1), // Separator line for a cleaner look
+                const Divider(height: 1, thickness: 1), 
                 const SizedBox(height: 16),
                 
-                // Image/InteractiveViewer (takes remaining space)
                 Flexible( 
                   child: Center(
                     child: InteractiveViewer(
@@ -415,13 +423,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
 
-  // NEW: Function to display non-image file info
   void _showFileView(String fileName) {
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('File Information'),
-        content: Text('File Name: $fileName\n\nThis is a non-image file type. The file is saved as a base64 string. Viewing the content would require a dedicated viewer for the specific format (e.g., PDF viewer).'),
+        content: Text('File Name: $fileName\n\nThis is a non-image file type. The file is saved as a base64 string.'),
         actions: <Widget>[
           TextButton(
             onPressed: () => Navigator.of(context).pop(),
@@ -435,14 +442,15 @@ class _ProfileScreenState extends State<ProfileScreen> {
   // NEW: Function to delete the license image/file
   void _deleteLicenseImage() async {
     final user = FirebaseAuth.instance.currentUser;
-    if (user == null || _userLicenseBase64 == null) return;
+    // ⭐️ Check for staffDocId
+    if (user == null || _userLicenseBase64 == null || _staffDocId == null) return;
 
     // Show confirmation dialog
     bool confirm = await showDialog(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Confirm Deletion'),
-        content: const Text('Are you sure you want to delete the uploaded license file? This action will remove it permanently from your profile.'),
+        content: const Text('Are you sure you want to delete the uploaded license file?'),
         actions: <Widget>[
           TextButton(
             onPressed: () => Navigator.of(context).pop(false),
@@ -462,11 +470,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
     setState(() { _isLoading = true; });
 
     try {
-      // Delete fields from Firestore
-      await FirebaseFirestore.instance.collection('user').doc(user.uid).update({
+      // ⭐️ Delete fields from Firestore using Staff Doc ID
+      await FirebaseFirestore.instance.collection('user').doc(_staffDocId).update({
         'licenseImageBase64': FieldValue.delete(),
         'licenseFileName': FieldValue.delete(),
-        'licenseExpiryDate': FieldValue.delete(), // Also delete the expiry date
+        'licenseExpiryDate': FieldValue.delete(), 
       });
 
       // Clear local state
@@ -474,10 +482,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
         _userLicenseBase64 = null;
         _licenseFileName = null;
         _licenseExpiryDate = null;
-        _licenseExpiryController.text = ''; // Clear controller too
+        _licenseExpiryController.text = '';
       });
 
-      // ignore: use_build_context_synchronously
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('License file deleted successfully.'), 
@@ -486,7 +493,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
       );
     } catch (e) {
       print('Error deleting license file: $e');
-      // ignore: use_build_context_synchronously
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Failed to delete license file.'),
@@ -499,12 +505,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
 
-  // FIX APPLIED HERE: Logic for updating the profile fields in Firestore is modified.
-  // License/Expiry date is only required and saved if a license file is attached.
   void _updateProfile() async {
     final user = FirebaseAuth.instance.currentUser;
-    // Check if user is logged in AND phone number is valid
-    if (user == null || !_formKey.currentState!.validate()) {
+    // ⭐️ Check if user is logged in, form is valid, and we have the Staff Doc ID
+    if (user == null || _staffDocId == null || !_formKey.currentState!.validate()) {
       return;
     }
 
@@ -515,21 +519,21 @@ class _ProfileScreenState extends State<ProfileScreen> {
     final newPhoneNumber = _phoneController.text.trim();
     
     try {
-      // 1. Base update data: Phone Number (guaranteed valid by formKey)
+      // 1. Base update data: Phone Number
       Map<String, dynamic> updateData = {
         'phoneNumber': newPhoneNumber,
+        'lastSync': FieldValue.serverTimestamp(), // Update the lastSync field
       };
 
       // 2. Conditional License Update Logic:
       bool licenseAttached = _userLicenseBase64 != null;
       
       if (licenseAttached) {
-        // If a file is attached (new or existing), a valid expiry date is mandatory.
         if (_licenseExpiryDate == null) {
             if (mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
                     const SnackBar(
-                        content: Text('A license file is attached. Please select the expiry date to save the license.'),
+                        content: Text('Please select the expiry date to save the license.'),
                         backgroundColor: Colors.red,
                     ),
                 );
@@ -538,12 +542,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
             return;
         }
 
-        // Check if the expiry date is in the past (before today's startOfDay)
         if (_licenseExpiryDate!.isBefore(DateTime.now().startOfDay)) {
             if (mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
                     const SnackBar(
-                        content: Text('License date is expired. Cannot save license data.'),
+                        content: Text('License date is expired. Cannot save.'),
                         backgroundColor: Colors.red,
                     ),
                 );
@@ -552,27 +555,22 @@ class _ProfileScreenState extends State<ProfileScreen> {
             return; 
         }
 
-        // Both file and valid date are present: Save all license fields.
         updateData['licenseImageBase64'] = _userLicenseBase64;
         updateData['licenseFileName'] = _licenseFileName;
         updateData['licenseExpiryDate'] = Timestamp.fromDate(_licenseExpiryDate!);
 
       }
-      // If licenseAttached is false, only 'phoneNumber' is in updateData, 
-      // which allows saving the phone number only.
       
-      // Save data to Firestore (SetOptions(merge: true) is key)
-      await FirebaseFirestore.instance.collection('user').doc(user.uid).set(
+      // ⭐️ Save data to Firestore using the Staff Doc ID (e.g. "INTERN")
+      await FirebaseFirestore.instance.collection('user').doc(_staffDocId).set(
         updateData, 
         SetOptions(merge: true)
       );
       
-      // RE-FETCH RATING: Since an update occurred, ensure the rating calculation is run again for local state consistency.
       if (_userRole == 'driver') {
         await _fetchDriverRating(); 
       }
 
-      // Show success message
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
@@ -584,11 +582,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
     } catch (e) {
       print('Error updating profile: $e');
-      // Show error message
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
-                content: Text('Failed to update profile. Check console for details.'),
+                content: Text('Failed to update profile.'),
                 backgroundColor: Colors.red,
             ),
         );
@@ -602,7 +599,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
     }
   }
   
-  // Helper Widget for information rows (UNCHANGED)
   Widget _buildInfoField({
     required TextEditingController controller,
     required String label,
@@ -637,12 +633,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
     );
   }
 
-  /// Date Picker Logic for Expiry Date
   Future<void> _selectExpiryDate(BuildContext context) async {
     final DateTime? pickedDate = await showDatePicker(
       context: context,
       initialDate: _licenseExpiryDate ?? DateTime.now().add(const Duration(days: 365)),
-      // Allows selecting past dates
       firstDate: DateTime.now().subtract(const Duration(days: 365 * 20)), 
       lastDate: DateTime.now().add(const Duration(days: 365 * 10)), 
       builder: (context, child) {
@@ -668,7 +662,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
 
-  /// Widget to display and manage the license image/file
   Widget _buildLicenseUploadField() {
     bool isImage = (_licenseFileName ?? '').toLowerCase().endsWith('.jpg') || 
                    (_licenseFileName ?? '').toLowerCase().endsWith('.jpeg') || 
@@ -683,12 +676,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
         ),
         const Divider(height: 25),
         
-        // Display Image/File Placeholder (with GestureDetector and Delete Button)
         Center(
           child: Stack(
             alignment: Alignment.topRight,
             children: [
-              GestureDetector( // <--- Added GestureDetector for click-to-view
+              GestureDetector( 
                 onTap: _userLicenseBase64 != null
                     ? () {
                         if (isImage) {
@@ -696,7 +688,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
                             final bytes = base64Decode(_userLicenseBase64!);
                             _showImageEnlarged(bytes, _licenseFileName ?? 'License Image');
                           } catch (e) {
-                            print('Error decoding image for view: $e');
                             ScaffoldMessenger.of(context).showSnackBar(
                               const SnackBar(content: Text('Failed to view image.')),
                             );
@@ -721,8 +712,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
                               child: Image.memory(
                                 base64Decode(_userLicenseBase64!),
                                 fit: BoxFit.cover,
-                                errorBuilder: (context, error, stackTrace) => 
-                                    const Center(child: Text('Image Load Error')),
                               ),
                             )
                           : Center(
@@ -736,28 +725,26 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                     textAlign: TextAlign.center,
                                     style: const TextStyle(color: kPrimaryColor, fontWeight: FontWeight.bold),
                                   ),
-                                  const Text('File saved as Base64 string.'),
-                                  const Text('Tap to view file info.', style: TextStyle(fontSize: 12, color: Colors.grey)), // Added hint
+                                  const Text('File uploaded.', style: TextStyle(fontSize: 12, color: Colors.grey)), 
                                 ],
                               ),
                             )
                         )
                       : Center(
                           child: Text(
-                            'No License File Uploaded (Optional)', // Added optional hint
+                            'No License File Uploaded',
                             style: TextStyle(color: Colors.grey.shade500),
                           ),
                         ),
                 ),
               ),
-              // Delete Button (appears only if a license is uploaded)
               if (_userLicenseBase64 != null)
                 Positioned(
                   top: 5,
                   right: 5,
                   child: IconButton(
                     icon: const Icon(Icons.delete_forever, color: Colors.red, size: 30),
-                    onPressed: _isLoading ? null : _deleteLicenseImage, // Call the delete function
+                    onPressed: _isLoading ? null : _deleteLicenseImage, 
                     tooltip: 'Delete License File',
                     style: IconButton.styleFrom(
                       backgroundColor: Colors.white.withOpacity(0.8),
@@ -769,7 +756,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
           ),
         ),
 
-        // Upload Button
         SizedBox(
           width: double.infinity,
           child: OutlinedButton.icon(
@@ -792,35 +778,26 @@ class _ProfileScreenState extends State<ProfileScreen> {
     );
   }
 
-  // ⭐️ MODIFIED: Widget to display the Driver's Accumulated Rating (Stars + Numeric) ⭐️
   Widget _buildDriverRating() {
-    // Only show this section if the user role is 'driver'
     if (_userRole != 'driver') {
       return const SizedBox.shrink();
     }
     
-    // Function to build the row of stars
     Widget buildStarRating() {
       final int maxStars = 5;
       final double rating = _driverAverageRating;
       final List<Widget> stars = [];
       
-      // Calculate full stars
       int fullStars = rating.floor();
-      // Check for half star (if decimal is 0.25 to 0.74, show half star)
       bool hasHalfStar = (rating - fullStars) >= 0.25 && (rating - fullStars) < 0.75;
-      // Calculate empty stars
       int emptyStars = maxStars - fullStars - (hasHalfStar ? 1 : 0);
       
-      // Add full stars
       for (int i = 0; i < fullStars; i++) {
         stars.add(const Icon(Icons.star, color: Colors.amber, size: 30));
       }
-      // Add half star
       if (hasHalfStar) {
         stars.add(const Icon(Icons.star_half, color: Colors.amber, size: 30));
       }
-      // Add empty stars
       for (int i = 0; i < emptyStars; i++) {
         stars.add(Icon(Icons.star_border, color: Colors.amber.shade200, size: 30));
       }
@@ -838,7 +815,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
               children: [
                 buildStarRating(),
                 const SizedBox(width: 8),
-                // ⭐️ FIX APPLIED HERE: Display numeric rating (e.g., (5.0)) ⭐️
                 Text(
                   '(${_driverAverageRating.toStringAsFixed(1)})',
                   style: const TextStyle(
@@ -858,15 +834,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   @override
   Widget build(BuildContext context) {
-    // Determine the name to display in the header
     String headerDisplayName;
     if (_userName == 'Loading...') {
-      // If loading, show the generic 'User' or 'Driver' depending on fetched role/state
       headerDisplayName = (_userRole != null) 
-          ? _userRole!.substring(0, 1).toUpperCase() + _userRole!.substring(1) // Capitalize role
-          : 'User'; // Fallback
+          ? _userRole!.substring(0, 1).toUpperCase() + _userRole!.substring(1) 
+          : 'User'; 
     } else {
-      // If name is fetched, just show the name.
       headerDisplayName = _userName;
     }
 
@@ -878,37 +851,32 @@ class _ProfileScreenState extends State<ProfileScreen> {
         backgroundColor: kPrimaryColor,
         iconTheme: const IconThemeData(color: Colors.white),
       ),
-      body: _isLoading
+      body: _isLoading && _userName == 'Loading...'
           ? const Center(child: CircularProgressIndicator(color: kPrimaryColor))
           : SingleChildScrollView(
               padding: const EdgeInsets.all(16.0),
               child: Column(
                 children: [
-                  // Profile Header Area (UPDATED: Name only)
                   Center(
                     child: Column(
                       children: [
                         const CircleAvatar(
                           radius: 50,
                           backgroundColor: Colors.white,
-                          backgroundImage: AssetImage('assets/profile.png'), // <<< PROFILE IMAGE
+                          backgroundImage: AssetImage('assets/profile.png'), 
                         ),
-                        const SizedBox(height: 5), // REDUCED SPACE
+                        const SizedBox(height: 5), 
                         Text(
-                          // Display Name only (no role in parentheses)
                           headerDisplayName,
                           style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: Colors.black87),
                         ),
-                        const SizedBox(height: 5), // REDUCED SPACE (Spacing before the rating)
+                        const SizedBox(height: 5), 
                       ],
                     ),
                   ),
-                  // END Profile Header Area
                   
-                  // Driver Rating Widget (Now just stars)
-                  _buildDriverRating(), // This widget itself has a bottom padding of 20.0
+                  _buildDriverRating(), 
 
-                  // Profile Form
                   Form(
                     key: _formKey,
                     child: Container(
@@ -916,7 +884,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       decoration: BoxDecoration(
                         color: Colors.white,
                         borderRadius: BorderRadius.circular(15),
-                        // FIX: Corrected typo from boxBoxShadow to boxShadow
                         boxShadow: [BoxShadow(color: Colors.grey.withOpacity(0.2), blurRadius: 10, offset: const Offset(0, 4))],
                       ),
                       child: Column(
@@ -928,19 +895,14 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           ),
                           const Divider(height: 25),
 
-                          // ADDED: Staff No (Read-only as it is administrative)
                           _buildInfoField(controller: _noStaffController, label: 'Staff No.', isEditable: false),
 
-                          // ADDED: Position / Jawatan (Read-only as it is administrative)
                           _buildInfoField(controller: _jawatanController, label: 'Position (Jawatan)', isEditable: false),
 
-                          // Department (Read-only)
                           _buildInfoField(controller: _departmentController, label: 'Department', isEditable: false),
 
-                          // Email (Read-only)
                           _buildInfoField(controller: _emailController, label: 'Email', isEditable: false, keyboardType: TextInputType.emailAddress),
 
-                          // Phone Number (Editable)
                           _buildInfoField(
                             controller: _phoneController,
                             label: 'Phone Number ',
@@ -951,23 +913,20 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           
                           const SizedBox(height: 20),
                           
-                          // License Expiry Date (Editable with DatePicker)
                           _buildInfoField(
                             controller: _licenseExpiryController,
                             label: 'License Expiry Date',
                             isEditable: true,
-                            onTap: () => _selectExpiryDate(context), // Date Picker on tap
+                            onTap: () => _selectExpiryDate(context), 
                             validator: null, 
                           ),
 
                           const SizedBox(height: 20),
 
-                          // License Upload Field
                           _buildLicenseUploadField(),
                           
                           const SizedBox(height: 20),
 
-                          // Update Button
                           SizedBox(
                             width: double.infinity,
                             child: ElevatedButton.icon(
@@ -997,7 +956,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 }
 
-// Helper extension for clean date validation
 extension DateOnly on DateTime {
   DateTime get startOfDay => DateTime(year, month, day);
 }

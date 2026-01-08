@@ -4,10 +4,8 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:intl/intl.dart'; 
 
-// Import your new model
-
 import 'dashboard2.dart';
-import 'main.dart';
+import 'main.dart'; // This usually contains your LoginPage
 import 'profile.dart'; 
 import 'myBooking2.dart'; 
 
@@ -52,26 +50,32 @@ class _DashboardScreenState extends State<DashboardScreen> {
     _todayBookingsFuture = _fetchTodayBookings();
   }
 
-  // Fetch the user data (including the mapped department name) from Firestore
+  // ⭐️ FIXED: Fetch user data by querying the 'uid' field instead of doc(user.uid)
   Future<void> _loadUserProfile() async {
     final user = FirebaseAuth.instance.currentUser;
     if (user == null) return;
 
     try {
-      final doc = await FirebaseFirestore.instance.collection('user').doc(user.uid).get();
-      if (doc.exists) {
-        final data = doc.data() as Map<String, dynamic>;
+      final querySnapshot = await FirebaseFirestore.instance
+          .collection('user')
+          .where('uid', isEqualTo: user.uid)
+          .limit(1)
+          .get();
+
+      if (querySnapshot.docs.isNotEmpty) {
+        final data = querySnapshot.docs.first.data();
         
-        // Use the Department model to structure the data if needed
-        // but for display, we pull the mapped 'departmentName' string
         setState(() {
           _displayName = data['name'] ?? "User";
           
-          // 'departmentName' was mapped from dept_id during Login in main.dart
           String actualDeptName = data['departmentName'] ?? "PERKESO Staff";
           String jawatan = data['jawatan'] ?? "";
           
           _displayDept = "$actualDeptName\n($jawatan)";
+        });
+      } else {
+        setState(() {
+          _displayName = "User profile not found";
         });
       }
     } catch (e) {
@@ -86,6 +90,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     return null;
   }
 
+  // ⭐️ FIXED: First find the StaffNo Document ID, then fetch its subcollection 'bookings'
   Future<List<Booking>> _fetchTodayBookings() async {
     final user = FirebaseAuth.instance.currentUser;
     if (user == null) return [];
@@ -94,9 +99,22 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final String todayPrefix = DateFormat('yyyy-MM-dd').format(now);
 
     try {
+      // 1. Get the user's document using query
+      final userQuery = await FirebaseFirestore.instance
+          .collection('user')
+          .where('uid', isEqualTo: user.uid)
+          .limit(1)
+          .get();
+
+      if (userQuery.docs.isEmpty) return [];
+      
+      // 2. The document ID is the staff number (e.g., "INTERN")
+      final staffDocId = userQuery.docs.first.id;
+
+      // 3. Fetch bookings from that specific document's subcollection
       final snapshot = await FirebaseFirestore.instance
           .collection('user')
-          .doc(user.uid)
+          .doc(staffDocId)
           .collection('bookings')
           .where('status', isEqualTo: 'APPROVED')
           .get();
@@ -130,10 +148,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   void _navigateToDetails(Booking booking) {
-    // Assuming BookingDetailsPage is in one of your imported files (e.g., myBooking2.dart)
     Navigator.push(
       context,
-      // You might need to adjust the path/widget name here based on where BookingDetailsPage is defined
       MaterialPageRoute(builder: (context) => BookingDetailsPage(booking: booking.fullData)),
     );
   }

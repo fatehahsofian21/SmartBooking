@@ -16,6 +16,7 @@ import 'package:intl/intl.dart';
 
 // Fix Note: We need to import the target screen to navigate directly.
 import 'dashboard2.dart'; 
+import 'profile.dart'; // <--- Ensure this is imported for navigation
 
 // --- Brand Guideline Colors ---
 const Color kPrimaryColor = Color(0xFF007DC5);
@@ -307,22 +308,24 @@ class _VBookingPageState extends State<VBookingPage> {
   }
 
   // =========================================================================
-  // NEW: Profile Fetching Logic
+  // FIXED: Profile Fetching Logic (Using 'uid' field to find document)
   // =========================================================================
-
   Future<Map<String, dynamic>> _fetchUserProfile() async {
     final currentUserId = FirebaseAuth.instance.currentUser?.uid;
     if (currentUserId == null) {
       throw Exception('User not logged in or authenticated.');
     }
 
-    final docSnapshot = await FirebaseFirestore.instance
+    // Since the Document ID is a StaffNo, we query the 'user' collection
+    // to find the document where the 'uid' field matches the current login UID.
+    final querySnapshot = await FirebaseFirestore.instance
         .collection('user')
-        .doc(currentUserId)
+        .where('uid', isEqualTo: currentUserId)
+        .limit(1)
         .get();
 
-    if (docSnapshot.exists) {
-      return docSnapshot.data() ?? {};
+    if (querySnapshot.docs.isNotEmpty) {
+      return querySnapshot.docs.first.data();
     }
     return {};
   }
@@ -355,17 +358,19 @@ class _VBookingPageState extends State<VBookingPage> {
   }
 
   Future<void> _onBookingSubmitted() async {
-    final String currentUserId = FirebaseAuth.instance.currentUser?.uid ?? 'guest_user_id'; 
-    
-    // Re-show loading for the actual submission
+    // Show loading
     showDialog(
       context: context,
       barrierDismissible: false,
       builder: (ctx) => const Center(child: CircularProgressIndicator(color: kPrimaryColor)),
     );
 
-
     try {
+      // 1. Fetch user profile to get the Staff No and Name
+      final userProfile = await _fetchUserProfile();
+      final String staffNo = userProfile['noStaff'] ?? 'UnknownStaff';
+      final String fullName = userProfile['name'] ?? 'Unknown User';
+
       final bookingId = await _generateBookingId(_pickupDateTime!);
       final vehicle = _availableVehicles.firstWhere(
           (v) => (v['plate'] ?? '') == _selectedVehicleType,
@@ -374,7 +379,9 @@ class _VBookingPageState extends State<VBookingPage> {
 
       final bookingData = {
         'bookingId': bookingId,
-        'userId': currentUserId, 
+        'userId': FirebaseAuth.instance.currentUser?.uid, 
+        'userName': fullName, // FIXED: Added name of user
+        'staffNo': staffNo,    // FIXED: Added staff no in info
         'vehiclePlate': _selectedVehicleType,
         'vehicleModel': vehicle['model'],
         'vehicleType': vehicle['type'],
@@ -393,22 +400,22 @@ class _VBookingPageState extends State<VBookingPage> {
         'timestamp': FieldValue.serverTimestamp(),
       };
 
-      // 1. Save booking to user's personal booking history (Existing logic)
+      // 2. Save booking to user's side (FIXED: Use staffNo as Document ID instead of UID)
       await FirebaseFirestore.instance
           .collection('user') 
-          .doc(currentUserId) 
+          .doc(staffNo) 
           .collection('bookings') 
           .doc(bookingId) 
           .set(bookingData);
 
-      // 2. Save a copy to the approval_status collection for approval tracking (Requested fix)
+      // 3. Save a copy to the approval_status collection
       await FirebaseFirestore.instance
           .collection('approval_status') 
           .doc(bookingId) 
           .set(bookingData); 
           
       if (!mounted) return;
-      Navigator.of(context).pop(); // Pop the loading dialog successfully
+      Navigator.of(context).pop(); // Pop loading
 
       showDialog(
         context: context,
@@ -419,11 +426,7 @@ class _VBookingPageState extends State<VBookingPage> {
           actions: [
             TextButton(
               onPressed: () {
-                // FIX: Navigate using MaterialPageRoute to bypass missing routes table definition.
-                // 1. Pop the success dialog (ctx)
                 Navigator.of(ctx).pop(); 
-                
-                // 2. Navigate to Dashboard2Screen and clear the entire navigation stack (context)
                 Navigator.of(context).pushAndRemoveUntil(
                   MaterialPageRoute(builder: (_) => const Dashboard2Screen()), 
                   (route) => false,
@@ -436,15 +439,9 @@ class _VBookingPageState extends State<VBookingPage> {
       );
     } catch (e) {
         if (!mounted) return;
-        Navigator.of(context).pop(); // Pop the loading dialog on error
+        Navigator.of(context).pop(); 
         
         String errorMessage = e.toString();
-        if (errorMessage.contains('maximum size')) {
-          errorMessage = "The document is too large to save. Please try a smaller file.";
-        } else if (errorMessage.contains('authenticated')) {
-          errorMessage = "You must be logged in to submit a booking.";
-        }
-
         showDialog(
             context: context,
             builder: (ctx) => AlertDialog(
@@ -646,7 +643,7 @@ class _VBookingPageState extends State<VBookingPage> {
   }
 
   // =========================================================================
-  // FIX APPLIED: Modified _buildSubmitButton to use showDialog for profile check errors
+  // FIXED: Logic to check Phone (Always) and License (Conditional)
   // =========================================================================
   Widget _buildSubmitButton() {
     return SizedBox(
@@ -655,32 +652,14 @@ class _VBookingPageState extends State<VBookingPage> {
       child: ElevatedButton(
         style: ElevatedButton.styleFrom(backgroundColor: kPrimaryColor, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10.0))),
         onPressed: () async {
-          // --- Basic Field Validation (Kept existing checks) ---
-          if (_selectedVehicleType == null) {
-            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please select a vehicle')));
-            return;
-          }
-          if (_pickupDateTime == null || _returnDateTime == null) {
-            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please select dates')));
-            return;
-          }
-          if (_pickupCoords == null) { 
-             ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please select a Pick-Up Location')));
-            return;
-          }
-          if (_destinationCoords == null) { 
-             ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please select a Destination')));
-            return;
-          }
-          if (_purpose == null || _purpose!.trim().isEmpty) {
-            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please enter purpose')));
+          // --- Basic Field Validation ---
+          if (_selectedVehicleType == null || _pickupDateTime == null || _destinationCoords == null || _purpose == null || _purpose!.trim().isEmpty) {
+            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please fill all required fields')));
             return;
           }
           if (_pax > _effectiveMaxPax()) return;
 
-
-          // --- START Profile Requirement Validation (New Logic) ---
-          
+          // --- Profile Requirement Validation ---
           showDialog(
               context: context,
               barrierDismissible: false,
@@ -691,47 +670,53 @@ class _VBookingPageState extends State<VBookingPage> {
           try {
               userProfile = await _fetchUserProfile();
           } catch (e) {
-              if (mounted) Navigator.of(context).pop(); // Dismiss loading
-              // For cases where FirebaseAuth.currentUser is null
-              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Authentication error. Please log in again.'))); 
+              if (mounted) Navigator.of(context).pop(); 
+              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Authentication error.'))); 
               return;
           }
           
           final String? phoneNumber = userProfile['phoneNumber'] as String?;
-          // licenseImageBase64 is a long string, checking for key presence or non-empty string should be fine.
-          final String? licenseImageBase64 = userProfile['licenseImageBase64'] as String?;
+          final dynamic licenseExpiry = userProfile['licenseExpiry'];
+          final String? licensePhoto = userProfile['licensePhoto'];
           
-          bool validationFailed = false;
-          String errorMessage = '';
+          if (mounted) Navigator.of(context).pop(); // Dismiss loading
 
-          // 1. Check Phone Number (Required for ALL bookings)
-          if (phoneNumber == null || phoneNumber.isEmpty) {
-              errorMessage = 'Booking requires a phone number. Please complete your profile by updating your phone number.';
-              validationFailed = true;
+          List<String> missingItems = [];
+
+          // 1. Phone Number is ALWAYS required for every user
+          if (phoneNumber == null || phoneNumber.trim().isEmpty) {
+              missingItems.add("phone number");
           } 
           
-          // 2. Check License (Required ONLY if NO driver is required)
-          if (!validationFailed && !_requireDriver) {
-              if (licenseImageBase64 == null || licenseImageBase64.isEmpty) {
-                 errorMessage = 'Self-drive requires a valid image license. Please complete your profile by uploading your image license.';
-                 validationFailed = true;
+          // 2. License Info is ONLY required if 'Require Driver' is OFF (self-drive)
+          if (!_requireDriver) {
+              if (licenseExpiry == null || licensePhoto == null || licensePhoto.trim().isEmpty) {
+                 missingItems.add("license info (expiry & photo)");
               }
           }
 
-          if (mounted) Navigator.of(context).pop(); // Dismiss loading
+          if (missingItems.isNotEmpty) {
+              String errorMessage = 'Your ${missingItems.join(" and ")} is missing. Please complete your profile to proceed.';
 
-          if (validationFailed) {
-              // --- FIX APPLIED HERE: Show error as a dialog instead of a SnackBar ---
               showDialog(
                   context: context,
                   builder: (ctx) => AlertDialog(
-                      backgroundColor: Colors.red.shade100,
-                      title: const Text('Validation Required'),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15)),
+                      backgroundColor: Colors.red.shade50,
+                      title: const Text('Profile Incomplete', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.red)),
                       content: Text(errorMessage),
                       actions: [
                           TextButton(
                               onPressed: () => Navigator.of(ctx).pop(),
-                              child: const Text('OK', style: TextStyle(color: Colors.red)),
+                              child: const Text('Cancel', style: TextStyle(color: Colors.grey)),
+                          ),
+                          ElevatedButton(
+                              style: ElevatedButton.styleFrom(backgroundColor: kPrimaryColor),
+                              onPressed: () {
+                                  Navigator.of(ctx).pop(); 
+                                  Navigator.push(context, MaterialPageRoute(builder: (_) => const ProfileScreen()));
+                              },
+                              child: const Text('Go to Profile', style: TextStyle(color: Colors.white)),
                           ),
                       ],
                   ),
@@ -739,9 +724,7 @@ class _VBookingPageState extends State<VBookingPage> {
               return;
           }
           
-          // --- END Profile Requirement Validation ---
-
-          // Proceed to submission only if all checks pass
+          // Proceed to submission only if all profile checks pass
           _onBookingSubmitted();
         },
         child: const Text('Submit Booking', style: TextStyle(color: Colors.white, fontSize: 18.0, fontWeight: FontWeight.bold)),
@@ -749,7 +732,6 @@ class _VBookingPageState extends State<VBookingPage> {
     );
   }
 
-  // The rest of the helper methods remain the same...
   Widget _buildLocationField(String label, TextEditingController controller, {bool enabled = true}) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -891,7 +873,6 @@ class _VBookingPageState extends State<VBookingPage> {
   }
 }
 
-// MapPickerPage class remains exactly the same
 class MapPickerPage extends StatefulWidget {
   const MapPickerPage({super.key});
 

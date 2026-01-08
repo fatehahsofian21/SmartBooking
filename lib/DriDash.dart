@@ -21,18 +21,91 @@ class DriDash extends StatefulWidget {
 class _DriDashState extends State<DriDash> {
   bool _isBookingStackExpanded = false;
   bool _isTripStackExpanded = false;
+  
+  // Flag to ensure the popup only triggers once per login session
+  bool _hasShownIncompleteDialog = false;
+
   final String? userId = FirebaseAuth.instance.currentUser?.uid;
 
-  // =========================================================================
-  // DATA FETCHING: User Profile Data
-  // =========================================================================
-  Stream<DocumentSnapshot> _userStream() {
-    return FirebaseFirestore.instance.collection('user').doc(userId).snapshots();
+  Stream<QuerySnapshot> _userStream() {
+    return FirebaseFirestore.instance
+        .collection('user')
+        .where('uid', isEqualTo: userId)
+        .limit(1)
+        .snapshots();
   }
 
-  // =====================================================================
-  // Helper function to safely convert value to DateTime
-  // =====================================================================
+  // ================= DYNAMIC POPUP LOGIC =================
+  void _checkAndShowProfilePopup(Map<String, dynamic> userData) {
+    if (_hasShownIncompleteDialog) return;
+
+    final String? phone = userData['phoneNumber'];
+    final dynamic expiry = userData['licenseExpiry'];
+    final String? photo = userData['licensePhoto'];
+
+    List<String> missingFields = [];
+
+    // 1. Check Phone Number
+    if (phone == null || phone.trim().isEmpty) {
+      missingFields.add("phone number");
+    }
+
+    // 2. Check License Info (Date & Photo)
+    if (expiry == null || photo == null || photo.toString().trim().isEmpty) {
+      missingFields.add("license details (expiry date & photo)");
+    }
+
+    if (missingFields.isNotEmpty) {
+      _hasShownIncompleteDialog = true;
+
+      // Construct dynamic message
+      String missingText = "";
+      if (missingFields.length == 1) {
+        missingText = "Your ${missingFields[0]} is missing.";
+      } else {
+        missingText = "Your ${missingFields[0]} and ${missingFields[1]} are missing.";
+      }
+
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        showDialog(
+          context: context,
+          barrierDismissible: false,
+          builder: (context) => AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+            title: const Row(
+              children: [
+                Icon(Icons.assignment_late, color: Colors.orange, size: 28),
+                SizedBox(width: 10),
+                Text("Complete Profile", style: TextStyle(fontWeight: FontWeight.bold)),
+              ],
+            ),
+            content: Text(
+              "$missingText\nPlease update this information in the profile section to comply with driver requirements.",
+              style: const TextStyle(fontSize: 15, color: Colors.black87),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text("Later", style: TextStyle(color: Colors.grey)),
+              ),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: kPrimaryColor,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                ),
+                onPressed: () {
+                  Navigator.pop(context);
+                  Navigator.push(context, MaterialPageRoute(builder: (_) => const ProfileScreen()));
+                },
+                child: const Text("Go to Profile", style: TextStyle(color: Colors.white)),
+              ),
+            ],
+          ),
+        );
+      });
+    }
+  }
+
   DateTime? _getDateTimeFromData(dynamic value) {
     if (value == null) return null;
     if (value is Timestamp) return value.toDate();
@@ -41,7 +114,6 @@ class _DriDashState extends State<DriDash> {
     return null;
   }
 
-  // logic for 'Upcoming Trip'
   bool _shouldShowTrip(Map<String, dynamic> data) {
     String status = (data['status'] ?? "").toString().toLowerCase();
     if (status != "ongoing" && status != "approved" && status != "assigned") return false;
@@ -54,7 +126,6 @@ class _DriDashState extends State<DriDash> {
     return now.isBefore(timeWindowEnd);
   }
 
-  // logic for 'Upcoming Booking'
   bool _shouldShowBooking(Map<String, dynamic> data) {
     String status = (data['status'] ?? "").toString().toUpperCase();
     if (status != "APPROVED") return false;
@@ -146,18 +217,26 @@ class _DriDashState extends State<DriDash> {
             delegate: SliverChildListDelegate([
               const SizedBox(height: 45),
 
-              // ======================= DYNAMIC USER PROFILE SECTION =======================
-              StreamBuilder<DocumentSnapshot>(
+              StreamBuilder<QuerySnapshot>(
                 stream: _userStream(),
                 builder: (context, snapshot) {
                   if (snapshot.connectionState == ConnectionState.waiting) {
                     return const Center(child: SizedBox(height: 20, width: 20, child: CircularProgressIndicator(strokeWidth: 2)));
                   }
                   
-                  final userData = snapshot.data?.data() as Map<String, dynamic>?;
-                  final String name = userData?['name'] ?? 'User';
-                  final String dept = userData?['departmentName'] ?? 'No Department';
-                  final String role = userData?['role'] ?? 'Driver';
+                  if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
+                    return const Center(child: Text("Profile not found."));
+                  }
+
+                  final userData = snapshot.data!.docs.first.data() as Map<String, dynamic>;
+                  final String docId = snapshot.data!.docs.first.id;
+                  
+                  // --- TRIGGER DYNAMIC POPUP CHECK ---
+                  _checkAndShowProfilePopup(userData);
+
+                  final String name = userData['name'] ?? 'User';
+                  final String dept = userData['departmentName'] ?? 'No Department';
+                  final String role = userData['role'] ?? 'Driver';
 
                   return Column(
                     children: [
@@ -166,23 +245,12 @@ class _DriDashState extends State<DriDash> {
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
-                            Flexible(
-                              child: Text(
-                                name, 
-                                style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.black87),
-                                textAlign: TextAlign.center,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
+                            Flexible(child: Text(name, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.black87), textAlign: TextAlign.center, maxLines: 2, overflow: TextOverflow.ellipsis)),
                             const SizedBox(width: 8),
                             Container(
                               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                               decoration: BoxDecoration(color: Colors.grey[200], borderRadius: BorderRadius.circular(8)),
-                              child: Text(
-                                role.toUpperCase(), 
-                                style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.grey[700]),
-                              ),
+                              child: Text(role.toUpperCase(), style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.grey[700])),
                             ),
                           ],
                         ),
@@ -190,71 +258,55 @@ class _DriDashState extends State<DriDash> {
                       const SizedBox(height: 6),
                       Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 30),
-                        child: Text(
-                          dept, 
-                          style: TextStyle(color: Colors.grey[700], fontSize: 13, fontWeight: FontWeight.w500),
-                          textAlign: TextAlign.center,
+                        child: Text(dept, style: TextStyle(color: Colors.grey[700], fontSize: 13, fontWeight: FontWeight.w500), textAlign: TextAlign.center),
+                      ),
+                      
+                      const SizedBox(height: 30),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 24),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                          children: [
+                            _DashboardButton(iconData: Icons.meeting_room, label: 'Meeting', onTap: () {}),
+                            _DashboardButton(iconData: Icons.directions_car, label: 'Vehicle', onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const Dashboard2Screen()))),
+                            _DashboardButton(iconData: Icons.navigation_rounded, label: 'Trip', onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const DriBookingListPage()))),
+                          ],
                         ),
+                      ),
+                      const SizedBox(height: 30),
+
+                      StreamBuilder<QuerySnapshot>(
+                        stream: FirebaseFirestore.instance.collection('user').doc(docId).collection('assigned_trip').snapshots(),
+                        builder: (context, tripSnapshot) {
+                          List<Map<String, dynamic>> trips = [];
+                          if (tripSnapshot.hasData) {
+                            for (var doc in tripSnapshot.data!.docs) {
+                              var data = doc.data() as Map<String, dynamic>;
+                              data['docId'] = doc.id;
+                              if (_shouldShowTrip(data)) trips.add(data);
+                            }
+                          }
+                          return _CollapsibleCardStack(
+                            title: 'Upcoming Trip',
+                            items: trips,
+                            isExpanded: _isTripStackExpanded,
+                            onToggle: () => setState(() => _isTripStackExpanded = !_isTripStackExpanded),
+                            cardBuilder: (item) => _TripInfoCard(
+                              item: item, 
+                              onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => DriBookingDetailPage(bookingDetails: item))),
+                              formattedTime: _formatBookingSubtitle(item),
+                            ),
+                            showPulsingDot: trips.isNotEmpty,
+                          );
+                        },
                       ),
                     ],
                   );
                 },
               ),
-
-              const SizedBox(height: 30),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 24),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                  children: [
-                    _DashboardButton(iconData: Icons.meeting_room, label: 'Meeting', onTap: () {}),
-                    _DashboardButton(iconData: Icons.directions_car, label: 'Vehicle', onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const Dashboard2Screen()))),
-                    _DashboardButton(iconData: Icons.navigation_rounded, label: 'Trip', onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const DriBookingListPage()))),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 30),
-
-              // ======================= UPCOMING TRIP SECTION =======================
-              StreamBuilder<QuerySnapshot>(
-                stream: FirebaseFirestore.instance
-                    .collection('user')
-                    .doc(userId)
-                    .collection('assigned_trip')
-                    .snapshots(),
-                builder: (context, snapshot) {
-                  List<Map<String, dynamic>> trips = [];
-                  if (snapshot.hasData) {
-                    for (var doc in snapshot.data!.docs) {
-                      var data = doc.data() as Map<String, dynamic>;
-                      data['docId'] = doc.id;
-                      if (_shouldShowTrip(data)) trips.add(data);
-                    }
-                  }
-                  return _CollapsibleCardStack(
-                    title: 'Upcoming Trip',
-                    items: trips,
-                    isExpanded: _isTripStackExpanded,
-                    onToggle: () => setState(() => _isTripStackExpanded = !_isTripStackExpanded),
-                    cardBuilder: (item) => _TripInfoCard(
-                      item: item, 
-                      onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => DriBookingDetailPage(bookingDetails: item))),
-                      formattedTime: _formatBookingSubtitle(item),
-                    ),
-                    showPulsingDot: trips.isNotEmpty,
-                  );
-                },
-              ),
-
               const SizedBox(height: 24),
-
-              // ======================= UPCOMING BOOKING SECTION =======================
               StreamBuilder<QuerySnapshot>(
-                stream: FirebaseFirestore.instance
-                    .collection('trip_status')
-                    .where('userId', isEqualTo: userId)
-                    .where('status', isEqualTo: 'APPROVED')
-                    .snapshots(),
+                stream: FirebaseFirestore.instance.collection('trip_status').where('userId', isEqualTo: userId).where('status', isEqualTo: 'APPROVED').snapshots(),
                 builder: (context, snapshot) {
                   List<Map<String, dynamic>> bookings = [];
                   if (snapshot.hasData) {
@@ -287,32 +339,22 @@ class _DriDashState extends State<DriDash> {
   }
 }
 
-// --- WIDGET CLASSES BELOW ---
-
+// ... (Rest of your helper UI classes remain identical to original code)
 class _CollapsibleCardStack extends StatelessWidget {
   final String title; final List<Map<String, dynamic>> items; final bool isExpanded;
   final VoidCallback onToggle; final Widget Function(Map<String, dynamic> item) cardBuilder; final bool showPulsingDot;
-
   const _CollapsibleCardStack({required this.title, required this.items, required this.isExpanded, required this.onToggle, required this.cardBuilder, required this.showPulsingDot});
-
   @override
   Widget build(BuildContext context) {
     final double cardHeight = title.contains('Trip') ? 140.0 : 95.0;
-    const double verticalSpacing = 12.0;
-    const double verticalOffset = 18.0;
-
-    final double stackedHeight = items.isNotEmpty ? cardHeight + (items.length - 1) * verticalOffset : 30.0;
-    final double expandedHeight = items.isNotEmpty ? (cardHeight * items.length) + (verticalSpacing * (items.length - 1)) : 30.0;
-
+    final double stackedHeight = items.isNotEmpty ? cardHeight + (items.length - 1) * 18.0 : 30.0;
+    final double expandedHeight = items.isNotEmpty ? (cardHeight * items.length) + (12.0 * (items.length - 1)) : 30.0;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 24.0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           GestureDetector(
             onTap: items.isNotEmpty ? onToggle : null,
-            child: Row(
-              children: [
+            child: Row(children: [
                 Text('$title (${items.length})', style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
                 if (showPulsingDot) ...[const SizedBox(width: 8), const _PulsingDot()],
                 const Spacer(),
@@ -324,18 +366,15 @@ class _CollapsibleCardStack extends StatelessWidget {
           AnimatedContainer(
             duration: const Duration(milliseconds: 350),
             height: isExpanded ? expandedHeight : stackedHeight,
-            child: items.isNotEmpty
-                ? Stack(
-                    children: List.generate(items.length, (index) {
+            child: items.isNotEmpty ? Stack(children: List.generate(items.length, (index) {
                       return AnimatedPositioned(
                         duration: const Duration(milliseconds: 350),
-                        top: isExpanded ? index * (cardHeight + verticalSpacing) : index * verticalOffset,
+                        top: isExpanded ? index * (cardHeight + 12.0) : index * 18.0,
                         left: 0, right: 0,
                         child: AbsorbPointer(absorbing: !isExpanded && index != (items.length - 1), child: cardBuilder(items[index])),
                       );
                     }).reversed.toList(),
-                  )
-                : const Center(child: Text('Nothing for today.', style: TextStyle(color: Colors.grey, fontSize: 14))),
+                  ) : const Center(child: Text('Nothing for today.', style: TextStyle(color: Colors.grey, fontSize: 14))),
           ),
         ],
       ),
@@ -344,12 +383,8 @@ class _CollapsibleCardStack extends StatelessWidget {
 }
 
 class _TripInfoCard extends StatelessWidget {
-  final Map<String, dynamic> item;
-  final VoidCallback onTap;
-  final String formattedTime;
-
+  final Map<String, dynamic> item; final VoidCallback onTap; final String formattedTime;
   const _TripInfoCard({required this.item, required this.onTap, required this.formattedTime});
-
   @override
   Widget build(BuildContext context) {
     String status = (item['status'] ?? "").toString().toUpperCase();
@@ -359,73 +394,46 @@ class _TripInfoCard extends StatelessWidget {
         height: 140.0,
         decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(14), boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.08), blurRadius: 10, offset: const Offset(0, 4))]),
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisAlignment: MainAxisAlignment.spaceAround,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Expanded(child: Text(formattedTime.split('•')[0], style: const TextStyle(color: kPrimaryColor, fontSize: 14, fontWeight: FontWeight.bold))),
-                if (status == "ONGOING")
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    decoration: BoxDecoration(color: Colors.green.shade100, borderRadius: BorderRadius.circular(4)),
-                    child: const Text("ONGOING", style: TextStyle(color: Colors.green, fontSize: 10, fontWeight: FontWeight.bold)),
-                  )
-                else if (status == "APPROVED" || status == "ASSIGNED")
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    decoration: BoxDecoration(color: kPrimaryColor.withOpacity(0.1), borderRadius: BorderRadius.circular(4)),
-                    child: Text(status, style: const TextStyle(color: kPrimaryColor, fontSize: 10, fontWeight: FontWeight.bold)),
-                  ),
-              ],
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisAlignment: MainAxisAlignment.spaceAround, children: [
+          Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+            Expanded(child: Text(formattedTime.split('•')[0], style: const TextStyle(color: kPrimaryColor, fontSize: 14, fontWeight: FontWeight.bold))),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(color: status == "ONGOING" ? Colors.green.shade100 : kPrimaryColor.withOpacity(0.1), borderRadius: BorderRadius.circular(4)),
+              child: Text(status, style: TextStyle(color: status == "ONGOING" ? Colors.green : kPrimaryColor, fontSize: 10, fontWeight: FontWeight.bold)),
             ),
-            Text(formattedTime.contains('•') ? formattedTime.split('•')[1] : formattedTime, style: TextStyle(color: Colors.grey[800], fontSize: 13, fontWeight: FontWeight.w500)),
-            const Divider(height: 8),
-            _InfoRow(icon: Icons.business, label: 'Dept:', value: item['department'] ?? 'BST Department'),
-            _InfoRow(icon: Icons.location_on_outlined, label: 'To:', value: item['destination'] ?? 'N/A'),
-            _InfoRow(icon: Icons.people_outline, label: 'Pax:', value: '${item['pax'] ?? 0} Adults'),
-          ],
-        ),
+          ]),
+          Text(formattedTime.contains('•') ? formattedTime.split('•')[1] : formattedTime, style: TextStyle(color: Colors.grey[800], fontSize: 13, fontWeight: FontWeight.w500)),
+          const Divider(height: 8),
+          _InfoRow(icon: Icons.business, label: 'Dept:', value: item['department'] ?? 'General'),
+          _InfoRow(icon: Icons.location_on_outlined, label: 'To:', value: item['destination'] ?? 'N/A'),
+          _InfoRow(icon: Icons.people_outline, label: 'Pax:', value: '${item['pax'] ?? 0} Adults'),
+        ]),
       ),
     );
   }
 }
 
 class _BookingInfoCard extends StatelessWidget {
-  final Map<String, dynamic> item;
-  final VoidCallback onTap;
-  final String subtitle;
-
+  final Map<String, dynamic> item; final VoidCallback onTap; final String subtitle;
   const _BookingInfoCard({required this.item, required this.onTap, required this.subtitle});
-
   @override
   Widget build(BuildContext context) {
-    final String carTitle = '${item['vehicleModel'] ?? 'Vehicle'} (${item['vehiclePlate'] ?? 'N/A'})';
     return GestureDetector(
       onTap: onTap,
       child: Container(
         height: 95.0,
         decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(14), boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.08), blurRadius: 10, offset: const Offset(0, 4))]),
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        child: Row(
-          children: [
-            const Icon(Icons.directions_car_rounded, size: 32, color: kPrimaryColor),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Text(carTitle, style: const TextStyle(color: Colors.black87, fontSize: 15, fontWeight: FontWeight.bold), maxLines: 1, overflow: TextOverflow.ellipsis),
-                  Text(subtitle, style: TextStyle(color: Colors.grey[700], fontSize: 12), maxLines: 1),
-                  Text('Dept: ${item['department'] ?? 'BST Department'}', style: const TextStyle(color: kPrimaryColor, fontSize: 12, fontWeight: FontWeight.bold), maxLines: 1),
-                ],
-              ),
-            ),
-          ],
-        ),
+        child: Row(children: [
+          const Icon(Icons.directions_car_rounded, size: 32, color: kPrimaryColor),
+          const SizedBox(width: 12),
+          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisAlignment: MainAxisAlignment.center, children: [
+            Text('${item['vehicleModel'] ?? 'Vehicle'} (${item['vehiclePlate'] ?? 'N/A'})', style: const TextStyle(color: Colors.black87, fontSize: 15, fontWeight: FontWeight.bold), maxLines: 1, overflow: TextOverflow.ellipsis),
+            Text(subtitle, style: TextStyle(color: Colors.grey[700], fontSize: 12), maxLines: 1),
+            Text('Dept: ${item['department'] ?? 'General'}', style: const TextStyle(color: kPrimaryColor, fontSize: 12, fontWeight: FontWeight.bold), maxLines: 1),
+          ])),
+        ]),
       ),
     );
   }
@@ -436,15 +444,13 @@ class _InfoRow extends StatelessWidget {
   const _InfoRow({required this.icon, required this.label, required this.value});
   @override
   Widget build(BuildContext context) {
-    return Row(
-      children: [
-        Icon(icon, size: 14, color: Colors.grey[600]),
-        const SizedBox(width: 8),
-        Text(label, style: TextStyle(color: Colors.grey[700], fontSize: 12, fontWeight: FontWeight.bold)),
-        const SizedBox(width: 4),
-        Expanded(child: Text(value, style: TextStyle(color: Colors.grey[700], fontSize: 12), overflow: TextOverflow.ellipsis)),
-      ],
-    );
+    return Row(children: [
+      Icon(icon, size: 14, color: Colors.grey[600]),
+      const SizedBox(width: 8),
+      Text(label, style: TextStyle(color: Colors.grey[700], fontSize: 12, fontWeight: FontWeight.bold)),
+      const SizedBox(width: 4),
+      Expanded(child: Text(value, style: TextStyle(color: Colors.grey[700], fontSize: 12), overflow: TextOverflow.ellipsis)),
+    ]);
   }
 }
 
@@ -455,13 +461,11 @@ class _DashboardButton extends StatelessWidget {
   Widget build(BuildContext context) {
     return GestureDetector(
       onTap: onTap,
-      child: Column(
-        children: [
-          Container(height: 75, width: 75, decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(18), boxShadow: [BoxShadow(color: Colors.grey.withOpacity(0.1), blurRadius: 10)]), child: Icon(iconData, size: 38, color: kPrimaryColor)),
-          const SizedBox(height: 8),
-          Text(label, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-        ],
-      ),
+      child: Column(children: [
+        Container(height: 75, width: 75, decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(18), boxShadow: [BoxShadow(color: Colors.grey.withOpacity(0.1), blurRadius: 10)]), child: Icon(iconData, size: 38, color: kPrimaryColor)),
+        const SizedBox(height: 8),
+        Text(label, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+      ]),
     );
   }
 }

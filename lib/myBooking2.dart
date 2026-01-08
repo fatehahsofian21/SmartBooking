@@ -173,15 +173,15 @@ class UserDetails {
   UserDetails({this.name, this.phoneNumber, this.role});
 
   factory UserDetails.fromFirestore(Map<String, dynamic>? data, String defaultId) {
-    if (data == null) {
-      return UserDetails(name: defaultId, phoneNumber: null, role: null);
-    }
-    return UserDetails(
-      name: data['name'] ?? data['email'] ?? defaultId, // Use name, then email, then ID
-      phoneNumber: data['phoneNumber'],
-      role: data['role'],
-    );
+  if (data == null) {
+    return UserDetails(name: defaultId, phoneNumber: null, role: null);
   }
+  return UserDetails(
+    name: data['name'] ?? defaultId, // Matches 'name' in screenshot
+    phoneNumber: data['phoneNumber'], // Matches 'phoneNumber' in screenshot
+    role: data['role'], // Matches 'role' in screenshot
+  );
+}
 }
 
 // Global Constants/Colors
@@ -1510,6 +1510,7 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
     _fetchSuperBookings(initialMonth); 
   }
   
+  // FIXED: Improved _fetchSuperBookings to handle Auth UID mapping to Staff Names
   Future<void> _fetchSuperBookings(DateTime month) async {
     setState(() {
       if (month.month != (_selectedDateSuper?.month ?? -1)) {
@@ -1531,20 +1532,37 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
           .get();
 
       final newBookingsByDay = <int, List<SuperBooking>>{};
-      final userIds = snapshot.docs.map((doc) => doc.data()['userId'] as String).where((id) => id.isNotEmpty).toSet().toList();
+      final List<String> uniqueUserIds = snapshot.docs
+          .map((doc) => doc.data()['userId'] as String? ?? '')
+          .where((id) => id.isNotEmpty)
+          .toSet()
+          .toList();
       
-      Map<String, dynamic> userDetails = {};
-      // Fetch user details in batches (Firestore limit 10 for OR/IN queries)
-      if(userIds.isNotEmpty) {
-        // Simple mock for fetching details, adjust if your Firebase structure is different
-        // Assuming user details are in a top-level 'user' collection
-        final usersToQuery = userIds.take(10).toList();
-        final usersSnapshot = await FirebaseFirestore.instance
-            .collection('user')
-            .where(FieldPath.documentId, whereIn: usersToQuery) 
-            .get();
-            
-        userDetails = {for (var doc in usersSnapshot.docs) doc.id: doc.data()};
+      // Fetch user details for names and departments based on UID
+      Map<String, Map<String, dynamic>> userMap = {};
+      if (uniqueUserIds.isNotEmpty) {
+          // Perform parallel fetches for better speed
+          final List<Future<QuerySnapshot>> fetchFutures = [];
+          for (int i = 0; i < uniqueUserIds.length; i += 30) {
+              final chunk = uniqueUserIds.sublist(i, i + 30 > uniqueUserIds.length ? uniqueUserIds.length : i + 30);
+              fetchFutures.add(
+                FirebaseFirestore.instance
+                    .collection('user')
+                    .where('uid', whereIn: chunk) // Search by the UID field as shown in your screenshot
+                    .get()
+              );
+          }
+          
+          final List<QuerySnapshot> results = await Future.wait(fetchFutures);
+          for (var res in results) {
+              for (var doc in res.docs) {
+                  final data = doc.data() as Map<String, dynamic>;
+                  final uid = data['uid'] as String?;
+                  if (uid != null) {
+                      userMap[uid] = data;
+                  }
+              }
+          }
       }
 
       for (var doc in snapshot.docs) {
@@ -1552,13 +1570,15 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
         
         // Filter out REJECTED and CANCELED status for Super Calendar as requested.
         if (booking.status == 'REJECTED' || 
-            booking.status == 'CANCELED') { // CANCELED bookings disappear from super calendar
+            booking.status == 'CANCELED') { 
           continue;
         }
 
-        final userData = userDetails[booking.userId];
-        final requesterName = userData?['name'] ?? 'User ${booking.userId.substring(0, 5)}...';
-        final requesterDept = userData?['department'] ?? 'N/A';
+        final userData = userMap[booking.userId];
+        
+        // Map actual name and department from the screenshot fields
+        final requesterName = userData?['name'] ?? 'User ID: ${booking.userId}';
+        final requesterDept = userData?['departmentName'] ?? 'N/A';
         
         final superBooking = SuperBooking(
           booking: booking,
@@ -1587,10 +1607,13 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
     }
   }
 
+  // =========================================================================
+  // FIXED: My Bookings Fetching Logic (Now correctly handles Staff No mapping)
+  // =========================================================================
   Future<void> _fetchBookings(DateTime month) async {
-    final String currentUserId = _auth.currentUser?.uid ?? 'OVBrnOJZSkfLqCAV7sPGf2G4p133'; 
+    final String currentUserId = _auth.currentUser?.uid ?? ''; 
     
-    if (currentUserId.isEmpty || currentUserId == 'OVBrnOJZSkfLqCAV7sPGf2G4p133') { 
+    if (currentUserId.isEmpty) { 
          setState(() => _isLoadingMy = false);
          return; 
     }
@@ -1602,12 +1625,28 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
     });
 
     try {
+      // 1. Identify the document (Staff No) where 'uid' matches current login
+      final userQuery = await FirebaseFirestore.instance
+          .collection('user')
+          .where('uid', isEqualTo: currentUserId)
+          .limit(1)
+          .get();
+
+      if (userQuery.docs.isEmpty) {
+        setState(() => _isLoadingMy = false);
+        return;
+      }
+      
+      // Get the correct document ID (Staff No)
+      final String staffNoId = userQuery.docs.first.id;
+
       final startOfMonth = DateTime(month.year, month.month, 1);
       final endOfMonth = DateTime(month.year, month.month + 1, 0).add(const Duration(hours: 23, minutes: 59, seconds: 59, milliseconds: 999));
 
+      // 2. Query the 'bookings' subcollection under that Staff No
       final snapshot = await FirebaseFirestore.instance
           .collection('user')
-          .doc(currentUserId) 
+          .doc(staffNoId) // FIXED: Uses Staff No document instead of UID
           .collection('bookings')
           .where('pickupDateTime', isGreaterThanOrEqualTo: startOfMonth.toIso8601String().substring(0, 10)) 
           .where('pickupDateTime', isLessThanOrEqualTo: endOfMonth.toIso8601String())
@@ -1929,7 +1968,7 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
       itemCount: totalCells,
       gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
         crossAxisCount: 7, 
-        crossAxisSpacing: 8, // FIXED: Corrected parameter name from crossSpacing
+        crossAxisSpacing: 8, 
         mainAxisSpacing: 8
       ),
       itemBuilder: (_, i) {
@@ -2070,9 +2109,10 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
                         children: [
                           Text(b.booking.vehiclePlate, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
                           const SizedBox(height: 6),
-                          Text('Requester: ${b.requesterName}', style: const TextStyle(fontWeight: FontWeight.w600)), 
+                          // CHANGED: Use requesterName and requesterDepartment correctly
+                          Text('${b.requesterName}', style: const TextStyle(fontWeight: FontWeight.w600, color: kPrimaryDarkColor)), 
                           const SizedBox(height: 4),
-                          Text(b.requesterDepartment, style: const TextStyle(color: Colors.black54)), 
+                          Text(b.requesterDepartment, style: const TextStyle(color: Colors.black54, fontSize: 13)), 
                           const SizedBox(height: 6),
                           Text(timeRange, style: const TextStyle(color: Colors.black87)),
                         ],

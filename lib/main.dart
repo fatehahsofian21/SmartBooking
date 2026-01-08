@@ -5,6 +5,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:bcrypt/bcrypt.dart';
 import 'package:firebase_database/firebase_database.dart';
+import 'package:firebase_app_check/firebase_app_check.dart'; // Added this
 
 import 'dashboard.dart';
 import 'AppDash.dart';
@@ -28,9 +29,13 @@ Future<void> main() async {
   SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(statusBarColor: Colors.transparent));
   
   try {
-    if (Firebase.apps.isEmpty) {
-      await Firebase.initializeApp(options: kDefaultFirebaseOptions);
-    }
+    await Firebase.initializeApp(options: kDefaultFirebaseOptions);
+    
+    // FIX 1: Initialize App Check to resolve the Exception in your logs
+    await FirebaseAppCheck.instance.activate(
+      androidProvider: AndroidProvider.debug,
+      appleProvider: AppleProvider.debug,
+    );
   } catch (e) {
     debugPrint("Init Warning: $e");
   }
@@ -50,7 +55,7 @@ class IBookingApp extends StatelessWidget {
 }
 
 // =============================================================================
-// AUTH WRAPPER: Fixed to be Smooth and find StaffNo Documents
+// AUTH WRAPPER: Fixed to be more robust
 // =============================================================================
 class AuthWrapper extends StatelessWidget {
   const AuthWrapper({super.key});
@@ -60,53 +65,43 @@ class AuthWrapper extends StatelessWidget {
     return StreamBuilder<User?>(
       stream: FirebaseAuth.instance.authStateChanges(),
       builder: (context, authSnapshot) {
+        // 1. Check Connection
         if (authSnapshot.connectionState == ConnectionState.waiting) {
           return const Scaffold(body: Center(child: CircularProgressIndicator(color: kPrimaryBlue)));
         }
 
-        if (!authSnapshot.hasData) {
+        // 2. No User -> Login Page
+        if (!authSnapshot.hasData || authSnapshot.data == null) {
           return const LoginPage();
         }
 
         final uid = authSnapshot.data!.uid;
 
-        // SMOOTH SYNC: Look for the user by UID field (since DocID is now StaffNo)
+        // 3. Authenticated -> Get Firestore Data
         return StreamBuilder<QuerySnapshot>(
           stream: FirebaseFirestore.instance
               .collection('user')
               .where('uid', isEqualTo: uid)
               .snapshots(),
           builder: (context, userSnapshot) {
-            // 1. If found via Query (New StaffNo ID method)
             if (userSnapshot.hasData && userSnapshot.data!.docs.isNotEmpty) {
               final data = userSnapshot.data!.docs.first.data() as Map<String, dynamic>;
               return _navigateByRole(data);
             }
 
-            // 2. Fallback check for old UID-based Document IDs
-            return FutureBuilder<DocumentSnapshot>(
-              future: FirebaseFirestore.instance.collection('user').doc(uid).get(),
-              builder: (context, oldDocSnapshot) {
-                if (oldDocSnapshot.hasData && oldDocSnapshot.data!.exists) {
-                  final data = oldDocSnapshot.data!.data() as Map<String, dynamic>;
-                  return _navigateByRole(data);
-                }
-
-                // 3. Smooth Loading state while Firestore syncs after login
-                return const Scaffold(
-                  body: Center(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        CircularProgressIndicator(color: kPrimaryBlue),
-                        SizedBox(height: 20),
-                        Text("Setting up your dashboard...", 
-                          style: TextStyle(color: kPrimaryBlue, fontWeight: FontWeight.bold)),
-                      ],
-                    ),
-                  ),
-                );
-              },
+            // Show loading while Firestore document is being created/synced
+            return const Scaffold(
+              body: Center(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    CircularProgressIndicator(color: kPrimaryBlue),
+                    SizedBox(height: 20),
+                    Text("Finalizing login...", 
+                      style: TextStyle(color: kPrimaryBlue, fontWeight: FontWeight.bold)),
+                  ],
+                ),
+              ),
             );
           },
         );
@@ -125,7 +120,7 @@ class AuthWrapper extends StatelessWidget {
 }
 
 // =============================================================================
-// LOGIN PAGE: Uses Staff No as Document ID
+// LOGIN PAGE
 // =============================================================================
 class LoginPage extends StatefulWidget {
   const LoginPage({super.key});
@@ -222,10 +217,10 @@ class _LoginPageState extends State<LoginPage> {
         } else { rethrow; }
       }
 
-      // SYNC TO FIRESTORE using Staff No as the Document ID
       final String staffNo = (foundUser['nostaff'] ?? foundUser['noStaff'] ?? "").toString().trim();
       if (staffNo.isEmpty) throw "Staff number missing for this account.";
 
+      // We AWAIT the firestore write completely before proceeding
       await FirebaseFirestore.instance.collection('user').doc(staffNo).set({
         'uid': cred.user!.uid, 
         'email': emailInput,
@@ -240,12 +235,23 @@ class _LoginPageState extends State<LoginPage> {
       }, SetOptions(merge: true));
 
       debugPrint("Logged in. Firestore Doc ID: $staffNo");
+      
+      // FIX 2: Manually push to AuthWrapper if the Stream is being slow to rebuild
+      if (mounted) {
+        Navigator.pushAndRemoveUntil(
+          context,
+          MaterialPageRoute(builder: (context) => const AuthWrapper()),
+          (route) => false,
+        );
+      }
 
     } catch (e) {
-      setState(() {
-        errorMessage = e.toString().replaceAll("Exception: ", "");
-        _isLoading = false;
-      });
+      if (mounted) {
+        setState(() {
+          errorMessage = e.toString().replaceAll("Exception: ", "");
+          _isLoading = false;
+        });
+      }
     }
   }
 

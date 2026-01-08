@@ -34,7 +34,7 @@ class _AppDashState extends State<AppDash> with SingleTickerProviderStateMixin {
   }
 
   // =========================================================================
-  // FIXED: Fetch User Profile using a Query (since Doc ID is now Staff Number)
+  // Fetch User Profile using a Query (since Doc ID is Staff Number)
   // =========================================================================
   Stream<QuerySnapshot> _userProfileStream() {
     final String? uid = FirebaseAuth.instance.currentUser?.uid;
@@ -57,14 +57,32 @@ class _AppDashState extends State<AppDash> with SingleTickerProviderStateMixin {
     String subtitle1 = 'N/A';
 
     try {
-      pickupDt = DateTime.tryParse(data['pickupDateTime'] as String? ?? '');
-      returnDt = DateTime.tryParse(data['returnDateTime'] as String? ?? '');
+      // Handles both pickupDateTime string and timestamp field from screenshot
+      var rawPickup = data['pickupDateTime'] ?? data['timestamp'];
+      
+      if (rawPickup is Timestamp) {
+        pickupDt = rawPickup.toDate();
+      } else if (rawPickup is String) {
+        pickupDt = DateTime.tryParse(rawPickup);
+      }
 
-      if (pickupDt != null && returnDt != null) {
+      var rawReturn = data['returnDateTime'];
+      if (rawReturn is Timestamp) {
+        returnDt = rawReturn.toDate();
+      } else if (rawReturn is String) {
+        returnDt = DateTime.tryParse(rawReturn);
+      }
+
+      if (pickupDt != null) {
         final String formattedPickupTime = DateFormat('h:mm a').format(pickupDt);
-        final String formattedReturnTime = DateFormat('h:mm a').format(returnDt);
         final String formattedPickupDate = DateFormat('dd MMM yyyy (E)').format(pickupDt);
-        subtitle1 = '$formattedPickupDate • $formattedPickupTime – $formattedReturnTime';
+        
+        if (returnDt != null) {
+          final String formattedReturnTime = DateFormat('h:mm a').format(returnDt);
+          subtitle1 = '$formattedPickupDate • $formattedPickupTime – $formattedReturnTime';
+        } else {
+          subtitle1 = '$formattedPickupDate • $formattedPickupTime';
+        }
       }
     } catch (_) {}
 
@@ -75,7 +93,8 @@ class _AppDashState extends State<AppDash> with SingleTickerProviderStateMixin {
       default: icon = Icons.directions_car; break;
     }
 
-    String requesterName = data['userId']?.toString().substring(0, 8) ?? 'User';
+    // Fetches 'userName' directly from document as per screenshot
+    String requesterName = data['userName'] ?? 'Unknown User';
 
     return {
       'docId': doc.id,
@@ -111,8 +130,6 @@ class _AppDashState extends State<AppDash> with SingleTickerProviderStateMixin {
     final currentUserId = FirebaseAuth.instance.currentUser?.uid;
     if (currentUserId == null) return Stream.value([]);
 
-    // Logic: We must find the user's document first to access the 'bookings' subcollection
-    // because the document ID is the Staff Number, not the UID.
     return FirebaseFirestore.instance
         .collection('user')
         .where('uid', isEqualTo: currentUserId)
@@ -121,9 +138,8 @@ class _AppDashState extends State<AppDash> with SingleTickerProviderStateMixin {
         .asyncMap((userQuery) async {
       if (userQuery.docs.isEmpty) return [];
 
-      final userDocId = userQuery.docs.first.id; // This is the Staff Number
+      final userDocId = userQuery.docs.first.id; 
       final now = DateTime.now();
-      final String todayStr = DateFormat('yyyy-MM-dd').format(now);
       final gracePeriodLimit = now.subtract(const Duration(minutes: 30));
 
       final bookingsSnapshot = await FirebaseFirestore.instance
@@ -131,16 +147,16 @@ class _AppDashState extends State<AppDash> with SingleTickerProviderStateMixin {
           .doc(userDocId)
           .collection('bookings')
           .where('status', whereIn: ['APPROVED', 'ONGOING'])
-          .where('pickupDateTime', isGreaterThanOrEqualTo: todayStr)
-          .where('pickupDateTime', isLessThanOrEqualTo: '$todayStr\uF7FF')
-          .orderBy('pickupDateTime', descending: false)
           .get();
 
       return bookingsSnapshot.docs
           .map((doc) => _convertBookingDocToMap(doc))
           .where((booking) {
         final pickupDt = booking['pickupDateTimeObject'] as DateTime?;
-        return pickupDt != null && pickupDt.isAfter(gracePeriodLimit);
+        if (pickupDt == null) return false;
+        
+        bool isToday = pickupDt.year == now.year && pickupDt.month == now.month && pickupDt.day == now.day;
+        return isToday && pickupDt.isAfter(gracePeriodLimit);
       }).toList();
     });
   }
@@ -224,7 +240,6 @@ class _AppDashState extends State<AppDash> with SingleTickerProviderStateMixin {
             delegate: SliverChildListDelegate([
               const SizedBox(height: 45),
 
-              // ======================= FIXED PROFILE HEADER =======================
               StreamBuilder<QuerySnapshot>(
                 stream: _userProfileStream(),
                 builder: (context, snapshot) {
@@ -236,7 +251,6 @@ class _AppDashState extends State<AppDash> with SingleTickerProviderStateMixin {
                     return const Center(child: Text('User profile not found'));
                   }
 
-                  // Get the first document from the query result
                   final userData = snapshot.data!.docs.first.data() as Map<String, dynamic>;
                   final String name = userData['name'] ?? 'Unknown User';
                   final String department = userData['departmentName'] ?? 'No Department';
@@ -467,6 +481,7 @@ class _AppDashState extends State<AppDash> with SingleTickerProviderStateMixin {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis),
                   Text(subtitle1, style: TextStyle(color: Colors.grey[700], fontSize: 13), maxLines: 1),
+                  // NAME IS NOW REGULAR WEIGHT (No Bold)
                   Text(subtitle2, style: TextStyle(color: Colors.grey[700], fontSize: 13), maxLines: 1),
                 ],
               ),

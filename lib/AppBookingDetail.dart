@@ -217,6 +217,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
   }
 
 
+  // FIXED: Fetch details by UID field to get actual name and department
   Future<void> _fetchRequesterDetails() async {
     final String userId = bookingData['userId'] ?? '';
     
@@ -230,16 +231,19 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
     }
 
     try {
-      DocumentSnapshot userDoc = await FirebaseFirestore.instance
+      // Searching by 'uid' field as seen in your screenshot
+      final QuerySnapshot userQuery = await FirebaseFirestore.instance
           .collection('user') 
-          .doc(userId)
+          .where('uid', isEqualTo: userId)
+          .limit(1)
           .get();
 
-      if (userDoc.exists) {
-        final data = userDoc.data() as Map<String, dynamic>;
+      if (userQuery.docs.isNotEmpty) {
+        final data = userQuery.docs.first.data() as Map<String, dynamic>;
         setState(() {
           _requesterDisplayName = data['name'] ?? userId; 
-          _requesterDepartment = data['department'] ?? 'N/A'; 
+          // Matches 'departmentName' from screenshot
+          _requesterDepartment = data['departmentName'] ?? 'N/A'; 
           _requesterPhoneNumber = data['phoneNumber']; 
         });
       } else {
@@ -1023,8 +1027,9 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                           // --- PDF LOGIC: GENERATE AND SHARE PDF ---
                           String requesterEmail = '';
                           try {
-                              final userDoc = await FirebaseFirestore.instance.collection('user').doc(userId).get();
-                              requesterEmail = userDoc.data()?['email'] ?? ''; 
+                              // Searching by 'uid' as shown in your screenshot
+                              final userQuery = await FirebaseFirestore.instance.collection('user').where('uid', isEqualTo: userId).limit(1).get();
+                              requesterEmail = userQuery.docs.first.data()?['email'] ?? ''; 
                           } catch (e) {
                               debugPrint('Error fetching user email: $e');
                           }
@@ -1604,6 +1609,7 @@ class _SuperCalendarDialogWidgetState extends State<SuperCalendarDialogWidget> {
 
   DateTime _monthForPage(int page) => DateTime(_baseMonth.year, _baseMonth.month + (page - 120), 1);
 
+  // FIXED: Fetch super bookings with actual name and departmentName from the user collection
   Future<void> _fetchSuperBookings(DateTime month) async {
     if (!mounted) return;
     setState(() => _isLoadingSuper = true);
@@ -1638,17 +1644,22 @@ class _SuperCalendarDialogWidgetState extends State<SuperCalendarDialogWidget> {
       Map<String, dynamic> userDetails = {};
       if (userIds.isNotEmpty) {
         final chunks = userIds.toList();
+        // Fetch users by the 'uid' field to map to Auth ID
         for (var i = 0; i < chunks.length; i += 10) {
            final end = (i + 10 < chunks.length) ? i + 10 : chunks.length;
            final subList = chunks.sublist(i, end);
            
            final userSnap = await FirebaseFirestore.instance
               .collection('user')
-              .where(FieldPath.documentId, whereIn: subList)
+              .where('uid', whereIn: subList)
               .get();
            
            for (var uDoc in userSnap.docs) {
-             userDetails[uDoc.id] = uDoc.data();
+             final data = uDoc.data();
+             final mappedUid = data['uid'];
+             if (mappedUid != null) {
+               userDetails[mappedUid] = data;
+             }
            }
         }
       }
@@ -1660,7 +1671,8 @@ class _SuperCalendarDialogWidgetState extends State<SuperCalendarDialogWidget> {
         final superB = SuperBooking(
           booking: booking,
           requesterName: userData?['name'] ?? booking.userId,
-          requesterDepartment: userData?['department'] ?? 'N/A',
+          // Matches 'departmentName' from screenshot
+          requesterDepartment: userData?['departmentName'] ?? 'N/A',
         );
 
         final day = booking.pickupDateTime.day;
