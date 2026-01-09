@@ -11,14 +11,14 @@ import 'DriHistory.dart';
 
 // --- Brand Guideline Colors ---
 const Color kPrimaryColor = Color(0xFF007DC5);
-const Color kPrimaryDarkColor = Color.fromARGB(255, 24, 42, 94); // Added
+const Color kPrimaryDarkColor = Color.fromARGB(255, 24, 42, 94); 
 const Color kBackgroundColor = Color(0xFFF5F5F5); 
 const Color kAssignedColor = Color(0xFF007DC5); 
 const Color kCompletedColor = Color(0xFF28a745);
 const Color kPhoneCallColor = Color(0xFF28a745); 
 const Color kRejectColor = Color(0xFFdc3545); 
-const Color kBorder = Color(0xFFCFD6DE); // Added
-const Color kHoliday = Color(0xFFE74C3C); // Added
+const Color kBorder = Color(0xFFCFD6DE); 
+const Color kHoliday = Color(0xFFE74C3C); 
 
 // FIX: Centralized helper function to determine status color (Already correct from previous fix)
 Color _statusColor(String status) {
@@ -38,10 +38,10 @@ Color _statusColor(String status) {
   }
 }
 
-// --- Utility: Driver Actions (Unchanged) ---
+// --- Utility: Driver Actions (MODIFIED) ---
 class DriverActions {
-  static const String adminPhoneNumber = '03-22221111';
-  static const String dummyRequesterNumber = '012-3456789'; 
+  // REMOVED: static const String adminPhoneNumber = '03-22221111';
+  // REMOVED: static const String dummyRequesterNumber = '012-3456789'; 
 
   static Future<void> callNumber(BuildContext context, String phoneNumber, String targetName) async {
     final String cleanNumber = phoneNumber.replaceAll(RegExp(r'[^0-9+]'), '');
@@ -49,8 +49,9 @@ class DriverActions {
 
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text('Calling $targetName at $cleanNumber... (Navigating to log is placeholder)'),
-        duration: const Duration(seconds: 2),
+        content: Text('Calling $targetName at $cleanNumber...'),
+        // FIX 1: Corrected duration to be 'const Duration(seconds: 2)'
+        duration: const Duration(seconds: 2), 
       ),
     );
     debugPrint('Simulating call to $targetName: $cleanNumber');
@@ -66,15 +67,34 @@ class DriverActions {
     }
   }
 
+  // MODIFIED to remove dummy fallback and add empty string check
   static Future<void> callRequester(BuildContext context, String phoneNumber) async {
     String numberToCall = (phoneNumber == 'N/A' || phoneNumber.isEmpty) 
-        ? dummyRequesterNumber 
+        ? '' 
         : phoneNumber;
+    
+    if (numberToCall.isEmpty) {
+         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('Requester phone number is not available.'),
+            // FIX 2: Added 'const' to Duration
+            duration: const Duration(seconds: 2), 
+         ));
+         return;
+    }
+    
     await callNumber(context, numberToCall, 'Requester');
   }
 
-  static Future<void> callAdmin(BuildContext context) async {
-    await callNumber(context, adminPhoneNumber, 'Admin');
+  // MODIFIED to accept the fetched admin number
+  static Future<void> callAdmin(BuildContext context, String adminNumber) async {
+    if (adminNumber.isEmpty || adminNumber == 'N/A') {
+         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('Admin phone number is not available in Firestore.'),
+            duration: const Duration(seconds: 2),
+         ));
+         return;
+    }
+    await callNumber(context, adminNumber, 'Admin');
   }
 }
 
@@ -90,7 +110,12 @@ class DriBookingListPage extends StatefulWidget {
 
 class _DriBookingListPageState extends State<DriBookingListPage> {
   final int _currentIndex = 1; 
-  String? currentDriverId;
+  String? currentDriverUid; // Renamed to clearly indicate Firebase Auth UID
+  String? _staffNo; // New state to hold the staff number (P01427)
+  
+  // NEW: State for admin contact
+  String? _adminContactNumber; 
+  bool _isAdminLoading = true; 
   
   TripFilter _currentListFilter = TripFilter.today; 
 
@@ -98,16 +123,80 @@ class _DriBookingListPageState extends State<DriBookingListPage> {
   void initState() {
     super.initState();
     _getCurrentDriverId();
+    _fetchAdminDetails(); // NEW: Fetch admin number
   }
 
-  void _getCurrentDriverId() {
+  // MODIFIED: Fetch user data to get the staff number (Document ID)
+  void _getCurrentDriverId() async {
     final user = FirebaseAuth.instance.currentUser;
     if (user != null) {
-      setState(() {
-        currentDriverId = user.uid;
-      });
+      // Step 1: Set the UID
+      currentDriverUid = user.uid;
+      
+      // Step 2: Fetch the user document using the UID to get the Staff No. (Document ID)
+      try {
+        final userQuery = await FirebaseFirestore.instance
+            .collection('user')
+            .where('uid', isEqualTo: user.uid)
+            .limit(1)
+            .get();
+            
+        if (userQuery.docs.isNotEmpty) {
+          setState(() {
+            _staffNo = userQuery.docs.first.id; // Use Document ID (Staff ID)
+          });
+        }
+      } catch (e) {
+        debugPrint('Error fetching staff number: $e');
+      }
     }
   }
+  
+  // NEW: Fetch the first admin's contact number (prioritizing officeNo)
+  void _fetchAdminDetails() async {
+    if (!mounted) return;
+    setState(() => _isAdminLoading = true); 
+    
+    try {
+      final QuerySnapshot adminQuery = await FirebaseFirestore.instance
+          .collection('user') 
+          .where('role', isEqualTo: 'admin')
+          .limit(1) 
+          .get(); 
+
+      if (adminQuery.docs.isNotEmpty) {
+        final data = adminQuery.docs.first.data() as Map<String, dynamic>;
+        // Prioritize 'officeNo' then 'phoneNumber'
+        String? fetchedNumber = data['officeNo'] ?? data['phoneNumber'];
+        
+        if (fetchedNumber != null && fetchedNumber.trim().isNotEmpty) {
+          if (mounted) {
+            setState(() {
+              _adminContactNumber = fetchedNumber.trim();
+              _isAdminLoading = false;
+            });
+          }
+          return;
+        }
+      }
+      
+      if (mounted) {
+        setState(() {
+          _adminContactNumber = null;
+          _isAdminLoading = false;
+        });
+      }
+    } catch (e) {
+      debugPrint("Error fetching admin details for driver page: $e");
+      if (mounted) {
+        setState(() {
+          _adminContactNumber = null;
+          _isAdminLoading = false;
+        });
+      }
+    }
+  }
+
 
   void _onTabTapped(int index) {
     if (index == _currentIndex) return;
@@ -152,24 +241,31 @@ class _DriBookingListPageState extends State<DriBookingListPage> {
     return false;
   }
   
-  // Helper to fetch user data and enrich trip list (Needed for phone number)
+  // Helper to fetch requester's phone number using the stored requester's UID
   Future<List<Map<String, dynamic>>> _fetchTripsWithUserDetails(List<QueryDocumentSnapshot> activeDocs) async {
-    final userIds = activeDocs.map((doc) => (doc.data() as Map<String, dynamic>)['userId'] as String?).where((id) => id != null && id.isNotEmpty).toSet().toList();
+    // Collect the user UIDs (Firebase Auth UIDs) from the assigned_trip documents
+    final userUids = activeDocs.map((doc) => (doc.data() as Map<String, dynamic>)['userId'] as String?)
+        .where((id) => id != null && id.isNotEmpty).toSet().toList();
     
     Map<String, Map<String, dynamic>> userDetailsMap = {};
 
-    if (userIds.isNotEmpty) {
+    if (userUids.isNotEmpty) {
       const int chunkSize = 10;
-      for (var i = 0; i < userIds.length; i += chunkSize) {
-        final subList = userIds.sublist(i, i + chunkSize > userIds.length ? userIds.length : i + chunkSize);
+      for (var i = 0; i < userUids.length; i += chunkSize) {
+        final end = (i + chunkSize > userUids.length) ? userUids.length : i + chunkSize;
+        final subList = userUids.sublist(i, end);
         
+        // Query the 'user' collection by the 'uid' field to get requester's details (phone number)
         final userSnap = await FirebaseFirestore.instance
             .collection('user')
-            .where(FieldPath.documentId, whereIn: subList)
+            .where('uid', whereIn: subList)
             .get();
-
+           
         for (var uDoc in userSnap.docs) {
-          userDetailsMap[uDoc.id] = uDoc.data();
+          final uid = uDoc.data()['uid'] as String?;
+          if (uid != null) {
+            userDetailsMap[uid] = uDoc.data(); 
+          }
         }
       }
     }
@@ -177,19 +273,17 @@ class _DriBookingListPageState extends State<DriBookingListPage> {
     final List<Map<String, dynamic>> allMappedTrips = activeDocs.map((doc) {
       final data = doc.data() as Map<String, dynamic>;
       
-      String userId = data['userId'] ?? '';
-      if (userId.isEmpty && doc.reference.parent.parent != null) {
-        userId = doc.reference.parent.parent!.id;
-      }
-      
-      final userData = userDetailsMap[userId];
+      String requesterUid = data['userId'] ?? ''; // Requester's UID
       
       // FIX: Use status from Firestore if available, otherwise default to APPROVED.
-      // This is the key fix to display "COMPLETE" as green if it slipped the filter.
       String status = (data['status'] ?? 'APPROVED').toString().toUpperCase();
 
-      final requesterName = userData?['name'] ?? 'N/A';
-      final requesterPhone = userData?['phoneNumber'] ?? 'N/A'; 
+      // Look up requester details using their UID.
+      final userData = userDetailsMap[requesterUid];
+      
+      // Requester name is now in the trip document thanks to previous fix, use it.
+      final requesterName = data['requesterName'] ?? userData?['name'] ?? 'N/A'; 
+      final requesterPhone = userData?['phoneNumber'] ?? 'N/A'; // Fetches requester's phone
       
       // If the booking is ONGOING then the next actionable datetime for the
       // driver is the return trip. Use returnDateTime as the effective
@@ -201,7 +295,7 @@ class _DriBookingListPageState extends State<DriBookingListPage> {
       return {
         'docId': doc.id,
         'bookingId': data['bookingId'] ?? 'N/A',
-        'userId': userId,
+        'userId': requesterUid, // This is the requester's UID
         'requester': requesterName,
         'requesterPhone': requesterPhone,
         'model': data['vehicleModel'] ?? 'N/A',
@@ -213,7 +307,7 @@ class _DriBookingListPageState extends State<DriBookingListPage> {
         'pickupLocation': data['pickupLocation'] ?? 'N/A',
         'status': status,
         'pax': data['pax'] ?? 0,
-        'driverName': data['driverName'] ?? 'Me',
+        'driverName': data['assignedDriver'] ?? 'Me', // The assignedDriver field holds the driver's NAME
         ...data
       };
     }).toList();
@@ -223,8 +317,9 @@ class _DriBookingListPageState extends State<DriBookingListPage> {
 
   @override
   Widget build(BuildContext context) {
-    if (currentDriverId == null) {
-      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    // Wait until the staff number is fetched
+    if (_staffNo == null) {
+      return const Scaffold(appBar: null, body: Center(child: CircularProgressIndicator()));
     }
 
     return Scaffold(
@@ -236,15 +331,17 @@ class _DriBookingListPageState extends State<DriBookingListPage> {
         elevation: 0,
       ),
       body: StreamBuilder<QuerySnapshot>(
+        // FIX: The query now targets the driver's specific 'assigned_trip' subcollection
         stream: FirebaseFirestore.instance
-            .collectionGroup('bookings')
-            .where('assignedDriver', isEqualTo: currentDriverId)
+            .collection('user')
+            .doc(_staffNo!) // Use the driver's Staff ID (P01427)
+            .collection('assigned_trip') // Target the local trip subcollection
             .snapshots(),
         builder: (context, snapshot) {
           if (snapshot.hasError) {
             return Center(child: Text('Error: ${snapshot.error}'));
           }
-          if (snapshot.connectionState == ConnectionState.waiting) {
+          if (snapshot.connectionState == ConnectionState.waiting || _isAdminLoading) {
             return const Center(child: CircularProgressIndicator());
           }
 
@@ -379,7 +476,10 @@ class _DriBookingListPageState extends State<DriBookingListPage> {
                           padding: const EdgeInsets.symmetric(vertical: 8.0),
                           itemCount: displayedTrips.length,
                           itemBuilder: (context, index) {
-                            return _TripAssignmentCard(trip: displayedTrips[index]);
+                            return _TripAssignmentCard(
+                              trip: displayedTrips[index],
+                              adminPhoneNumber: _adminContactNumber, // PASS THE FETCHED NUMBER
+                            );
                           },
                         ),
                   const SizedBox(height: 16),
@@ -449,19 +549,22 @@ class _StatCard extends StatelessWidget {
 
 enum CallOption { requester, admin }
 
-// --- TRIP CARD (Uses kAssignedColor for status) ---
+// --- TRIP CARD (MODIFIED) ---
 class _TripAssignmentCard extends StatelessWidget {
   final Map<String, dynamic> trip;
-  const _TripAssignmentCard({required this.trip});
+  final String? adminPhoneNumber; // NEW FIELD
+  
+  const _TripAssignmentCard({
+    required this.trip,
+    this.adminPhoneNumber, 
+  });
 
   void _onCallOptionSelected(BuildContext context, CallOption result, String requesterPhone) {
-    switch (result) {
-      case CallOption.requester:
-        DriverActions.callRequester(context, requesterPhone); 
-        break;
-      case CallOption.admin:
-        DriverActions.callAdmin(context); 
-        break;
+    if (result == CallOption.requester) {
+      DriverActions.callRequester(context, requesterPhone); 
+    } else if (result == CallOption.admin) {
+      // Use the dynamically passed number
+      DriverActions.callAdmin(context, adminPhoneNumber ?? 'N/A'); 
     }
   }
 
@@ -469,17 +572,18 @@ class _TripAssignmentCard extends StatelessWidget {
   Widget build(BuildContext context) {
     // Data Extraction
     final String bookingId = trip['bookingId'] ?? 'N/A';
-    // FIX: Get the dynamically determined status (which is now the Firestore status)
     final String status = trip['status'] ?? 'APPROVED'; 
     final String plate = trip['plate'] ?? 'N/A';
     final String model = trip['model'] ?? 'N/A';
     final String dateStr = trip['pickupDate'] ?? 'N/A';
+    final String requesterName = trip['requester'] ?? 'N/A';
     
     // Phone Logic
     String rawPhone = trip['requesterPhone'] ?? '';
     final bool hasRequesterNumber = rawPhone != 'N/A' && rawPhone.isNotEmpty;
+    final String adminPhoneDisplay = adminPhoneNumber ?? 'N/A (Not Found)';
 
-    // FIX 5: Use dynamic color based on status
+    // Use dynamic color based on status
     final Color statusColor = _statusColor(status);
     final Color statusBg = statusColor.withOpacity(0.1);
 
@@ -525,7 +629,7 @@ class _TripAssignmentCard extends StatelessWidget {
                     border: Border.all(color: statusColor.withOpacity(0.3))
                   ),
                   child: Text(
-                    status.toUpperCase(), // This will now correctly show COMPLETE if the status came through.
+                    status.toUpperCase(), 
                     style: TextStyle(
                       color: statusColor, 
                       fontWeight: FontWeight.bold, 
@@ -568,6 +672,26 @@ class _TripAssignmentCard extends StatelessWidget {
                 Expanded(
                   child: Text(
                     dateStr,
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w600, 
+                      fontSize: 15, 
+                      color: Colors.black87
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            
+            const SizedBox(height: 8),
+
+            // --- REQUESTER NAME (New Row) ---
+            Row(
+              children: [
+                const Icon(Icons.person, size: 20, color: Colors.grey),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    "Requester: $requesterName",
                     style: const TextStyle(
                       fontWeight: FontWeight.w600, 
                       fontSize: 15, 
@@ -623,17 +747,19 @@ class _TripAssignmentCard extends StatelessWidget {
                         child: ListTile(
                           leading: const Icon(Icons.phone, color: kPhoneCallColor),
                           title: const Text('Call Requester'),
-                          subtitle: Text(hasRequesterNumber ? rawPhone : 'N/A (Using Fallback)'),
+                          subtitle: Text(hasRequesterNumber ? rawPhone : 'N/A (Number not set)'),
                           contentPadding: EdgeInsets.zero,
                           dense: true,
                         ),
                       ),
-                      const PopupMenuItem<CallOption>(
+                      PopupMenuItem<CallOption>(
                         value: CallOption.admin,
+                        // Admin call option enabled/disabled based on availability
+                        enabled: adminPhoneNumber != null && adminPhoneNumber!.isNotEmpty,
                         child: ListTile(
-                          leading: Icon(Icons.support_agent, color: kRejectColor),
-                          title: Text('Call Admin'),
-                          subtitle: Text(DriverActions.adminPhoneNumber),
+                          leading: Icon(Icons.support_agent, color: adminPhoneNumber != null && adminPhoneNumber!.isNotEmpty ? kRejectColor : Colors.grey),
+                          title: const Text('Call Admin'),
+                          subtitle: Text(adminPhoneDisplay),
                           contentPadding: EdgeInsets.zero,
                           dense: true,
                         ),
@@ -666,4 +792,8 @@ class _TripAssignmentCard extends StatelessWidget {
       ),
     );
   }
+}
+
+Map<String, dynamic> enrichBookingData(Map<String, dynamic> trip) {
+    return trip;
 }

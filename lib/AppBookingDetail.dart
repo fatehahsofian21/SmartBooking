@@ -1,4 +1,3 @@
-
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
@@ -768,7 +767,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
         if (isDriverAssigned) {
             emailMessage = 
                 'Your vehicle booking request (ID: ${finalBookingData['bookingId'] ?? 'N/A'}) has been APPROVED.\n\n'
-                '**Assigned Driver:** $driverName\n\n'
+                'Assigned Driver: $driverName\n\n'
                 'The assigned driver will be in charge of vehicle pickup and drop-off.\n\n';
         } else {
             emailMessage = 
@@ -1461,6 +1460,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                       if (isDriverAssigned) {
                           Map<String, dynamic> assignedTripData = Map.from(widget.bookingDetails);
                           
+                          // Ensure we only keep necessary original fields for the driver's trip
                           assignedTripData.removeWhere((key, value) => !['pickupDateTime', 'returnDateTime', 'destination', 'pickupLocation', 'returnLocation', 'pax', 'purpose', 'estimatedKm', 'userId'].contains(key));
                           
                           Map<String, dynamic> updatesForDriver = Map.from(updateData);
@@ -1469,6 +1469,11 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                           assignedTripData.addAll(updatesForDriver);
                           assignedTripData['status'] = 'APPROVED'; 
                           assignedTripData['bookingId'] = bookingId; 
+                          
+                          // ***************************************************************
+                          // * FIX: ADD REQUESTER NAME TO assigned_trip DOCUMENT             *
+                          // ***************************************************************
+                          assignedTripData['requesterName'] = _requesterDisplayName;
                           
                           await FirebaseFirestore.instance
                               .collection('user')

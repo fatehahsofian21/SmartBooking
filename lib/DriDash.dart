@@ -26,8 +26,11 @@ class _DriDashState extends State<DriDash> {
   bool _hasShownIncompleteDialog = false;
 
   final String? userId = FirebaseAuth.instance.currentUser?.uid;
+  // State to store the staff number fetched from Firestore
+  String? _staffNo; 
 
   Stream<QuerySnapshot> _userStream() {
+    // This stream finds the user document using the Firebase Auth UID
     return FirebaseFirestore.instance
         .collection('user')
         .where('uid', isEqualTo: userId)
@@ -40,8 +43,8 @@ class _DriDashState extends State<DriDash> {
     if (_hasShownIncompleteDialog) return;
 
     final String? phone = userData['phoneNumber'];
-    final dynamic expiry = userData['licenseExpiry'];
-    final String? photo = userData['licensePhoto'];
+    final dynamic expiry = userData['licenseExpiryDate'];
+    final String? photo = userData['licenseFileName'];
 
     List<String> missingFields = [];
 
@@ -230,7 +233,17 @@ class _DriDashState extends State<DriDash> {
 
                   final userData = snapshot.data!.docs.first.data() as Map<String, dynamic>;
                   final String docId = snapshot.data!.docs.first.id;
+                  final String staffNoFromData = userData['noStaff'] as String? ?? docId;
                   
+                  // Update _staffNo in state safely outside the build method
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (_staffNo != staffNoFromData) {
+                      setState(() {
+                        _staffNo = staffNoFromData;
+                      });
+                    }
+                  });
+
                   // --- TRIGGER DYNAMIC POPUP CHECK ---
                   _checkAndShowProfilePopup(userData);
 
@@ -276,6 +289,7 @@ class _DriDashState extends State<DriDash> {
                       const SizedBox(height: 30),
 
                       StreamBuilder<QuerySnapshot>(
+                        // Upcoming Trip: Uses the user document ID (which is the Staff No.) for subcollection query. This is fine.
                         stream: FirebaseFirestore.instance.collection('user').doc(docId).collection('assigned_trip').snapshots(),
                         builder: (context, tripSnapshot) {
                           List<Map<String, dynamic>> trips = [];
@@ -306,7 +320,12 @@ class _DriDashState extends State<DriDash> {
               ),
               const SizedBox(height: 24),
               StreamBuilder<QuerySnapshot>(
-                stream: FirebaseFirestore.instance.collection('trip_status').where('userId', isEqualTo: userId).where('status', isEqualTo: 'APPROVED').snapshots(),
+                // Upcoming Booking: Now uses the Staff No. (_staffNo) instead of the Firebase Auth UID (userId)
+                stream: (_staffNo == null || _staffNo!.isEmpty)
+                    ? Stream.empty() // Return an empty stream if staffNo is not yet available
+                    : FirebaseFirestore.instance.collection('trip_status')
+                        .where('userId', isEqualTo: _staffNo) // **FIXED: Use _staffNo (P01427) here**
+                        .where('status', isEqualTo: 'APPROVED').snapshots(),
                 builder: (context, snapshot) {
                   List<Map<String, dynamic>> bookings = [];
                   if (snapshot.hasData) {
