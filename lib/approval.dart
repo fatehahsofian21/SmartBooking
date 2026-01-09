@@ -13,6 +13,8 @@ const Color kBackgroundColor = Color(0xFFF5F5F5);
 const Color kApprovedColor = Color(0xFF28a745);
 const Color kRejectColor = Color(0xFFdc3545);
 const Color kCompletedColor = Color(0xFF28a745);
+const Color kPending = Color(0xFFF39F21); // Added missing color from reference
+const Color kPrimaryDarkColor = Color.fromARGB(255, 24, 42, 94); // Added missing color from reference
 
 class ApprovalPage extends StatefulWidget {
   const ApprovalPage({super.key});
@@ -29,9 +31,6 @@ class _ApprovalPageState extends State<ApprovalPage> {
   void _onTabTapped(int index) {
     if (index == _currentIndex) return;
     
-    // NOTE: We don't change _currentIndex here because we use pushReplacement
-    // and the new screen will set its own index.
-
     switch (index) {
       case 0: // NEW INDEX: Home
         Navigator.pushReplacement(
@@ -51,122 +50,8 @@ class _ApprovalPageState extends State<ApprovalPage> {
     }
   }
   
-  // New method for the key pickup note and approval
-  Future<void> _approveBookingWithNote({
-    required String userId,
-    required String docId,
-    required Map<String, dynamic> bookingData,
-  }) async {
-    final TextEditingController noteController = TextEditingController();
-    
-    // 1. Get the user's email for notification
-    // ASSUMPTION: 'userEmail' is stored in the booking document. 
-    final String userEmail = bookingData['userEmail'] ?? 'User email not found'; 
-    
-    // Show the dialog
-    return showDialog<void>(
-      context: context,
-      barrierDismissible: false, 
-      builder: (BuildContext dialogContext) {
-        return AlertDialog(
-          title: const Text('Approve Booking (User Pickup)'),
-          content: SingleChildScrollView(
-            child: ListBody(
-              children: <Widget>[
-                const Text(
-                  'Enter the key pickup location and time. This note will be sent to the user via email.',
-                  style: TextStyle(fontSize: 14),
-                ),
-                const SizedBox(height: 16),
-                TextField(
-                  controller: noteController,
-                  decoration: const InputDecoration(
-                    labelText: 'Key Pickup Note',
-                    hintText: 'e.g., Pickup key at Security Counter, Level 1 at 9:00 AM',
-                    border: OutlineInputBorder(),
-                  ),
-                  maxLines: 3,
-                ),
-              ],
-            ),
-          ),
-          actions: <Widget>[
-            TextButton(
-              child: const Text('Cancel'),
-              onPressed: () {
-                Navigator.of(dialogContext).pop();
-              },
-            ),
-            TextButton(
-              onPressed: () async {
-                if (userId == 'MISSING_USER_ID') {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Error: User ID is missing in booking data.')),
-                  );
-                  Navigator.of(dialogContext).pop();
-                  return;
-                }
-
-                if (noteController.text.trim().isEmpty) {
-                   ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Pickup note is required for this type of approval.')),
-                  );
-                  return;
-                }
-
-                // 1. Update Firestore
-                await FirebaseFirestore.instance
-                    // Path: users/{userId}/bookings/{docId}
-                    .collection('users')
-                    .doc(userId)
-                    .collection('bookings')
-                    .doc(docId)
-                    .update({
-                      'status': 'Approved',
-                      'keyPickupNote': noteController.text.trim(), // The new field
-                      'driverRequired': false, // Explicitly set no driver
-                      'approvalTimestamp': FieldValue.serverTimestamp(),
-                    }).then((_) {
-                      // 2. Trigger Email (Simulated/Placeholder)
-                      _sendApprovalEmail(
-                        toEmail: userEmail,
-                        bookingDetails: {...bookingData, 'keyPickupNote': noteController.text.trim()},
-                      );
-
-                      // Close the dialog and show success
-                      Navigator.of(dialogContext).pop(); 
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('Booking approved and key pickup note sent!')),
-                      );
-                    }).catchError((error) {
-                      // Handle errors
-                      Navigator.of(dialogContext).pop(); 
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text('Failed to approve booking: $error')),
-                      );
-                    });
-              },
-              child: const Text('Approve', style: TextStyle(color: kApprovedColor, fontWeight: FontWeight.bold)),
-            ),
-          ],
-        );
-      },
-    );
-  }
-
-  // PLACEHOLDER: Function to trigger email sending
-  // CRITICAL: This is a placeholder. The actual email must be sent via a 
-  // secure server-side component (Firebase Cloud Functions). See Part 2.
-  void _sendApprovalEmail({
-    required String toEmail,
-    required Map<String, dynamic> bookingDetails,
-  }) {
-    // In a real application, the Firestore update in _approveBookingWithNote
-    // would trigger a background Cloud Function that handles this securely.
-    debugPrint('--- [EMAIL SIMULATION] Preparing to send email to $toEmail ---');
-    debugPrint('Key Pickup Note: ${bookingDetails['keyPickupNote']}');
-    debugPrint('Booking ID: ${bookingDetails['docId']}');
-  }
+  // REMOVED: _approveBookingSelfPickup, _handleApprovalAction, _sendApprovalEmail
+  // as the approve button is removed from the list item.
 
   @override
   Widget build(BuildContext context) {
@@ -268,20 +153,12 @@ class _ApprovalPageState extends State<ApprovalPage> {
                           data['docId'] = doc.id; 
                           
                           // CRITICAL: Extract userId from the collection group path
-                          // The path is 'users/{userId}/bookings/{docId}'
                           final String? userId = doc.reference.parent.parent?.id;
 
                           // Pass the approval callback
                           return _BookingApprovalCard(
                             booking: data,
-                            onApproveWithoutDriver: (bookingData) {
-                               // Pass all required details to the approval function
-                              _approveBookingWithNote(
-                                userId: userId ?? 'MISSING_USER_ID', 
-                                docId: data['docId'],
-                                bookingData: bookingData,
-                              );
-                            },
+                            // REMOVED: onApprove callback
                           );
                         },
                       ),
@@ -434,13 +311,24 @@ class _StatCard extends StatelessWidget {
 // --- WIDGET: Approval Card Details (MODIFIED) ---
 class _BookingApprovalCard extends StatelessWidget {
   final Map<String, dynamic> booking;
-  // NEW: Callback function to trigger the dialog/logic in the State widget
-  final void Function(Map<String, dynamic> bookingData) onApproveWithoutDriver; // MODIFIED FUNCTION SIGNATURE
+  // REMOVED: final void Function(Map<String, dynamic> bookingData) onApprove; 
 
   const _BookingApprovalCard({
     required this.booking, 
-    required this.onApproveWithoutDriver // NEW REQUIRED FIELD
+    // REMOVED: required this.onApprove 
   });
+
+  // Helper function to determine the color of the status badge
+  Color _statusColor(String? status) {
+    switch (status?.toUpperCase()) {
+      case 'PENDING': return kPending;
+      case 'APPROVED': return kApprovedColor;
+      case 'COMPLETED': return kCompletedColor; 
+      case 'REJECTED': return kRejectColor;
+      default: return Colors.grey;
+    }
+  }
+
 
   @override
   Widget build(BuildContext context) {
@@ -449,10 +337,15 @@ class _BookingApprovalCard extends StatelessWidget {
     final String plate = booking['vehiclePlate'] ?? 'No Plate';
     final String model = booking['vehicleModel'] ?? 'Unknown Model';
     
+    // Status Logic
+    final String status = (booking['status'] ?? 'Pending').toString();
+    final String s = status[0].toUpperCase() + status.substring(1).toLowerCase();
+    final Color textColor = _statusColor(status);
+    final Color badgeColor = textColor.withOpacity(0.1);
+
     DateTime? startDate;
     try {
       if (booking['pickupDateTime'] != null) {
-        // Assuming pickupDateTime is a String or Timestamp for parsing
         if (booking['pickupDateTime'] is String) {
           startDate = DateTime.tryParse(booking['pickupDateTime']);
         } else if (booking['pickupDateTime'] is Timestamp) {
@@ -489,7 +382,7 @@ class _BookingApprovalCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // --- TOP ROW: Booking ID ---
+            // --- TOP ROW: Booking ID and Status Badge (Restored) ---
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
@@ -506,46 +399,19 @@ class _BookingApprovalCard extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 8),
+                // Status Badge (Restored to original placement/logic)
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                   decoration: BoxDecoration(
-                    color: Colors.orange.shade50,
+                    color: badgeColor,
                     borderRadius: BorderRadius.circular(20),
-                    border: Border.all(color: Colors.orange.shade200)
+                    border: Border.all(color: badgeColor.withOpacity(0.6)),
                   ),
-                  child: Builder(builder: (_) {
-                    final String status = (booking['status'] ?? 'Pending').toString();
-                    final String s = status[0].toUpperCase() + status.substring(1);
-                    Color badgeColor = Colors.grey;
-                    Color textColor = Colors.white;
-                    if (status.toUpperCase() == 'PENDING') {
-                      badgeColor = Colors.orange.shade50;
-                      textColor = Colors.orange.shade800;
-                    } else if (status.toUpperCase() == 'APPROVED' || status.toUpperCase() == 'APPROVE') {
-                      badgeColor = kApprovedColor.withOpacity(0.12);
-                      textColor = kApprovedColor;
-                    } else if (status.toUpperCase() == 'COMPLETED') {
-                      badgeColor = kCompletedColor.withOpacity(0.12);
-                      textColor = kCompletedColor;
-                    } else {
-                      badgeColor = Colors.grey.shade100;
-                      textColor = Colors.grey.shade800;
-                    }
-
-                    return Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                      decoration: BoxDecoration(
-                        color: badgeColor,
-                        borderRadius: BorderRadius.circular(20),
-                        border: Border.all(color: badgeColor.withOpacity(0.6)),
-                      ),
-                      child: Text(
-                        s,
-                        style: TextStyle(color: textColor, fontWeight: FontWeight.bold, fontSize: 12),
-                      ),
-                    );
-                  }),
-                )
+                  child: Text(
+                    s,
+                    style: TextStyle(color: textColor, fontWeight: FontWeight.bold, fontSize: 12),
+                  ),
+                ),
               ],
             ),
             
@@ -593,10 +459,10 @@ class _BookingApprovalCard extends StatelessWidget {
 
             const SizedBox(height: 16),
             
-            // --- ACTION BUTTONS (MODIFIED TO ROW) ---
+            // --- ACTION BUTTONS (MODIFIED: Only View Details, Full Width) ---
             Row(
               children: [
-                // 1. View Details (Existing)
+                // 1. View Details (Now Full Width)
                 Expanded(
                   child: ElevatedButton(
                     onPressed: () {
@@ -604,7 +470,7 @@ class _BookingApprovalCard extends StatelessWidget {
                         context,
                         MaterialPageRoute(
                           builder: (context) =>
-                              AppBookingDetailPage(bookingDetails: booking),
+                              AppBookingDetailPage(bookingDetails: {...booking, 'docId': docId}),
                         ),
                       );
                     },
@@ -623,29 +489,7 @@ class _BookingApprovalCard extends StatelessWidget {
                   ),
                 ),
                 
-                const SizedBox(width: 10), // Separator
-
-                // 2. Approve (No Driver) (New)
-                Expanded(
-                  child: ElevatedButton(
-                    onPressed: () {
-                      // Trigger the approval dialog with note
-                      onApproveWithoutDriver(booking);
-                    },
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: kApprovedColor, // Use the Approved Color
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(8)),
-                      elevation: 0,
-                    ),
-                    child: const Text(
-                      'Approve (No Driver)',
-                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
-                    ),
-                  ),
-                ),
+                // REMOVED: SizedBox(width: 10) and the Approve button
               ],
             ),
           ],
