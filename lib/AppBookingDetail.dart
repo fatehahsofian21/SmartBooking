@@ -7,17 +7,16 @@ import 'package:intl/intl.dart';
 import 'package:url_launcher/url_launcher.dart'; 
 import 'package:flutter/foundation.dart' show kIsWeb; 
 import 'package:share_plus/share_plus.dart'; 
-
-// PDF IMPORTS
+import 'dart:io' if (dart.library.html) 'dart:typed_data'; 
+import 'dart:async';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
-
-// Conditional imports for mobile/desktop
-import 'dart:io' if (dart.library.html) 'dart:typed_data'; 
-
 import 'package:path_provider/path_provider.dart' 
     if (dart.library.html) 'package:path_provider/path_provider.dart';
 
+
+// The API Key provided by the user (ensure this is valid in your project)
+const String kGoogleMapsApiKey = 'AIzaSyCARTrKnNBreG5gSj6ObaatLEaxZ9a0rekoi'; 
 
 // =========================================================
 // 1. DATA MODELS & CONSTANTS
@@ -50,7 +49,6 @@ class Booking {
     }
     
     String rawStatus = (data['status'] as String? ?? 'PENDING').toUpperCase();
-    // Standardize CANCELED (single L) to CANCELLED (double L) for app logic consistency
     if (rawStatus == 'CANCELED') {
         rawStatus = 'CANCELLED';
     }
@@ -136,7 +134,7 @@ class AppActions {
 enum DocumentType { image, pdf, other, none }
 
 // =========================================================
-// 2. MAIN PAGE: AppBookingDetailPage (MODIFIED FOR PDF)
+// 2. MAIN PAGE: AppBookingDetailPage 
 // =========================================================
 
 class AppBookingDetailPage extends StatefulWidget {
@@ -342,7 +340,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
     }
 
     try {
-      // Searching by 'uid' field as seen in your screenshot
+      // 1. Try to find the requester's user document by the UID in the 'userId' field
       final QuerySnapshot userQuery = await FirebaseFirestore.instance
           .collection('user') 
           .where('uid', isEqualTo: userId)
@@ -358,11 +356,22 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
           _requesterPhoneNumber = data['phoneNumber']; 
         });
       } else {
-        setState(() {
-          _requesterDisplayName = 'User Not Found ($userId)'; 
-          _requesterDepartment = 'N/A';
-          _requesterPhoneNumber = null; 
-        });
+        // Fallback: Try looking up by StaffNo (if userId is StaffNo/Doc ID)
+        final doc = await FirebaseFirestore.instance.collection('user').doc(userId).get();
+        if (doc.exists) {
+             final data = doc.data() as Map<String, dynamic>;
+             setState(() {
+                 _requesterDisplayName = data['name'] ?? userId; 
+                 _requesterDepartment = data['departmentName'] ?? 'N/A'; 
+                 _requesterPhoneNumber = data['phoneNumber']; 
+             });
+        } else {
+             setState(() {
+                _requesterDisplayName = 'User Not Found ($userId)'; 
+                _requesterDepartment = 'N/A';
+                _requesterPhoneNumber = null; 
+             });
+        }
       }
     } catch (e) {
       debugPrint("Error fetching user details: $e");
@@ -420,8 +429,11 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
       'uploadedDocumentBase64': raw['uploadedDocumentBase64'], 
       
       'status': resolvedStatus, // Use the standardized status
-      // driverName can be an ID, a name, or 'No Driver'/null
-      'driverName': raw['assignedDriver'] ?? (isApprovedOrAssigned ? 'N/A' : null), 
+      
+      // CRITICAL: The assignedDriver field in the database should contain the UID.
+      // We read the existing UID to pass into the driver page.
+      'assignedDriver': raw['assignedDriver'] ?? (isApprovedOrAssigned ? 'N/A' : null), 
+      
       'rejectionReason': raw['rejectionReason'],
       'approvedBy': raw['approvedBy'] ?? (isApprovedOrAssigned ? 'N/A' : null), // This is the UID
       'approverName': raw['approverName'] ?? null, // New field (may not exist in old records)
@@ -436,6 +448,10 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
       'cancellationReason': raw['cancellationReason'], 
       'cancelledBy': raw['cancellationBy'], 
       'cancellationDateTime': formatDate(raw['cancellationDateTime']), 
+      
+      // NEW DISPLAY FIELDS (May be null if not set yet)
+      'assignedDriverName': raw['assignedDriverName'],
+      'assignedDriverStaffNo': raw['assignedDriverStaffNo'],
     };
   }
 
@@ -471,7 +487,8 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
     String approvedByDisplay = approverName; // <--- FIX: Use the passed name
     
     // Conditional fields for approval PDF
-    final String assignedDriver = finalBookingData['assignedDriver'] ?? 'N/A';
+    // CRITICAL: Assigned driver is now stored as UID, but we need the NAME for the PDF
+    final String assignedDriver = finalBookingData['assignedDriverName'] ?? finalBookingData['assignedDriver'] ?? 'N/A';
     final String keyPickupNote = finalBookingData['keyPickupNote'] ?? 'N/A';
 
     // Data rows for the PDF table (Label : Value)
@@ -761,14 +778,15 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
         
         // ** REFINED EMAIL BODY with instruction for approver **
         String emailMessage;
-        String driverName = finalBookingData['assignedDriver'] ?? 'A driver';
+        // CRITICAL: Read the assigned driver name for the email body
+        String driverName = finalBookingData['assignedDriverName'] ?? finalBookingData['assignedDriver'] ?? 'A driver';
         String keyPickupNote = finalBookingData['keyPickupNote'] ?? 'N/A';
 
         if (isDriverAssigned) {
             emailMessage = 
                 'Your vehicle booking request (ID: ${finalBookingData['bookingId'] ?? 'N/A'}) has been APPROVED.\n\n'
-                'Assigned Driver: $driverName\n\n'
-                'The assigned driver will be in charge of vehicle pickup and drop-off.\n\n';
+                'Assigned Driver: $driverName\n\n';
+
         } else {
             emailMessage = 
                 'Your vehicle booking request (ID: ${finalBookingData['bookingId'] ?? 'N/A'}) has been APPROVED for **Self-Pickup**.\n\n'
@@ -1173,7 +1191,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
     );
   }
 
-  // MODIFIED: Approve logic to use driver name and send email on all approvals
+  // MODIFIED: Approve logic to use DRIVER'S UID in the assignedDriver field (CRITICAL FIX)
   Future<void> _showApproveDialog() async {
     final bool requireDriver = bookingData['requireDriver'] == true;
     
@@ -1200,7 +1218,8 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
       }
     } catch (_) {}
 
-    String? selectedDriverId; 
+    // CRITICAL FIX: Initialize as null, but ensure validation handles it.
+    String? selectedDriverId = null; 
     
     await showDialog(
       context: context,
@@ -1209,9 +1228,8 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
           builder: (context, setState) {
             String? selectedPlate = initialSelectedPlate;
             
-            // NEW LOGIC: Determine if the key pickup note field should be shown
-            // It's shown if driver is not required, OR if approver selects 'No Driver' option
-            final bool showKeyPickupNote = !requireDriver || selectedDriverId == 'NO_DRIVER';
+            // FINAL FIX: Use explicit null check to prevent the NPE
+            final bool showKeyPickupNote = !requireDriver || (selectedDriverId != null && selectedDriverId == 'NO_DRIVER');
 
             return AlertDialog(
               title: const Text('Approve & Assign'),
@@ -1275,13 +1293,14 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                                 child: Text('${d['name']} (${d['id']!.substring(0, 6)}...)', overflow: TextOverflow.ellipsis, maxLines: 1) 
                             )),
                             const DropdownMenuItem(value: 'NO_DRIVER', child: Text('No Driver')),
+                            const DropdownMenuItem(value: null, child: Text('Select an Option', style: TextStyle(color: Colors.grey))),
                           ],
                           onChanged: (value) => setState(() => selectedDriverId = value),
                           validator: (value) => value == null ? 'Please select a driver option.' : null,
                         ),
                         
                         // --- Reason for No Driver (Conditional) ---
-                        if (selectedDriverId == 'NO_DRIVER') ...[
+                        if (showKeyPickupNote && selectedDriverId == 'NO_DRIVER') ...[
                           const SizedBox(height: 10), 
                           TextFormField(
                             controller: noDriverReasonController,
@@ -1379,47 +1398,51 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                       }
                       // =======================================================
                       
-                      // --- START OF DRIVER NAME/ID & EMAIL LOGIC ---
-                      String driverIdForPath = ''; // Document ID for assigned_trip path (Staff ID)
-                      String assignedDriverValue; // Driver's NAME for document field
-                      bool isDriverAssigned = false; 
-                      bool userWillPickup = false; 
+                      // --- START OF DRIVER UID/STAFF NO & NAME RESOLUTION (CRITICAL FIX) ---
+                      String driverStaffNo = '';      
+                      String assignedDriverUID = ''; 
+                      String driverNameForRecord = ''; 
+                      bool isDriverAssigned = false;
+                      bool userWillPickup = !requireDriver || selectedDriverId == 'NO_DRIVER';
 
-                      if (!requireDriver) {
-                          assignedDriverValue = 'No Driver Required';
-                          userWillPickup = true;
-                      } else if (selectedDriverId == 'NO_DRIVER') {
-                          assignedDriverValue = 'No Driver';
-                          userWillPickup = true;
-                      } else {
-                          driverIdForPath = selectedDriverId!; // Document ID
-                          String driverName = 'N/A';
-                          try {
-                              // Find the driver's name from the available list
-                              final driver = _availableDrivers.firstWhere((d) => d['id'] == driverIdForPath);
-                              driverName = driver['name']!;
-                          } catch (_) {
-                              driverName = driverIdForPath; // Fallback to ID if name not found
-                          }
-
-                          assignedDriverValue = driverName; // Driver NAME
+                      if (selectedDriverId != null && selectedDriverId != 'NO_DRIVER') {
+                          driverStaffNo = selectedDriverId!; // Staff No (Doc ID)
                           isDriverAssigned = true;
+                          
+                          // 1. Fetch DRIVER'S UID and NAME using their Staff No (driverStaffNo)
+                          final driverDoc = await FirebaseFirestore.instance.collection('user').doc(driverStaffNo).get();
+                          if (!driverDoc.exists) throw "Assigned driver user document not found for Staff No: $driverStaffNo";
+                          
+                          final driverData = driverDoc.data() as Map<String, dynamic>;
+                          assignedDriverUID = driverData['uid'] ?? driverStaffNo; // CRITICAL: Use the UID for the field
+                          driverNameForRecord = driverData['name'] ?? driverStaffNo;
+                      } else {
+                          // For No Driver or No Driver Required, the field is a placeholder text, not a UID
+                          assignedDriverUID = selectedDriverId ?? 'NO_DRIVER_REQUIRED'; 
+                          driverNameForRecord = assignedDriverUID;
                       }
-                      
+                      // --- END OF DRIVER UID/STAFF NO & NAME RESOLUTION ---
+
                       const String finalStatus = 'APPROVED';
 
                       // ***************************************************************
-                      // * CRITICAL: updateData contains 'approverName' for persistence *
+                      // * CRITICAL FIX: updateData uses the resolved UID in assignedDriver field *
                       // ***************************************************************
                       Map<String, dynamic> updateData = {
                         'status': finalStatus, 
                         'vehiclePlate': vehicleObj['plate'],
                         'vehicleModel': vehicleObj['model'],
-                        // approvedBy stores the UID of the approver (correct for rules)
                         'approvedBy': FirebaseAuth.instance.currentUser?.uid ?? 'Admin', 
-                        'approverName': approverNameForDisplay, // <--- NEW: Approver's Name is added here
+                        'approverName': approverNameForDisplay, 
                         'approvalDateTime': FieldValue.serverTimestamp(),
-                        'assignedDriver': assignedDriverValue, // Uses NAME (or Staff ID if name not found)
+                        
+                        // CRITICAL FIX: This field is now the DRIVER'S UID
+                        'assignedDriver': assignedDriverUID, 
+                        
+                        // NEW FIELD: For record-keeping and display (NAME)
+                        'assignedDriverStaffNo': driverStaffNo.isNotEmpty ? driverStaffNo : assignedDriverUID, 
+                        'assignedDriverName': driverNameForRecord, // Store NAME for display on the Approver/Requester side
+                        
                         'driverRequired': isDriverAssigned,
                       };
                       
@@ -1450,7 +1473,6 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                           .update(updateData);
 
                       // 2. Update Master Approval Status
-                      // THIS IS WHERE THE APPROVER NAME IS SAVED TO 'approval_status'
                       await FirebaseFirestore.instance
                           .collection('approval_status')
                           .doc(bookingId) 
@@ -1460,7 +1482,6 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                       if (isDriverAssigned) {
                           Map<String, dynamic> assignedTripData = Map.from(widget.bookingDetails);
                           
-                          // Ensure we only keep necessary original fields for the driver's trip
                           assignedTripData.removeWhere((key, value) => !['pickupDateTime', 'returnDateTime', 'destination', 'pickupLocation', 'returnLocation', 'pax', 'purpose', 'estimatedKm', 'userId'].contains(key));
                           
                           Map<String, dynamic> updatesForDriver = Map.from(updateData);
@@ -1469,54 +1490,48 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                           assignedTripData.addAll(updatesForDriver);
                           assignedTripData['status'] = 'APPROVED'; 
                           assignedTripData['bookingId'] = bookingId; 
-                          
-                          // ***************************************************************
-                          // * FIX: ADD REQUESTER NAME TO assigned_trip DOCUMENT             *
-                          // ***************************************************************
                           assignedTripData['requesterName'] = _requesterDisplayName;
+                          
+                          // CRITICAL: The assigned_trip document itself now gets the driver's Staff No
+                          assignedTripData['assignedDriverName'] = driverNameForRecord; 
                           
                           await FirebaseFirestore.instance
                               .collection('user')
-                              .doc(driverIdForPath) // Use the stored ID (e.g., 'P02269') for the path
+                              .doc(driverStaffNo) // Use the stored Staff No (ID) for the path
                               .collection('assigned_trip')
                               .doc(bookingId) 
                               .set(assignedTripData); 
                       }
                       
-                      // 4. Send Email Trigger (ALWAYS send email on approval)
+                      // 4. Send Email Trigger 
                       String requesterEmail = '';
                       try {
-                          // Use the original lookup by UID for email (which is correct)
                           final userQuery = await FirebaseFirestore.instance.collection('user').where('uid', isEqualTo: requesterUid).limit(1).get();
                           requesterEmail = userQuery.docs.first.data()?['email'] ?? ''; 
                       } catch (e) {
                           debugPrint('Error fetching user email: $e');
                       }
                       
-                      // FIX: Create a cleaned map for PDF generation
                       Map<String, dynamic> mailDataUpdates = Map.from(updateData);
                       mailDataUpdates.removeWhere((key, value) => value is FieldValue);
                       
                       if (requesterEmail.isNotEmpty) {
-                          // Update local state and bookingData map *before* sending PDF 
-                          // to ensure the latest data is used for PDF generation and local display
                           if (mounted) {
                             setState(() {
-                                // For display on the current page immediately
                                 _approverNameDisplay = approverNameForDisplay; 
                             });
                           }
                           
                           Map<String, dynamic> mailData = {
                             ...bookingData, 
-                            ...mailDataUpdates,  // <-- Use the cleaned map
+                            ...mailDataUpdates, 
                           };
 
-                          await _sendApprovalPdf( // Call the new PDF function
+                          await _sendApprovalPdf( 
                             toEmail: requesterEmail,
                             finalBookingData: mailData, 
                             isDriverAssigned: isDriverAssigned,
-                            approverName: approverNameForDisplay, // <--- PASS NAME
+                            approverName: approverNameForDisplay, 
                           );
                           
                       } else {
@@ -1525,13 +1540,11 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                             backgroundColor: kWarning,
                           ));
                       }
-                      // --- END OF FIX ---
 
                       if (mounted) {
                         Navigator.pop(dialogContext);
                         _showConfirmationDialog(
                           title: 'Booking Approved',
-                          // MODIFIED confirmation message
                           content: 'Booking has been approved successfully. The email client has been launched with the PDF attachment. Please check the email body for the recipient address.', 
                         );
                       }
@@ -1674,7 +1687,9 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
     final String currentStatus = (bookingData['status']?.toUpperCase() ?? 'PENDING');
     final bool showApprovalInfo = (currentStatus == 'APPROVED' || currentStatus == 'COMPLETED');
     final bool showCancellationInfo = (currentStatus == 'CANCELLED'); // Check for standardized status
-    final bool showAssignedDriver = currentStatus != 'PENDING' && (bookingData['driverName'] != null && bookingData['driverName'] != 'N/A' && bookingData['driverName'] != 'No Driver' && bookingData['driverName'] != 'No Driver Required' && bookingData['driverName'].toString().trim().isNotEmpty);
+    
+    // CRITICAL: Check the assignedDriverName field for display
+    final bool showAssignedDriver = currentStatus != 'PENDING' && (bookingData['assignedDriverName'] != null && bookingData['assignedDriverName'] != 'N/A' && bookingData['assignedDriverName'] != 'No Driver' && bookingData['assignedDriverName'] != 'No Driver Required' && bookingData['assignedDriverName'].toString().trim().isNotEmpty);
 
     return Scaffold(
       backgroundColor: kBackgroundColor,
@@ -1752,7 +1767,6 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
 
                     _buildHighlightableDetailRow('Vehicle Type (Plate Number)', '${bookingData['model']} (${bookingData['plate']})'),
                     
-                    // Date/Time are not typically searched, but keeping logic standard
                     _buildInfoRow('Pick-Up Date & Time', bookingData['pickupDate']),
                     _buildInfoRow('Return Date & Time', bookingData['returnDate']),
                     
@@ -1760,7 +1774,6 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
 
                     _buildInfoRow('Require Driver', (bookingData['requireDriver'] == true) ? 'Yes' : 'No'),
                     
-                    // Locations and Purpose
                     _buildHighlightableDetailRow('Destination', bookingData['destination']),
                     _buildHighlightableDetailRow('Pick-Up Location', bookingData['pickupLocation']),
                     _buildHighlightableDetailRow('Return Location', bookingData['returnLocation']),
@@ -1771,12 +1784,11 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
 
                     // --- NON-HIGHLIGHTABLE (Utility/Status Info) ---
                     
-                    // The document section now triggers the pop-up dialog
                     _buildDownloadableInfoRow('Supported Document', bookingData['uploadedDocName'], bookingData['uploadedDocumentBase64']),
                     
                     // Driver info
                     if (showAssignedDriver)
-                      _buildHighlightableDetailRow('Approved Driver', bookingData['driverName']),
+                      _buildHighlightableDetailRow('Approved Driver', bookingData['assignedDriverName']),
 
                     // NEW: Key Pickup Note (Highlight with approved color)
                     _buildHighlightedInfoRow('Key Pickup Note', bookingData['keyPickupNote'], kApprovedColor),
@@ -1799,9 +1811,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
     );
   }
   
-  // ** MODIFIED ROW BUILDER TO USE HIGHLIGHTING **
   Widget _buildHighlightableDetailRow(String title, String? value) {
-    // If value is null/empty/N/A, treat it as non-existent unless it's a key user detail.
     if (value == null || value == 'N/A' || value.trim().isEmpty) {
       if(title != 'Requester' && title != 'Department' && title != 'Approved Driver') return const SizedBox.shrink();
     }
@@ -1817,7 +1827,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
           const SizedBox(height: 4),
           _buildDetailHighlightedText(
             displayValue, 
-            widget.searchQuery, // Use the query passed to the detail page
+            widget.searchQuery, 
             valueStyle: const TextStyle(fontSize: 16, color: Color(0xFF2E3A59)),
           ),
           const Divider(height: 16),
@@ -1825,7 +1835,6 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
       ),
     );
   }
-  // ** END MODIFIED ROW BUILDER **
 
   Widget _buildApproverHeader(String? pickupDate, String? status) {
     final dateParts = (pickupDate ?? 'N/A • N/A').split('•');
@@ -1876,7 +1885,6 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
     );
   }
 
-  // MODIFIED: Generates multiple options for calling based on _adminList
   Widget _buildPhoneIconButton() {
     final String? requesterNumber = _requesterPhoneNumber;
     final bool hasRequesterNumber = requesterNumber != null && requesterNumber.trim().isNotEmpty;
@@ -1884,13 +1892,11 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
     
     final bool hasAdmins = _adminList.isNotEmpty;
 
-    return PopupMenuButton<String>( // Value is the phone number to call, or 'requester'
+    return PopupMenuButton<String>( 
       onSelected: (result) {
         if (result == 'requester') { 
-            // The requester option has already checked for number existence
             AppActions.callNumber(requesterNumber!); 
         } else if (result.isNotEmpty && result != 'loading') {
-            // result is one of the admin numbers or fallback
             AppActions.callNumber(result); 
         } else {
              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
@@ -1905,7 +1911,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
         // 1. Requester option
         entries.add(
           PopupMenuItem<String>(
-            value: hasRequesterNumber ? 'requester' : 'no_requester', // Use 'requester' as a magic string
+            value: hasRequesterNumber ? 'requester' : 'no_requester', 
             enabled: hasRequesterNumber,
             child: ListTile(
               leading: const Icon(Icons.person),
@@ -1932,12 +1938,11 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                 child: Center(child: Text('Loading Admins...')),
              ));
         } else if (hasAdmins) {
-            // Add an entry for each fetched admin
             for (int i = 0; i < _adminList.length; i++) {
                 final admin = _adminList[i];
                 entries.add(
                     PopupMenuItem<String>(
-                        value: admin.phoneNumber, // The phone number is the value
+                        value: admin.phoneNumber, 
                         child: ListTile(
                             leading: const Icon(Icons.support_agent, color: kPrimaryDarkColor),
                             title: Text('${admin.name}', style: const TextStyle(fontWeight: FontWeight.bold)),
@@ -1950,7 +1955,6 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                 );
             }
         } else {
-            // No admins found, show fallback
             entries.add(
                 PopupMenuItem<String>(
                     value: AppActions.fallbackAdminPhoneNumber, 
@@ -1976,7 +1980,6 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
     );
   }
 
-  // RENAMED to _buildInfoRow for non-highlightable/simple rows
   Widget _buildInfoRow(String title, String? value) {
     if (value == null || value == 'N/A' || value.trim().isEmpty) {
       if(title != 'Department' && title != 'Requester') return const SizedBox.shrink();
@@ -1984,7 +1987,6 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
     return _buildBaseInfoRow(title, value ?? 'N/A');
   }
   
-  // Base row widget now used only for non-highlightable fields (like Dates/Pax)
   Widget _buildBaseInfoRow(String title, String value) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 12.0),
@@ -2041,7 +2043,6 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
     );
   }
 
-  // Used for rejection/reason fields which are already highlighted by color
   Widget _buildHighlightedInfoRow(String title, String? value, Color textColor) {
     if (value == null || value.trim().isEmpty) return const SizedBox.shrink();
     return Padding(
@@ -2051,7 +2052,6 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
         children: [
           Text(title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Color(0xFF8B97A6))),
           const SizedBox(height: 4),
-          // We can also apply the generic highlighting here, but keeping the original color highlighting as requested
           Text(value, style: TextStyle(fontSize: 16, color: textColor, fontWeight: FontWeight.w500)), 
           const Divider(height: 16),
         ],
@@ -2088,14 +2088,12 @@ Widget _buildApproverActionButtons() {
                       duration: Duration(seconds: 2),
                   ));
                   
-                  // Force token refresh
                   try {
                       await currentUser.getIdTokenResult(true); 
                   } catch (e) {
                        debugPrint('Token Refresh Failed: $e');
                   }
                   
-                  // Check if the current user (Approver) has a document ID that is NOT their UID
                   try {
                       final approverQuery = await FirebaseFirestore.instance
                           .collection('user')
@@ -2111,7 +2109,6 @@ Widget _buildApproverActionButtons() {
                           return;
                       }
 
-                      // If successful, call the dialog
                       _showApproveDialog();
 
                   } catch (e) {
@@ -2149,7 +2146,6 @@ Widget _buildApproverActionButtons() {
     
     return const SizedBox.shrink();
   }
-  // *** END MODIFIED METHOD ***
 }
 
 // =========================================================
@@ -2184,7 +2180,7 @@ class _SuperCalendarDialogWidgetState extends State<SuperCalendarDialogWidget> {
 
   DateTime _monthForPage(int page) => DateTime(_baseMonth.year, _baseMonth.month + (page - 120), 1);
 
-  // FIXED: Fetch super bookings with actual name and departmentName from the user collection
+  // FIXED: Fetch super bookings to correctly map Requester details
   Future<void> _fetchSuperBookings(DateTime month) async {
     if (!mounted) return;
     setState(() => _isLoadingSuper = true);
