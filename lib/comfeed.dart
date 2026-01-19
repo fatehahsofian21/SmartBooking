@@ -95,15 +95,17 @@ class _ComfeedPageState extends State<ComfeedPage> {
               )
             : Row( // Combined title and dropdown filter
                 children: [
-                  const Text('C/F: '),
+                  const Text(' '),
                   Flexible(
                     child: DropdownButton<String>(
-                      value: _selectedSourceFilter,
+                      value: _selectedSourceFilter.isNotEmpty 
+                        ? _selectedSourceFilter 
+                        : 'All Sources',  // Ensure there's always a valid value
                       dropdownColor: kPrimaryColor,
                       style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 17),
                       icon: const Icon(Icons.filter_list_rounded, color: Colors.white),
                       underline: const SizedBox(),
-                      items: <String>['All Sources', 'User to Driver', 'Driver to User', 'Driver Rating'] // Added Driver Rating
+                      items: <String>['All Sources', 'User to Driver', 'Driver to User', 'Driver Rating']  // List should not be empty
                             .map<DropdownMenuItem<String>>((String value) {
                               return DropdownMenuItem<String>(
                                 value: value,
@@ -112,7 +114,7 @@ class _ComfeedPageState extends State<ComfeedPage> {
                             }).toList(),
                       onChanged: (String? newValue) {
                         setState(() {
-                          _selectedSourceFilter = newValue!;
+                          _selectedSourceFilter = newValue ?? 'All Sources'; // Ensure a default value is set
                           // Clear search on major filter change
                           _searchController.clear();
                           _searchQuery = '';

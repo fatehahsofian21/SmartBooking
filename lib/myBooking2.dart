@@ -2110,7 +2110,7 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
                           Text(b.booking.vehiclePlate, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
                           const SizedBox(height: 6),
                           // CHANGED: Use requesterName and requesterDepartment correctly
-                          Text('${b.requesterName}', style: const TextStyle(fontWeight: FontWeight.w600, color: kPrimaryDarkColor)), 
+                          Text(b.requesterName, style: const TextStyle(fontWeight: FontWeight.w600, color: kPrimaryDarkColor)), 
                           const SizedBox(height: 4),
                           Text(b.requesterDepartment, style: const TextStyle(color: Colors.black54, fontSize: 13)), 
                           const SizedBox(height: 6),
@@ -2200,7 +2200,7 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
     final rows = ((firstWeekday + daysInMonth + 6) ~/ 7);
     final screenW = MediaQuery.of(context).size.width;
     final availableWidth = screenW - 48;
-    final totalCrossSpacing = 8.0 * (7 - 1);
+    final totalCrossSpacing = 8.0 * (7 - 1);                                                                                              
     final cellWidth = (availableWidth - totalCrossSpacing) / 7.0;
     
     final cellHeight = cellWidth * 1.0; 

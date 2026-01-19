@@ -436,7 +436,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
       
       'rejectionReason': raw['rejectionReason'],
       'approvedBy': raw['approvedBy'] ?? (isApprovedOrAssigned ? 'N/A' : null), // This is the UID
-      'approverName': raw['approverName'] ?? null, // New field (may not exist in old records)
+      'approverName': raw['approverName'], // New field (may not exist in old records)
       'approvalDateTime': formatDate(raw['approvalDateTime']),
       'vehicleChangeReason': raw['vehicleChangeReason'], // Added for completeness
       'noDriverReason': raw['noDriverReason'], // Added for completeness
@@ -1082,7 +1082,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                                 .limit(1)
                                 .get();
                             if (rejecterQuery.docs.isNotEmpty) {
-                                final data = rejecterQuery.docs.first.data() as Map<String, dynamic>;
+                                final data = rejecterQuery.docs.first.data();
                                 rejecterNameForDisplay = data['name'] ?? 'Admin'; 
                             } else {
                                 rejecterNameForDisplay = currentUser.email ?? 'Admin';
@@ -1141,7 +1141,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                     String requesterEmail = '';
                     try {
                         final userQuery = await FirebaseFirestore.instance.collection('user').where('uid', isEqualTo: requesterUid).limit(1).get();
-                        requesterEmail = userQuery.docs.first.data()?['email'] ?? ''; 
+                        requesterEmail = userQuery.docs.first.data()['email'] ?? ''; 
                     } catch (e) {
                         debugPrint('Error fetching user email for rejection: $e');
                     }
@@ -1219,7 +1219,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
     } catch (_) {}
 
     // CRITICAL FIX: Initialize as null, but ensure validation handles it.
-    String? selectedDriverId = null; 
+    String? selectedDriverId; 
     
     await showDialog(
       context: context,
@@ -1371,7 +1371,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                                   .limit(1)
                                   .get();
                               if (approverQuery.docs.isNotEmpty) {
-                                  final data = approverQuery.docs.first.data() as Map<String, dynamic>;
+                                  final data = approverQuery.docs.first.data();
                                   approverNameForDisplay = data['name'] ?? 'Admin'; 
                               } else {
                                   approverNameForDisplay = currentUser.email ?? 'Admin';
@@ -1507,7 +1507,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                       String requesterEmail = '';
                       try {
                           final userQuery = await FirebaseFirestore.instance.collection('user').where('uid', isEqualTo: requesterUid).limit(1).get();
-                          requesterEmail = userQuery.docs.first.data()?['email'] ?? ''; 
+                          requesterEmail = userQuery.docs.first.data()['email'] ?? ''; 
                       } catch (e) {
                           debugPrint('Error fetching user email: $e');
                       }
@@ -1888,7 +1888,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
   Widget _buildPhoneIconButton() {
     final String? requesterNumber = _requesterPhoneNumber;
     final bool hasRequesterNumber = requesterNumber != null && requesterNumber.trim().isNotEmpty;
-    final String requesterNumberDisplay = hasRequesterNumber ? requesterNumber! : 'N/A (Not set)';
+    final String requesterNumberDisplay = hasRequesterNumber ? requesterNumber : 'N/A (Not set)';
     
     final bool hasAdmins = _adminList.isNotEmpty;
 
@@ -1945,7 +1945,7 @@ class _AppBookingDetailPageState extends State<AppBookingDetailPage> {
                         value: admin.phoneNumber, 
                         child: ListTile(
                             leading: const Icon(Icons.support_agent, color: kPrimaryDarkColor),
-                            title: Text('${admin.name}', style: const TextStyle(fontWeight: FontWeight.bold)),
+                            title: Text(admin.name, style: const TextStyle(fontWeight: FontWeight.bold)),
                             subtitle: Text('Office No: ${admin.phoneNumber}'),
                             trailing: const Icon(Icons.call, color: kApprovedColor),
                             contentPadding: EdgeInsets.zero,

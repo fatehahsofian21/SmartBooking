@@ -38,6 +38,37 @@ class _DriDashState extends State<DriDash> {
         .snapshots();
   }
 
+  // ================= MODIFIED: LIVE STATUS SYNC HELPER =================
+  Future<List<Map<String, dynamic>>> _enrichItemsWithLiveStatus(List<QueryDocumentSnapshot> docs) async {
+    List<Map<String, dynamic>> enrichedList = [];
+    
+    for (var doc in docs) {
+      Map<String, dynamic> data = doc.data() as Map<String, dynamic>;
+      // Doc ID in subcollection or the stored bookingId field
+      String bookingId = data['bookingId'] ?? doc.id;
+
+      try {
+        // Fetch the source of truth from approval_status collection
+        DocumentSnapshot liveStatusDoc = await FirebaseFirestore.instance
+            .collection('approval_status')
+            .doc(bookingId)
+            .get();
+
+        if (liveStatusDoc.exists) {
+          final liveData = liveStatusDoc.data() as Map<String, dynamic>;
+          // Override the local status with the live status from the main collection
+          data['status'] = (liveData['status'] ?? data['status'] ?? 'APPROVED').toString().toUpperCase();
+        }
+      } catch (e) {
+        debugPrint("Error syncing status for $bookingId: $e");
+      }
+      
+      data['docId'] = doc.id;
+      enrichedList.add(data);
+    }
+    return enrichedList;
+  }
+
   // ================= DYNAMIC POPUP LOGIC =================
   void _checkAndShowProfilePopup(Map<String, dynamic> userData) {
     if (_hasShownIncompleteDialog) return;
@@ -117,9 +148,11 @@ class _DriDashState extends State<DriDash> {
     return null;
   }
 
+  // MODIFIED STATUS LOGIC: Exclude COMPLETED/REJECTED from summary list
   bool _shouldShowTrip(Map<String, dynamic> data) {
-    String status = (data['status'] ?? "").toString().toLowerCase();
-    if (status != "ongoing" && status != "approved" && status != "assigned") return false;
+    String status = (data['status'] ?? "").toString().toUpperCase();
+    if (status == "COMPLETED" || status == "COMPLETE" || status == "REJECTED") return false;
+    
     DateTime? pickup = _getDateTimeFromData(data['pickupDateTime']);
     if (pickup == null) return false;
     DateTime now = DateTime.now();
@@ -129,6 +162,7 @@ class _DriDashState extends State<DriDash> {
     return now.isBefore(timeWindowEnd);
   }
 
+  // MODIFIED STATUS LOGIC: Exclude if status changed from APPROVED
   bool _shouldShowBooking(Map<String, dynamic> data) {
     String status = (data['status'] ?? "").toString().toUpperCase();
     if (status != "APPROVED") return false;
@@ -288,29 +322,35 @@ class _DriDashState extends State<DriDash> {
                       ),
                       const SizedBox(height: 30),
 
+                      // MODIFIED: Stream with Future live-sync
                       StreamBuilder<QuerySnapshot>(
-                        // Upcoming Trip: Uses the user document ID (which is the Staff No.) for subcollection query. This is fine.
                         stream: FirebaseFirestore.instance.collection('user').doc(docId).collection('assigned_trip').snapshots(),
                         builder: (context, tripSnapshot) {
-                          List<Map<String, dynamic>> trips = [];
-                          if (tripSnapshot.hasData) {
-                            for (var doc in tripSnapshot.data!.docs) {
-                              var data = doc.data() as Map<String, dynamic>;
-                              data['docId'] = doc.id;
-                              if (_shouldShowTrip(data)) trips.add(data);
+                          if (!tripSnapshot.hasData) return const SizedBox.shrink();
+
+                          return FutureBuilder<List<Map<String, dynamic>>>(
+                            future: _enrichItemsWithLiveStatus(tripSnapshot.data!.docs),
+                            builder: (context, liveSnapshot) {
+                              List<Map<String, dynamic>> trips = [];
+                              if (liveSnapshot.hasData) {
+                                for (var item in liveSnapshot.data!) {
+                                  if (_shouldShowTrip(item)) trips.add(item);
+                                }
+                              }
+                              
+                              return _CollapsibleCardStack(
+                                title: 'Upcoming Trip',
+                                items: trips,
+                                isExpanded: _isTripStackExpanded,
+                                onToggle: () => setState(() => _isTripStackExpanded = !_isTripStackExpanded),
+                                cardBuilder: (item) => _TripInfoCard(
+                                  item: item, 
+                                  onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => DriBookingDetailPage(bookingDetails: item))),
+                                  formattedTime: _formatBookingSubtitle(item),
+                                ),
+                                showPulsingDot: trips.isNotEmpty,
+                              );
                             }
-                          }
-                          return _CollapsibleCardStack(
-                            title: 'Upcoming Trip',
-                            items: trips,
-                            isExpanded: _isTripStackExpanded,
-                            onToggle: () => setState(() => _isTripStackExpanded = !_isTripStackExpanded),
-                            cardBuilder: (item) => _TripInfoCard(
-                              item: item, 
-                              onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => DriBookingDetailPage(bookingDetails: item))),
-                              formattedTime: _formatBookingSubtitle(item),
-                            ),
-                            showPulsingDot: trips.isNotEmpty,
                           );
                         },
                       ),
@@ -319,33 +359,39 @@ class _DriDashState extends State<DriDash> {
                 },
               ),
               const SizedBox(height: 24),
+              // MODIFIED: Stream with Future live-sync
               StreamBuilder<QuerySnapshot>(
-                // Upcoming Booking: Now uses the Staff No. (_staffNo) instead of the Firebase Auth UID (userId)
                 stream: (_staffNo == null || _staffNo!.isEmpty)
-                    ? Stream.empty() // Return an empty stream if staffNo is not yet available
+                    ? Stream.empty() 
                     : FirebaseFirestore.instance.collection('trip_status')
-                        .where('userId', isEqualTo: _staffNo) // **FIXED: Use _staffNo (P01427) here**
+                        .where('userId', isEqualTo: _staffNo) 
                         .where('status', isEqualTo: 'APPROVED').snapshots(),
                 builder: (context, snapshot) {
-                  List<Map<String, dynamic>> bookings = [];
-                  if (snapshot.hasData) {
-                    for (var doc in snapshot.data!.docs) {
-                      var data = doc.data() as Map<String, dynamic>;
-                      data['docId'] = doc.id;
-                      if (_shouldShowBooking(data)) bookings.add(data);
+                  if (!snapshot.hasData) return const SizedBox.shrink();
+
+                  return FutureBuilder<List<Map<String, dynamic>>>(
+                    future: _enrichItemsWithLiveStatus(snapshot.data!.docs),
+                    builder: (context, liveSnapshot) {
+                      List<Map<String, dynamic>> bookings = [];
+                      if (liveSnapshot.hasData) {
+                        for (var item in liveSnapshot.data!) {
+                          if (_shouldShowBooking(item)) bookings.add(item);
+                        }
+                      }
+                      
+                      return _CollapsibleCardStack(
+                        title: 'Upcoming Booking',
+                        items: bookings,
+                        isExpanded: _isBookingStackExpanded,
+                        onToggle: () => setState(() => _isBookingStackExpanded = !_isBookingStackExpanded),
+                        cardBuilder: (item) => _BookingInfoCard(
+                          item: item, 
+                          onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => DriBookingDetailPage(bookingDetails: item))),
+                          subtitle: _formatBookingSubtitle(item),
+                        ),
+                        showPulsingDot: bookings.isNotEmpty,
+                      );
                     }
-                  }
-                  return _CollapsibleCardStack(
-                    title: 'Upcoming Booking',
-                    items: bookings,
-                    isExpanded: _isBookingStackExpanded,
-                    onToggle: () => setState(() => _isBookingStackExpanded = !_isBookingStackExpanded),
-                    cardBuilder: (item) => _BookingInfoCard(
-                      item: item, 
-                      onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => DriBookingDetailPage(bookingDetails: item))),
-                      subtitle: _formatBookingSubtitle(item),
-                    ),
-                    showPulsingDot: bookings.isNotEmpty,
                   );
                 },
               ),
@@ -418,8 +464,23 @@ class _TripInfoCard extends StatelessWidget {
             Expanded(child: Text(formattedTime.split('•')[0], style: const TextStyle(color: kPrimaryColor, fontSize: 14, fontWeight: FontWeight.bold))),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-              decoration: BoxDecoration(color: status == "ONGOING" ? Colors.green.shade100 : kPrimaryColor.withOpacity(0.1), borderRadius: BorderRadius.circular(4)),
-              child: Text(status, style: TextStyle(color: status == "ONGOING" ? Colors.green : kPrimaryColor, fontSize: 10, fontWeight: FontWeight.bold)),
+              // MODIFIED: Added color logic for COMPLETED
+              decoration: BoxDecoration(
+                color: (status == "ONGOING" || status == "COMPLETED" || status == "COMPLETE") 
+                    ? Colors.green.shade100 
+                    : kPrimaryColor.withOpacity(0.1), 
+                borderRadius: BorderRadius.circular(4)
+              ),
+              child: Text(
+                status, 
+                style: TextStyle(
+                  color: (status == "ONGOING" || status == "COMPLETED" || status == "COMPLETE") 
+                      ? Colors.green 
+                      : kPrimaryColor, 
+                  fontSize: 10, 
+                  fontWeight: FontWeight.bold
+                )
+              ),
             ),
           ]),
           Text(formattedTime.contains('•') ? formattedTime.split('•')[1] : formattedTime, style: TextStyle(color: Colors.grey[800], fontSize: 13, fontWeight: FontWeight.w500)),
