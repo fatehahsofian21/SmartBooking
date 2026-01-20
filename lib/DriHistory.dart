@@ -162,33 +162,80 @@ class _DriHistoryPageState extends State<DriHistoryPage> {
   
   // Function to fetch driver's approved trips from Firebase (Unchanged logic for fetching)
   Future<void> _fetchDriverTrips() async {
-    final String currentDriverId = _auth.currentUser?.uid ?? _driverIdFallback;
-    
-    if (currentDriverId.isEmpty || currentDriverId == _driverIdFallback) {
-         debugPrint('Using Fallback Driver ID: $currentDriverId');
+    // Resolve the driver's document id (staffNo) under `user` collection.
+    String currentDriverId = _driverIdFallback;
+    final firebaseUser = _auth.currentUser;
+    if (firebaseUser != null) {
+      try {
+        final userQuery = await FirebaseFirestore.instance
+            .collection('user')
+            .where('uid', isEqualTo: firebaseUser.uid)
+            .limit(1)
+            .get();
+
+        if (userQuery.docs.isNotEmpty) {
+          currentDriverId = userQuery.docs.first.id; // document id (staffNo)
+        } else {
+          // If we couldn't find the staffNo doc, fall back to UID (best-effort)
+          currentDriverId = firebaseUser.uid;
+          debugPrint('Driver staffNo not found, falling back to UID: ${firebaseUser.uid}');
+        }
+      } catch (e) {
+        debugPrint('Error resolving driver document id: $e');
+        currentDriverId = _driverIdFallback;
+      }
     }
-    
+
     setState(() => _isLoading = true);
 
     try {
-      final snapshot = await FirebaseFirestore.instance
+      // 1. Get local assigned_trip docs
+      final assignedSnapshot = await FirebaseFirestore.instance
           .collection('user')
           .doc(currentDriverId)
           .collection('assigned_trip')
           .get();
 
-      final fetchedTrips = snapshot.docs.map((doc) {
+      // 2. For each trip, fetch LIVE status from approval_status
+      final fetchedTrips = <Map<String, dynamic>>[];
+      
+      for (var doc in assignedSnapshot.docs) {
         final data = doc.data();
+        final bookingId = data['bookingId'] ?? doc.id;
+        
+        // ✅ FIX: Fetch live status from master collection
+        try {
+          final liveStatusDoc = await FirebaseFirestore.instance
+              .collection('approval_status')
+              .doc(bookingId)
+              .get();
+          
+          if (liveStatusDoc.exists) {
+            final liveData = liveStatusDoc.data() as Map<String, dynamic>;
+            // Update local data with live status
+            data['status'] = liveData['status'] ?? data['status'];
+            
+            // For ONGOING trips, also sync the return details
+            if (liveData['status']?.toString().toUpperCase() == 'ONGOING') {
+              data['returnDate'] = liveData['returnDateTime'] ?? data['returnDateTime'] ?? data['returnDate'];
+              data['returnLocation'] = liveData['returnLocation'] ?? data['returnLocation'];
+              data['originalPickupLocation'] = data['pickupLocation'];
+              data['originalDestination'] = data['destination'];
+              data['isReturnLeg'] = true;
+            }
+          }
+        } catch (e) {
+          debugPrint('Error fetching live status for $bookingId: $e');
+        }
         
         data.putIfAbsent('bookingId', () => doc.id);
         data.putIfAbsent('status', () => 'Approved'); 
         data.putIfAbsent('returnDate', () => data['returnDateTime'] ?? data['pickupDateTime']); 
         data.putIfAbsent('pickupDate', () => data['pickupDateTime']);
-        // Ensure userId is present for "Booked By" display
         data.putIfAbsent('userId', () => data['userID'] ?? 'N/A'); 
         
-        return data; 
-      }).toList();
+        fetchedTrips.add(data);
+      }
 
       if(mounted) {
         setState(() {

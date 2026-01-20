@@ -339,10 +339,16 @@ class _DriTripPageState extends State<DriTripPage> {
       return;
     }
 
-    final String? loggedInDriverUid = FirebaseAuth.instance.currentUser?.uid;
-    final String? currentDriverStaffNo = await _getCurrentDriverStaffNo();
+    // Logged-in driver UID (may be null)
+    final String? loggedInDriverUid = FirebaseAuth.instance.currentUser?.uid ?? widget.tripDetails['assignedDriver'];
 
-    if (loggedInDriverUid == null || currentDriverStaffNo == null) {
+    // Resolve current driver Staff No (doc ID). Try helper, then fallback to tripDetails value.
+    String? currentDriverStaffNo = await _getCurrentDriverStaffNo();
+    currentDriverStaffNo = (currentDriverStaffNo != null && currentDriverStaffNo.isNotEmpty)
+        ? currentDriverStaffNo
+        : (widget.tripDetails['assignedDriverStaffNo'] ?? '');
+
+    if (loggedInDriverUid == null || currentDriverStaffNo == null || currentDriverStaffNo.toString().isEmpty) {
       // ignore: avoid_print
       print('FIREBASE WRITE ERROR: Missing required driver UID or Staff No. Aborting write.');
       if (mounted) {
@@ -353,17 +359,50 @@ class _DriTripPageState extends State<DriTripPage> {
       return;
     }
 
-    final String? requesterId = widget.tripDetails['userId'];
-    if (requesterId == null) {
+    // Resolve requester document ID (staffNo doc id) from stored userId (which might be UID)
+    final dynamic rawRequesterId = widget.tripDetails['userId'];
+    String requesterDocId = rawRequesterId?.toString() ?? '';
+    String requesterUidValue = ''; // keep original UID if available
+
+    if (requesterDocId.isNotEmpty) {
+      try {
+        // If userId is a UID, find the doc id
+        final q = await FirebaseFirestore.instance
+            .collection('user')
+            .where('uid', isEqualTo: requesterDocId)
+            .limit(1)
+            .get();
+        if (q.docs.isNotEmpty) {
+          requesterUidValue = requesterDocId;
+          requesterDocId = q.docs.first.id;
+        } else {
+          // If query returned nothing, maybe userId already is the staff doc id
+          // Try to read that document to confirm existence
+          final doc = await FirebaseFirestore.instance.collection('user').doc(requesterDocId).get();
+          if (!doc.exists) {
+            // Unknown requester id, clear to avoid invalid writes
+            requesterUidValue = '';
+            requesterDocId = '';
+          }
+        }
+      } catch (e) {
+        // ignore: avoid_print
+        print('Error resolving requester doc id: $e');
+        requesterDocId = '';
+      }
+    }
+
+    if (requesterDocId.isEmpty) {
+      // We can still proceed with some writes (trip_status / approval_status) but skip per-user booking path
+      // warn and continue
       // ignore: avoid_print
-      print('FIREBASE WRITE ERROR: Requester userId is null. Aborting write.');
-      return;
+      print('Warning: Requester docId not resolved. Skipping update to user/<staffNo>/bookings path.');
     }
 
     final String driverStage = stage.toString().split('.').last;
     final bool isReturnTripUI = _currentSegmentLabel == 'Return Trip';
 
-    // Determine if this completion is the FINAL completion or just outbound completion.
+    // Determine final vs ongoing (existing logic)
     DateTime? originalReturnDT;
     try {
       if (widget.tripDetails['returnDateTime'] is Timestamp) {
@@ -377,14 +416,10 @@ class _DriTripPageState extends State<DriTripPage> {
         widget.tripDetails['returnLocation'].toString().trim().isNotEmpty &&
         widget.tripDetails['returnLocation'].toString() != 'N/A');
 
-    // If we are on return UI, completion is final.
-    // If we are on outbound UI, completion is final ONLY if no return trip exists.
     final bool isFinalCompletion = isReturnTripUI || !hasReturnTrip;
 
-    // Compute overall status to write
     String overallStatusToWrite = (widget.tripDetails['status'] ?? 'APPROVED').toString().toUpperCase();
 
-    // OPTIONAL: once driver starts moving beyond pickup, you can mark overall ONGOING
     if (!isReturnTripUI && (stage == TripStage.enRouteToDestination || stage == TripStage.arrivedAtDestination)) {
       overallStatusToWrite = 'ONGOING';
       widget.tripDetails['status'] = 'ONGOING';
@@ -397,12 +432,11 @@ class _DriTripPageState extends State<DriTripPage> {
 
     final statusMap = {
       'bookingId': bookingId,
-      // ✅ overall status (THIS is what detail page should read)
       'status': overallStatusToWrite,
-      // ✅ driver stage for realtime driver flow
       'driverStage': driverStage,
       'timestamp': FieldValue.serverTimestamp(),
       'statusTimestamp': FieldValue.serverTimestamp(),
+      // keep the assignedDriver as UID for traceability and also store staffNo separately
       'assignedDriver': loggedInDriverUid,
       'assignedDriverStaffNo': currentDriverStaffNo,
       'driverName': _driverName,
@@ -416,13 +450,12 @@ class _DriTripPageState extends State<DriTripPage> {
     };
 
     final approvalStatusUpdateMap = {
-      // ✅ Keep admin status consistent too
       'status': overallStatusToWrite,
       'driverStage': driverStage,
       'timestamp': FieldValue.serverTimestamp(),
       'statusTimestamp': FieldValue.serverTimestamp(),
       'assignedDriver': loggedInDriverUid,
-      'userId': requesterId,
+      'userId': requesterUidValue.isNotEmpty ? requesterUidValue : rawRequesterId,
     };
 
     try {
@@ -434,13 +467,13 @@ class _DriTripPageState extends State<DriTripPage> {
           .doc(bookingId)
           .set(approvalStatusUpdateMap, SetOptions(merge: true));
 
-      // ✅ Only update bookings subcollections at stage == completed (segment end)
+      // Only update bookings subcollections at segment completed (existing logic)
       if (stage == TripStage.completed) {
         final requesterUpdate = <String, dynamic>{
           'timestamp': FieldValue.serverTimestamp(),
           'statusTimestamp': FieldValue.serverTimestamp(),
           'assignedDriver': loggedInDriverUid,
-          'userId': requesterId,
+          'userId': requesterUidValue.isNotEmpty ? requesterUidValue : rawRequesterId,
           'status': overallStatusToWrite,
         };
 
@@ -460,11 +493,7 @@ class _DriTripPageState extends State<DriTripPage> {
 
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text(
-                  'Outbound complete — switched to ONGOING (Return Trip).',
-                ),
-              ),
+              const SnackBar(content: Text('Outbound complete — switched to ONGOING (Return Trip).')),
             );
           }
         } else {
@@ -481,17 +510,17 @@ class _DriTripPageState extends State<DriTripPage> {
           }
         }
 
-        // Update requester bookings
-        if (requesterId.isNotEmpty) {
+        // Update requester bookings ONLY if we resolved a requesterDocId
+        if (requesterDocId.isNotEmpty) {
           await FirebaseFirestore.instance
               .collection('user')
-              .doc(requesterId)
+              .doc(requesterDocId)
               .collection('bookings')
               .doc(bookingId)
               .set(requesterUpdate, SetOptions(merge: true));
         }
 
-        // Update driver assigned_trip (driver staffNo path)
+        // Update driver assigned_trip using driver staffNo doc id
         if (currentDriverStaffNo.isNotEmpty) {
           await FirebaseFirestore.instance
               .collection('user')
@@ -520,7 +549,7 @@ class _DriTripPageState extends State<DriTripPage> {
       }
     } on FirebaseException catch (e) {
       // ignore: avoid_print
-      print('FIREBASE WRITE ERROR: Failed to update status for $bookingId: ${e.code}');
+      print('FIREBASE WRITE ERROR: Failed to update status for $bookingId: ${e.code} - ${e.message}');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Firebase Write FAILED: ${e.code}')),

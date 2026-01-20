@@ -1,22 +1,19 @@
-import 'dart:convert'; // REQUIRED for Base64
-import 'dart:typed_data'; // REQUIRED for Image processing
+
+import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
-import 'package:cloud_firestore/cloud_firestore.dart'; 
-import 'package:firebase_auth/firebase_auth.dart';     
-import 'package:intl/intl.dart';                      
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:intl/intl.dart';
 import 'package:flutter_rating_bar/flutter_rating_bar.dart';
 import 'package:smartbooking/Vbooking.dart';
-import 'package:url_launcher/url_launcher.dart'; 
-// Ensure you have your own imports for Vbooking.dart and dashboard2.dart
-// import 'Vbooking.dart'; // Self-reference is usually not needed if this is the main file
-import 'dashboard2.dart'; 
-import 'dashboard.dart'; // NEW: Import for DashboardScreen
-import 'AppDash.dart'; // Import AppDash for Approver role
-import 'DriDash.dart'; // NEW: Import DriDash for Driver role
+import 'package:url_launcher/url_launcher.dart';
+import 'dashboard2.dart';
+import 'dashboard.dart';
+import 'AppDash.dart';
+import 'DriDash.dart';
 
-// =========================================================
-// 1. BOOKING DATA MODEL
-// =========================================================
+// Data models and helpers (kept concise)
 class Booking {
   final String bookingId;
   final String userId;
@@ -28,23 +25,19 @@ class Booking {
   final String pickupLocation;
   final String returnLocation;
   final String destination;
-  final String? estimatedKm; 
+  final String? estimatedKm;
   final int pax;
   final bool requireDriver;
   final String purpose;
   final String status;
-  final String? uploadedDocument; // Filename
-  final String? uploadedDocumentBase64; // NEW: Actual File Data
-  final String? assignedDriver;   
-  final DateTime? approvalDateTime; 
-  final String? approvedBy;   // <--- ADDED: Field to store the ID of the user who approved
-  
-  // --- FIELDS FOR REJECTION ---
+  final String? uploadedDocument;
+  final String? uploadedDocumentBase64;
+  final String? assignedDriver;
+  final DateTime? approvalDateTime;
+  final String? approvedBy;
   final String? rejectionReason;
   final String? rejectedBy;
   final DateTime? rejectionDateTime;
-  
-  // --- FIELDS FOR CANCELLATION --- // ADDED: Cancellation fields for data model
   final String? cancellationReason;
   final DateTime? cancellationDateTime;
 
@@ -59,88 +52,74 @@ class Booking {
     required this.pickupLocation,
     required this.returnLocation,
     required this.destination,
-    this.estimatedKm, 
+    this.estimatedKm,
     required this.pax,
     required this.requireDriver,
     required this.purpose,
     required this.status,
     this.uploadedDocument,
-    this.uploadedDocumentBase64, // NEW
+    this.uploadedDocumentBase64,
     this.assignedDriver,
     this.approvalDateTime,
-    this.approvedBy, // <--- ADDED TO CONSTRUCTOR
+    this.approvedBy,
     this.rejectionReason,
     this.rejectedBy,
     this.rejectionDateTime,
-    this.cancellationReason, // ADDED
-    this.cancellationDateTime, // ADDED
+    this.cancellationReason,
+    this.cancellationDateTime,
   });
 
   factory Booking.fromFirestore(Map<String, dynamic> data) {
     DateTime? parseDateTime(dynamic field) {
-      if (field is Timestamp) {
-        return field.toDate();
-      } else if (field is String && field.isNotEmpty) {
-        return DateTime.tryParse(field);
-      }
+      if (field is Timestamp) return field.toDate();
+      if (field is String && field.isNotEmpty) return DateTime.tryParse(field);
+      if (field is DateTime) return field;
       return null;
     }
 
-    String? parseString(dynamic field) {
-      if (field is String && field.isNotEmpty) return field;
-      return null;
-    }
+    String parseString(dynamic f) => (f is String) ? f : '';
 
-    DateTime pickupDate = parseDateTime(data['pickupDateTime']) ?? DateTime.now();
-    DateTime returnDate = parseDateTime(data['returnDateTime']) ?? DateTime.now();
-    
-    // Normalize status to uppercase for consistent comparison
-    String normalizedStatus = (data['status'] as String? ?? 'PENDING').toUpperCase();
+    final pickup = parseDateTime(data['pickupDateTime']) ?? parseDateTime(data['pickupDate']) ?? DateTime.now();
+    final ret = parseDateTime(data['returnDateTime']) ?? parseDateTime(data['returnDate']) ?? DateTime.now();
+    final status = (data['status'] as String? ?? 'PENDING').toUpperCase();
 
     return Booking(
-      bookingId: data['bookingId'] ?? 'N/A',
-      userId: data['userId'] ?? 'N/A',
-      vehiclePlate: data['vehiclePlate'] ?? 'N/A',
-      vehicleModel: data['vehicleModel'] ?? 'N/A',
-      vehicleType: data['vehicleType'] ?? 'N/A',
-      pickupDateTime: pickupDate, 
-      returnDateTime: returnDate,
+      bookingId: data['id'] ?? data['bookingId'] ?? 'N/A',
+      userId: data['userId'] ?? '',
+      vehiclePlate: data['plate'] ?? data['vehiclePlate'] ?? 'N/A',
+      vehicleModel: data['model'] ?? 'N/A',
+      vehicleType: data['vehicle'] ?? 'N/A',
+      pickupDateTime: pickup,
+      returnDateTime: ret,
       pickupLocation: data['pickupLocation'] ?? 'N/A',
       returnLocation: data['returnLocation'] ?? 'N/A',
       destination: data['destination'] ?? 'N/A',
-      estimatedKm: parseString(data['estimatedKm']), 
+      estimatedKm: (data['estimatedKm'] as String?) ?? (data['estimated_distance'] as String?),
       pax: (data['pax'] as num?)?.toInt() ?? 1,
-      requireDriver: data['requireDriver'] ?? false,
+      requireDriver: data['requireDriver'] == true,
       purpose: data['purpose'] ?? 'N/A',
-      status: normalizedStatus, // Use normalized status
-      uploadedDocument: parseString(data['uploadedDocumentName']), // Matching your save logic
-      uploadedDocumentBase64: parseString(data['uploadedDocumentBase64']), // Fetch Base64
-      assignedDriver: parseString(data['assignedDriver']),
-      approvalDateTime: parseDateTime(data['approvalDateTime']), 
-      approvedBy: parseString(data['approvedBy']), // <--- ADDED: Fetch approvedBy ID
-      rejectionReason: parseString(data['rejectionReason']),
-      rejectedBy: parseString(data['rejectedBy']),
+      status: status,
+      uploadedDocument: data['uploadedDocName'] ?? data['uploadedDocumentName'],
+      uploadedDocumentBase64: data['uploadedDocumentBase64'],
+      assignedDriver: data['assignedDriver'],
+      approvalDateTime: parseDateTime(data['approvalDateTime']),
+      approvedBy: data['approvedBy'],
+      rejectionReason: data['rejectionReason'],
+      rejectedBy: data['rejectedBy'],
       rejectionDateTime: parseDateTime(data['rejectionDateTime']),
-      cancellationReason: parseString(data['cancellationReason']), // ADDED
-      cancellationDateTime: parseDateTime(data['cancellationDateTime']), // ADDED
+      cancellationReason: data['cancellationReason'],
+      cancellationDateTime: parseDateTime(data['cancellationDateTime']),
     );
   }
 }
 
-// --- Super Booking Model ---
 class SuperBooking {
   final Booking booking;
-  final String requesterName; 
-  final String requesterDepartment; 
-
-  SuperBooking({
-    required this.booking,
-    required this.requesterName,
-    this.requesterDepartment = 'N/A',
-  });
+  final String requesterName;
+  final String requesterDepartment;
+  SuperBooking({required this.booking, required this.requesterName, this.requesterDepartment = 'N/A'});
 }
 
-// NEW: Feedback/Complaint Status Model
 class FeedbackComplaintStatus {
   final bool hasFeedback;
   final bool hasComplaint;
@@ -164,70 +143,60 @@ class FeedbackComplaintStatus {
   }
 }
 
-// NEW: UserDetails Model for Approver/Driver
 class UserDetails {
   final String? name;
   final String? phoneNumber;
   final String? role;
-
   UserDetails({this.name, this.phoneNumber, this.role});
-
   factory UserDetails.fromFirestore(Map<String, dynamic>? data, String defaultId) {
-  if (data == null) {
-    return UserDetails(name: defaultId, phoneNumber: null, role: null);
+    if (data == null) return UserDetails(name: defaultId);
+    return UserDetails(name: data['name'] ?? defaultId, phoneNumber: data['phoneNumber'], role: data['role']);
   }
-  return UserDetails(
-    name: data['name'] ?? defaultId, // Matches 'name' in screenshot
-    phoneNumber: data['phoneNumber'], // Matches 'phoneNumber' in screenshot
-    role: data['role'], // Matches 'role' in screenshot
-  );
-}
 }
 
-// Global Constants/Colors
+// Colors
 const Color kPrimaryColor = Color(0xFF007DC5);
 const Color kPrimaryDarkColor = Color.fromARGB(255, 24, 42, 94);
 const Color kBackgroundColor = Color(0xFFF5F5F5);
 const Color kApproved = Color(0xFF007DC5);
 const Color kPending = Color(0xFFF39F21);
 const Color kWarning = Color(0xFFA82525);
-const Color kComplete = Color(0xFF2ECC71); // Green
+const Color kComplete = Color(0xFF2ECC71);
 const Color kBorder = Color(0xFFCFD6DE);
-const Color kApprovedColor = Color(0xFF007DC5); 
+const Color kApprovedColor = Color(0xFF007DC5);
 
-// FIX 1: Updated to handle both COMPLETE and COMPLETED, preventing grey default
 Color _statusColor(String status) {
   switch (status.toUpperCase()) {
-    case 'ONGOING': return kPrimaryColor;
-    case 'PENDING': return kPending;
-    case 'APPROVED': return kApprovedColor; 
-    case 'HOLIDAY': return kWarning;
-    case 'COMPLETE': 
-    case 'COMPLETED': // Correctly map both to green
+    case 'ONGOING':
+      return kPrimaryColor;
+    case 'PENDING':
+      return kPending;
+    case 'APPROVED':
+      return kApprovedColor;
+    case 'HOLIDAY':
+      return kWarning;
+    case 'COMPLETE':
+    case 'COMPLETED':
       return kComplete;
     case 'REJECTED':
-    case 'CANCELED': // Mapped to kWarning (Red) as requested
+    case 'CANCELED':
+    case 'CANCELLED':
       return kWarning;
-    default: return Colors.grey; // Grey only if status is truly unknown
+    default:
+      return Colors.grey;
   }
 }
 
-// FIX: Updated to dynamic to handle both String and Timestamp from Dashboard
 String _formatDateTime(dynamic dt) {
   if (dt == null) return 'N/A';
-  
-  if (dt is Timestamp) {
-    return DateFormat('dd/MM/yyyy HH:mm').format(dt.toDate());
-  } else if (dt is String) {
-    if (dt.isEmpty || dt == 'N/A') return 'N/A';
+  if (dt is Timestamp) return DateFormat('dd/MM/yyyy HH:mm').format(dt.toDate());
+  if (dt is DateTime) return DateFormat('dd/MM/yyyy HH:mm').format(dt);
+  if (dt is String && dt.isNotEmpty) {
     try {
-      final d = DateTime.parse(dt);
-      return DateFormat('dd/MM/yyyy HH:mm').format(d);
+      return DateFormat('dd/MM/yyyy HH:mm').format(DateTime.parse(dt));
     } catch (_) {
       return dt;
     }
-  } else if (dt is DateTime) {
-    return DateFormat('dd/MM/yyyy HH:mm').format(dt);
   }
   return 'N/A';
 }
@@ -237,415 +206,299 @@ String _formatTimeFromObject(DateTime? dt) {
   return DateFormat('HH:mm').format(dt);
 }
 
-// NEW: Function to format date time as 'dd MMM yyyy (E) • h:mm a'
 String _formatComplaintDateTime(dynamic dt) {
   if (dt == null) return 'N/A';
-  
   DateTime date;
-  if (dt is Timestamp) {
-    date = dt.toDate();
-  } else if (dt is String) {
-    if (dt.isEmpty || dt == 'N/A') return 'N/A';
+  if (dt is Timestamp) date = dt.toDate();
+  else if (dt is DateTime) date = dt;
+  else if (dt is String) {
     try {
       date = DateTime.parse(dt);
     } catch (_) {
       return dt;
     }
-  } else if (dt is DateTime) {
-    date = dt;
   } else {
     return 'N/A';
   }
-  
-  // Format: 29 Dec 2025 (Mon) • 3:42 AM
   return DateFormat('dd MMM yyyy (E) • h:mm a').format(date);
 }
 
-// =========================================================================
-// 2. BOOKING DETAILS PAGE (WITH FEEDBACK/COMPLAINT FUNCTIONS)
-// =========================================================================
+// Booking Details Page
 class BookingDetailsPage extends StatefulWidget {
   final Map<String, dynamic> booking;
   const BookingDetailsPage({super.key, required this.booking});
-
   @override
   State<BookingDetailsPage> createState() => _BookingDetailsPageState();
 }
 
 class _BookingDetailsPageState extends State<BookingDetailsPage> {
-  
   FeedbackComplaintStatus? _status;
   bool _isLoadingStatus = true;
-  // NEW: State to manage the visibility of the submitted feedback/complaint card
-  bool _isFeedbackComplaintVisible = true; // Set to true by default to show status immediately
-  
-  // NEW State for fetching details
-  UserDetails? _driverDetails; 
-  UserDetails? _approverDetails; 
-  bool _isLoadingUserDetails = true; // NEW
+  bool _isFeedbackComplaintVisible = true;
+  UserDetails? _driverDetails;
+  UserDetails? _approverDetails;
+  bool _isLoadingUserDetails = true;
 
   @override
   void initState() {
     super.initState();
-    _fetchStatus(); // Fetch status on page load
-    _fetchUserDetails(); // NEW CALL: Fetch driver and approver details
+    _fetchStatus();
+    _fetchUserDetails();
   }
 
-  // NEW: Function to fetch Driver and Approver details
   Future<void> _fetchUserDetails() async {
     setState(() => _isLoadingUserDetails = true);
-    
     final assignedDriverId = widget.booking['assignedDriver'] as String?;
-    final approvedById = widget.booking['approvedBy'] as String?; // Get the approver ID
-    
-    final idsToFetch = <String>{}; 
-    if (assignedDriverId != null && assignedDriverId.isNotEmpty && assignedDriverId.toUpperCase() != 'N/A') {
-      idsToFetch.add(assignedDriverId);
+    final approvedById = widget.booking['approvedBy'] as String?;
+    final ids = <String>{};
+    if (assignedDriverId != null && assignedDriverId.trim().isNotEmpty && assignedDriverId.toUpperCase() != 'N/A') ids.add(assignedDriverId.trim());
+    if (approvedById != null && approvedById.trim().isNotEmpty && approvedById.toUpperCase() != 'N/A') ids.add(approvedById.trim());
+    if (ids.isEmpty) {
+      setState(() => _isLoadingUserDetails = false);
+      return;
     }
-
-    if (approvedById != null && approvedById.isNotEmpty && approvedById.toUpperCase() != 'N/A') {
-      idsToFetch.add(approvedById);
-    }
-    
-    if (idsToFetch.isEmpty) {
-        setState(() => _isLoadingUserDetails = false);
-        return;
-    }
-    
     try {
-        final futures = idsToFetch.map((id) => 
-            FirebaseFirestore.instance.collection('user').doc(id).get()
-        ).toList();
-        
-        final results = await Future.wait(futures);
-        
-        // Map results back to IDs
-        final Map<String, DocumentSnapshot<Map<String, dynamic>>> resultsMap = {
-            for (var doc in results) doc.id: doc
-        };
-        
-        UserDetails? driverDetails;
-        UserDetails? approverDetails;
-        
-        // Set Driver Details
-        if (assignedDriverId != null && resultsMap.containsKey(assignedDriverId)) {
-            driverDetails = UserDetails.fromFirestore(resultsMap[assignedDriverId]?.data(), assignedDriverId);
+      final fetched = <DocumentSnapshot<Map<String, dynamic>>>[];
+      for (final id in ids) {
+        try {
+          final doc = await FirebaseFirestore.instance.collection('user').doc(id).get();
+          if (doc.exists) {
+            fetched.add(doc as DocumentSnapshot<Map<String, dynamic>>);
+            continue;
+          }
+        } catch (_) {}
+        try {
+          final q = await FirebaseFirestore.instance.collection('user').where('uid', isEqualTo: id).limit(1).get();
+          if (q.docs.isNotEmpty) fetched.add(q.docs.first as DocumentSnapshot<Map<String, dynamic>>);
+        } catch (_) {}
+      }
+      DocumentSnapshot<Map<String, dynamic>>? resolveDoc(String req) {
+        for (final d in fetched) {
+          final data = d.data();
+          final uid = data?['uid'] as String?;
+          if (d.id == req) return d;
+          if (uid != null && uid == req) return d;
         }
-        
-        // Set Approver Details
-        if (approvedById != null && resultsMap.containsKey(approvedById)) {
-            approverDetails = UserDetails.fromFirestore(resultsMap[approvedById]?.data(), approvedById);
-        }
+        return null;
+      }
 
-        setState(() {
-            _driverDetails = driverDetails;
-            _approverDetails = approverDetails;
-            _isLoadingUserDetails = false;
-        });
-        
+      UserDetails? driver;
+      UserDetails? approver;
+      if (assignedDriverId != null) driver = UserDetails.fromFirestore(resolveDoc(assignedDriverId)?.data(), assignedDriverId);
+      if (approvedById != null) approver = UserDetails.fromFirestore(resolveDoc(approvedById)?.data(), approvedById);
+
+      setState(() {
+        _driverDetails = driver;
+        _approverDetails = approver;
+        _isLoadingUserDetails = false;
+      });
     } catch (e) {
-        print('Error fetching user details: $e');
-        setState(() => _isLoadingUserDetails = false);
+      setState(() {
+        _driverDetails = null;
+        _approverDetails = null;
+        _isLoadingUserDetails = false;
+      });
     }
   }
 
-
-  // NEW: Function to fetch the feedback/complaint status
   Future<void> _fetchStatus() async {
     setState(() => _isLoadingStatus = true);
-    // Use 'id' from the map passed from MyBooking2Page
-    final bookingId = widget.booking['id'] as String? ?? ''; 
+    final bookingId = widget.booking['id'] as String? ?? '';
     if (bookingId.isEmpty) {
-        setState(() => _isLoadingStatus = false);
-        return;
+      setState(() => _isLoadingStatus = false);
+      return;
     }
     try {
-        final doc = await FirebaseFirestore.instance.collection('feedback_complaint').doc(bookingId).get();
-        if (doc.exists) {
-            setState(() {
-                _status = FeedbackComplaintStatus.fromFirestore(doc.data()!);
-                _isLoadingStatus = false;
-                // Automatically show the card if a complaint was filed, as complaints are usually urgent
-                if(_status!.hasComplaint || _status!.hasFeedback) {
-                    _isFeedbackComplaintVisible = true;
-                }
-            });
-        } else {
-            setState(() {
-                _status = FeedbackComplaintStatus();
-                _isLoadingStatus = false;
-                _isFeedbackComplaintVisible = false;
-            });
-        }
-    } catch (e) {
-        print('Error fetching status: $e');
+      final doc = await FirebaseFirestore.instance.collection('feedback_complaint').doc(bookingId).get();
+      if (doc.exists) {
         setState(() {
-            _status = FeedbackComplaintStatus();
-            _isLoadingStatus = false;
-            _isFeedbackComplaintVisible = false;
+          _status = FeedbackComplaintStatus.fromFirestore(doc.data()!);
+          _isLoadingStatus = false;
+          if (_status!.hasComplaint || _status!.hasFeedback) _isFeedbackComplaintVisible = true;
         });
+      } else {
+        setState(() {
+          _status = FeedbackComplaintStatus();
+          _isLoadingStatus = false;
+          _isFeedbackComplaintVisible = false;
+        });
+      }
+    } catch (e) {
+      setState(() {
+        _status = FeedbackComplaintStatus();
+        _isLoadingStatus = false;
+        _isFeedbackComplaintVisible = false;
+      });
     }
   }
 
-  // MODIFIED: Added driverId and push driverId to Firestore
-  Future<void> _submitFeedback(
-      BuildContext context, 
-      String bookingId, 
-      String? userId, 
-      String? driverId, // ADDED: driverId parameter
-      double rating, 
-      String feedbackText
-  ) async {
-      final docRef = FirebaseFirestore.instance.collection('feedback_complaint').doc(bookingId);
-      
-      final data = {
-          'bookingId': bookingId,
-          'userId': userId ?? FirebaseAuth.instance.currentUser?.uid ?? 'N/A',
-          'driverId': driverId ?? 'N/A', // ADDED: Save assigned driver ID
-          'feedback': {
-              'rating': rating,
-              'comment': feedbackText,
-              'submittedAt': FieldValue.serverTimestamp(),
-              'type': 'FEEDBACK',
-          },
-          'hasFeedback': true, 
-          'hasComplaint': false, // Ensure complaint is unset if submitting feedback
-      };
-      
-      try {
-          await docRef.set(data, SetOptions(merge: true));
-          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-              content: Text('Feedback submitted successfully!'),
-              backgroundColor: kComplete,
-          ));
-          await _fetchStatus(); // IMPORTANT: Re-fetch status to update UI
-      } catch (e) {
-          print('Error submitting feedback: $e');
-          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-              content: Text('Failed to submit feedback. Please try again.'),
-              backgroundColor: kWarning,
-          ));
+  Future<void> _submitFeedback(BuildContext context, String bookingId, String? userId, String? driverId, double rating, String feedbackText) async {
+    final docRef = FirebaseFirestore.instance.collection('feedback_complaint').doc(bookingId);
+    final data = {
+      'bookingId': bookingId,
+      'userId': userId ?? FirebaseAuth.instance.currentUser?.uid ?? 'N/A',
+      'driverId': driverId ?? 'N/A',
+      'feedback': {'rating': rating, 'comment': feedbackText, 'submittedAt': FieldValue.serverTimestamp(), 'type': 'FEEDBACK'},
+      'hasFeedback': true,
+      'hasComplaint': false,
+    };
+    try {
+      await docRef.set(data, SetOptions(merge: true));
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Feedback submitted successfully!'), backgroundColor: kComplete));
       }
+      await _fetchStatus();
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Failed to submit feedback. Please try again.'), backgroundColor: kWarning));
+      }
+    }
   }
 
-  // MODIFIED: Added driverId, push driverId, removed severity, added rating
-  Future<void> _submitComplaint(
-      BuildContext context, 
-      String bookingId, 
-      String? userId, 
-      String? driverId, // ADDED: driverId parameter
-      String category, 
-      double rating, // MODIFIED: Changed severity to rating
-      String complaintText
-  ) async {
-      final docRef = FirebaseFirestore.instance.collection('feedback_complaint').doc(bookingId);
-      
-      // Removed severity level logic as requested
-      
-      final data = {
-          'bookingId': bookingId,
-          'userId': userId ?? FirebaseAuth.instance.currentUser?.uid ?? 'N/A', 
-          'driverId': driverId ?? 'N/A', // ADDED: Save assigned driver ID
-          'complaint': {
-              'category': category,
-              'rating': rating, // MODIFIED: Save rating instead of severity
-              'details': complaintText,
-              'submittedAt': FieldValue.serverTimestamp(),
-              'type': 'COMPLAINT',
-              'status': 'NEW', // Initial status for complaint
-          },
-          'hasComplaint': true,
-          'hasFeedback': false, // Ensure feedback is unset if filing a complaint
-      };
-      
-      try {
-          await docRef.set(data, SetOptions(merge: true));
-          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-              content: Text('Complaint filed successfully!'),
-              backgroundColor: kComplete,
-          ));
-          await _fetchStatus(); // IMPORTANT: Re-fetch status to update UI
-      } catch (e) {
-          print('Error filing complaint: $e');
-          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-              content: Text('Failed to file complaint. Please try again.'),
-              backgroundColor: kWarning,
-          ));
+  Future<void> _submitComplaint(BuildContext context, String bookingId, String? userId, String? driverId, String category, double rating, String complaintText) async {
+    final docRef = FirebaseFirestore.instance.collection('feedback_complaint').doc(bookingId);
+    final data = {
+      'bookingId': bookingId,
+      'userId': userId ?? FirebaseAuth.instance.currentUser?.uid ?? 'N/A',
+      'driverId': driverId ?? 'N/A',
+      'complaint': {'category': category, 'rating': rating, 'details': complaintText, 'submittedAt': FieldValue.serverTimestamp(), 'type': 'COMPLAINT', 'status': 'NEW'},
+      'hasComplaint': true,
+      'hasFeedback': false,
+    };
+    try {
+      await docRef.set(data, SetOptions(merge: true));
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Complaint filed successfully!'), backgroundColor: kComplete));
       }
+      await _fetchStatus();
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Failed to file complaint. Please try again.'), backgroundColor: kWarning));
+      }
+    }
   }
-  
-  // MODIFIED: Updated to call _submitFeedback with driverId and handle pre-fill
+
   Future<void> _showFeedbackDialog(BuildContext context) async {
-    // Check for existing data
-    final existingData = _status?.feedbackData; // Use existing status for pre-fill
-    
-    double rating = (existingData?['rating'] as num?)?.toDouble() ?? 3.0;
-    final feedbackController = TextEditingController(text: existingData?['comment'] ?? '');
-    
-    // Get booking data for submission
+    final existing = _status?.feedbackData;
+    double rating = (existing?['rating'] as num?)?.toDouble() ?? 3.0;
+    final feedbackController = TextEditingController(text: existing?['comment'] ?? '');
     final bookingId = widget.booking['id'] as String? ?? '';
-    final userId = widget.booking['userId'] as String? ?? FirebaseAuth.instance.currentUser?.uid; 
-    final driverId = widget.booking['assignedDriver'] as String?; // ADDED: Get driverId
-
+    final userId = widget.booking['userId'] as String? ?? FirebaseAuth.instance.currentUser?.uid;
+    final driverId = widget.booking['assignedDriver'] as String?;
     if (bookingId.isEmpty) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Cannot submit: Booking ID is missing.')));
-        return;
+      if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Cannot submit: Booking ID is missing.')));
+      return;
     }
-
     return showDialog(
       context: context,
       builder: (context) {
         return AlertDialog(
-          title: Text(existingData != null ? 'Update Feedback' : 'Add Feedback'), // Dynamic Title
-          content: StatefulBuilder(
-            builder: (BuildContext context, StateSetter setState) {
-              return SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text('How was the driver?', style: TextStyle(fontWeight: FontWeight.bold)),
-                    const SizedBox(height: 10),
-                    Center(
-                      child: RatingBar.builder(
-                        initialRating: rating,
-                        minRating: 1,
-                        itemPadding: const EdgeInsets.symmetric(horizontal: 4.0),
-                        itemBuilder: (context, _) => const Icon(Icons.star, color: kPending),
-                        onRatingUpdate: (newRating) => setState(() => rating = newRating),
-                      ),
-                    ),
-                    const SizedBox(height: 20),
-                    TextField(
-                      controller: feedbackController,
-                      maxLines: 4,
-                      decoration: const InputDecoration(hintText: 'Add your comments here...', border: OutlineInputBorder()),
-                    ),
-                  ],
+          title: Text(existing != null ? 'Update Feedback' : 'Add Feedback'),
+          content: StatefulBuilder(builder: (context, setState) {
+            return SingleChildScrollView(
+              child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                const Text('How was the driver?', style: TextStyle(fontWeight: FontWeight.bold)),
+                const SizedBox(height: 10),
+                Center(
+                  child: RatingBar.builder(
+                    initialRating: rating,
+                    minRating: 1,
+                    itemPadding: const EdgeInsets.symmetric(horizontal: 4.0),
+                    itemBuilder: (context, _) => const Icon(Icons.star, color: kPending),
+                    onRatingUpdate: (newRating) => setState(() => rating = newRating),
+                  ),
                 ),
-              );
-            },
-          ),
+                const SizedBox(height: 20),
+                TextField(controller: feedbackController, maxLines: 4, decoration: const InputDecoration(hintText: 'Add your comments here...', border: OutlineInputBorder())),
+              ]),
+            );
+          }),
           actions: [
             TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
             ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: kPrimaryColor),
-              onPressed: () async { 
-                if (feedbackController.text.trim().isEmpty) {
-                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please provide feedback comments.')));
+                style: ElevatedButton.styleFrom(backgroundColor: kPrimaryColor),
+                onPressed: () async {
+                  if (feedbackController.text.trim().isEmpty) {
+                    if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please provide feedback comments.')));
                     return;
-                }
-                
-                await _submitFeedback(context, bookingId, userId, driverId, rating, feedbackController.text.trim()); // MODIFIED CALL
-                
-                // Only dismiss after the submission attempt is complete
-                if(context.mounted) {
-                    Navigator.of(context).pop();
-                }
-              },
-              child: Text(existingData != null ? 'Update' : 'Submit', style: const TextStyle(color: Colors.white)), // Dynamic Button Text
-            ),
+                  }
+                  await _submitFeedback(context, bookingId, userId, driverId, rating, feedbackController.text.trim());
+                  if (context.mounted) Navigator.of(context).pop();
+                },
+                child: Text(existing != null ? 'Update' : 'Submit', style: const TextStyle(color: Colors.white)))
           ],
         );
       },
     );
   }
 
-  // MODIFIED: Removed severity, added rating input, updated call with driverId and rating, added pre-fill
   Future<void> _showComplaintDialog(BuildContext context) async {
-    // Check for existing data
-    final existingData = _status?.complaintData; // Use existing status for pre-fill
-
-    String? selectedCategory = existingData?['category'] as String?;
-    double rating = (existingData?['rating'] as num?)?.toDouble() ?? 3.0; // MODIFIED: Use rating instead of severity
-    final complaintController = TextEditingController(text: existingData?['details'] ?? '');
-    final List<String> categories = ['Driver Behavior', 'Vehicle Condition', 'Punctuality', 'Other'];
-    
-    // Get booking data for submission
+    final existing = _status?.complaintData;
+    String? selectedCategory = existing?['category'] as String?;
+    double rating = (existing?['rating'] as num?)?.toDouble() ?? 3.0;
+    final complaintController = TextEditingController(text: existing?['details'] ?? '');
+    final categories = ['Driver Behavior', 'Vehicle Condition', 'Punctuality', 'Other'];
     final bookingId = widget.booking['id'] as String? ?? '';
-    final userId = widget.booking['userId'] as String? ?? FirebaseAuth.instance.currentUser?.uid; 
-    final driverId = widget.booking['assignedDriver'] as String?; // ADDED: Get driverId
-
+    final userId = widget.booking['userId'] as String? ?? FirebaseAuth.instance.currentUser?.uid;
+    final driverId = widget.booking['assignedDriver'] as String?;
     if (bookingId.isEmpty) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Cannot submit: Booking ID is missing.')));
-        return;
+      if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Cannot submit: Booking ID is missing.')));
+      return;
     }
 
     return showDialog(
       context: context,
       builder: (context) {
         return AlertDialog(
-          title: Text(existingData != null ? 'Update Complaint' : 'File a Complaint'), // Dynamic Title
-          content: StatefulBuilder(
-            builder: (BuildContext context, StateSetter setState) {
-              return SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text('Complaint Category *', style: TextStyle(fontWeight: FontWeight.bold)),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8.0,
-                      children: categories.map((category) {
-                        return ChoiceChip(
-                          label: Text(category),
-                          selected: selectedCategory == category,
-                          onSelected: (selected) => setState(() => selectedCategory = selected ? category : null),
-                          selectedColor: kPrimaryColor,
-                          labelStyle: TextStyle(color: selectedCategory == category ? Colors.white : Colors.black),
-                        );
-                      }).toList(),
-                    ),
-                    
-                    // ADDED: Driver Rating input
-                    const SizedBox(height: 20),
-                    const Text('Driver Rating', style: TextStyle(fontWeight: FontWeight.bold)),
-                    const SizedBox(height: 10),
-                    Center(
-                      child: RatingBar.builder(
-                        initialRating: rating,
-                        minRating: 1,
-                        itemPadding: const EdgeInsets.symmetric(horizontal: 4.0),
-                        itemBuilder: (context, _) => const Icon(Icons.star, color: kPending),
-                        onRatingUpdate: (newRating) => setState(() => rating = newRating),
-                      ),
-                    ),
-                    const SizedBox(height: 20),
-                    TextField(
-                      controller: complaintController,
-                      maxLines: 4,
-                      decoration: const InputDecoration(hintText: 'Please describe the issue...', border: OutlineInputBorder()),
-                    ),
-                  ],
+          title: Text(existing != null ? 'Update Complaint' : 'File a Complaint'),
+          content: StatefulBuilder(builder: (context, setState) {
+            return SingleChildScrollView(
+              child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                const Text('Complaint Category *', style: TextStyle(fontWeight: FontWeight.bold)),
+                const SizedBox(height: 8),
+                Wrap(spacing: 8.0, children: categories.map((category) {
+                  return ChoiceChip(
+                    label: Text(category),
+                    selected: selectedCategory == category,
+                    onSelected: (selected) => setState(() => selectedCategory = selected ? category : null),
+                    selectedColor: kPrimaryColor,
+                    labelStyle: TextStyle(color: selectedCategory == category ? Colors.white : Colors.black),
+                  );
+                }).toList()),
+                const SizedBox(height: 20),
+                const Text('Driver Rating', style: TextStyle(fontWeight: FontWeight.bold)),
+                const SizedBox(height: 10),
+                Center(
+                  child: RatingBar.builder(
+                    initialRating: rating,
+                    minRating: 1,
+                    itemPadding: const EdgeInsets.symmetric(horizontal: 4.0),
+                    itemBuilder: (context, _) => const Icon(Icons.star, color: kPending),
+                    onRatingUpdate: (newRating) => setState(() => rating = newRating),
+                  ),
                 ),
-              );
-            },
-          ),
+                const SizedBox(height: 20),
+                TextField(controller: complaintController, maxLines: 4, decoration: const InputDecoration(hintText: 'Please describe the issue...', border: OutlineInputBorder())),
+              ]),
+            );
+          }),
           actions: [
             TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
             ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: kWarning),
-              onPressed: () async { 
-                if (selectedCategory == null) {
-                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please select a complaint category.')));
-                  return;
-                }
-                if (complaintController.text.trim().isEmpty) {
-                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please describe the issue.')));
+                style: ElevatedButton.styleFrom(backgroundColor: kWarning),
+                onPressed: () async {
+                  if (selectedCategory == null) {
+                    if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please select a complaint category.')));
                     return;
-                }
-                
-                // MODIFIED CALL: Pass driverId and rating
-                await _submitComplaint(context, bookingId, userId, driverId, selectedCategory!, rating, complaintController.text.trim()); 
-                
-                // Only dismiss after the submission attempt is complete
-                if(context.mounted) {
-                    Navigator.of(context).pop();
-                }
-              },
-              child: Text(existingData != null ? 'Update' : 'Submit', style: const TextStyle(color: Colors.white)), // Dynamic Button Text
-            ),
+                  }
+                  if (complaintController.text.trim().isEmpty) {
+                    if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please describe the issue.')));
+                    return;
+                  }
+                  await _submitComplaint(context, bookingId, userId, driverId, selectedCategory!, rating, complaintController.text.trim());
+                  if (context.mounted) Navigator.of(context).pop();
+                },
+                child: Text(existing != null ? 'Update' : 'Submit', style: const TextStyle(color: Colors.white)))
           ],
         );
       },
@@ -653,448 +506,260 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
   }
 
   Widget _buildInfoRow(String title, String? value, {Color valueColor = const Color(0xFF2E3A59)}) {
-    if (value == null || value == 'N/A' || value.trim().isEmpty) {
-      return const SizedBox.shrink();
-    }
+    if (value == null || value == 'N/A' || value.trim().isEmpty) return const SizedBox.shrink();
     return Padding(
       padding: const EdgeInsets.only(bottom: 12.0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            title,
-            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Color(0xFF8B97A6)),
-          ),
-          const SizedBox(height: 4),
-          Text(value, style: TextStyle(fontSize: 16, color: valueColor)),
-          const Divider(height: 16),
-        ],
-      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Color(0xFF8B97A6))),
+        const SizedBox(height: 4),
+        Text(value, style: TextStyle(fontSize: 16, color: valueColor)),
+        const Divider(height: 16),
+      ]),
     );
   }
-  
-  // NEW: Function to handle viewing the document
+
   void _viewDocument(BuildContext context, String docName) async {
-    final String? base64Data = widget.booking['uploadedDocumentBase64'];
-    
-    // Case 1: We have Base64 Data (From the new upload method)
+    final String? base64Data = widget.booking['uploadedDocumentBase64'] as String?;
     if (base64Data != null && base64Data.isNotEmpty) {
-      
-      // Check if it is an image based on the data prefix
       if (base64Data.startsWith('data:image')) {
         try {
-          // Extract the actual base64 bytes (remove the "data:image/jpeg;base64," part)
-          final String pureBase64 = base64Data.split(',').last;
-          final Uint8List bytes = base64Decode(pureBase64);
-
-          // Show Image in a Dialog
+          final pureBase64 = base64Data.split(',').last;
+          final bytes = base64Decode(pureBase64);
           showDialog(
-            context: context,
-            builder: (ctx) => Dialog(
-              backgroundColor: Colors.transparent,
-              child: Stack(
-                alignment: Alignment.center,
-                children: [
-                  Container(
-                    constraints: const BoxConstraints(maxHeight: 500),
-                    child: Image.memory(bytes, fit: BoxFit.contain),
-                  ),
-                  Positioned(
-                    top: 0,
-                    right: 0,
-                    child: IconButton(
-                      icon: const Icon(Icons.close, color: Colors.white, size: 30),
-                      onPressed: () => Navigator.of(ctx).pop(),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          );
-        } catch (e) {
-          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Error displaying image.')));
+              context: context,
+              builder: (ctx) => Dialog(
+                    backgroundColor: Colors.transparent,
+                    child: Stack(alignment: Alignment.center, children: [
+                      Container(constraints: const BoxConstraints(maxHeight: 500), child: Image.memory(bytes, fit: BoxFit.contain)),
+                      Positioned(top: 0, right: 0, child: IconButton(icon: const Icon(Icons.close, color: Colors.white, size: 30), onPressed: () => Navigator.of(ctx).pop())),
+                    ]),
+                  ));
+        } catch (_) {
+          if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Error displaying image.')));
         }
       } else {
-        // It is a PDF or Doc
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Preview not supported for this file type. Only images can be viewed directly.')),
-        );
+        if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Preview not supported for this file type. Only images can be viewed directly.')));
       }
-    } 
-    // Case 2: Legacy URL (If you had urls before)
-    else if (docName.startsWith('http')) {
-       final Uri uri = Uri.parse(docName);
-       if (await canLaunchUrl(uri)) {
-         await launchUrl(uri, mode: LaunchMode.externalApplication);
-       }
+    } else if (docName.startsWith('http')) {
+      final uri = Uri.parse(docName);
+      if (await canLaunchUrl(uri)) await launchUrl(uri, mode: LaunchMode.externalApplication);
     } else {
-       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Document data not found.')));
+      if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Document data not found.')));
     }
   }
 
-
-  // MODIFIED: Clickable Row for Document
   Widget _buildDownloadableInfoRow(BuildContext context, String title, String? docName) {
-    if (docName == null || docName == 'N/A' || docName.trim().isEmpty) {
-      return _buildInfoRow(title, 'No Document Uploaded');
-    }
+    if (docName == null || docName == 'N/A' || docName.trim().isEmpty) return _buildInfoRow(title, 'No Document Uploaded');
     return Padding(
       padding: const EdgeInsets.only(bottom: 12.0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Color(0xFF8B97A6))),
-          const SizedBox(height: 4),
-          InkWell(
-            onTap: () => _viewDocument(context, docName), 
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(Icons.description, color: kPrimaryColor, size: 20),
-                const SizedBox(width: 8),
-                Flexible(
-                  child: Text(
-                    docName, 
-                    style: const TextStyle(
-                      fontSize: 16, 
-                      color: kPrimaryColor, 
-                      decoration: TextDecoration.underline,
-                      fontWeight: FontWeight.w500
-                    ),
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                const Icon(Icons.visibility, color: kPrimaryColor, size: 18),
-              ],
-            ),
-          ),
-          const Divider(height: 16),
-        ],
-      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Color(0xFF8B97A6))),
+        const SizedBox(height: 4),
+        InkWell(
+          onTap: () => _viewDocument(context, docName),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            const Icon(Icons.description, color: kPrimaryColor, size: 20),
+            const SizedBox(width: 8),
+            Flexible(
+                child: Text(docName,
+                    style: const TextStyle(fontSize: 16, color: kPrimaryColor, decoration: TextDecoration.underline, fontWeight: FontWeight.w500),
+                    overflow: TextOverflow.ellipsis)),
+            const SizedBox(width: 8),
+            const Icon(Icons.visibility, color: kPrimaryColor, size: 18),
+          ]),
+        ),
+        const Divider(height: 16),
+      ]),
     );
   }
 
-  // MODIFIED: Function to display APPROVAL DETAILS including the approver's name/phone/role
   Widget _buildApprovedByInfoRow(UserDetails? approverDetails, dynamic approvalDateTime) {
-    // Only show if there is an approval date/time
-    if (approvalDateTime == null) { 
-      return const SizedBox.shrink();
-    }
-    
+    if (approvalDateTime == null) return const SizedBox.shrink();
     final approverName = approverDetails?.name ?? 'Approver ID Missing';
     final approverPhoneNumber = approverDetails?.phoneNumber;
     final approverRole = approverDetails?.role ?? 'N/A';
-
     return Padding(
       padding: const EdgeInsets.only(bottom: 12.0),
       child: Container(
         padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: kApprovedColor.withOpacity(0.05),
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: kApprovedColor.withOpacity(0.3)),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('APPROVAL DETAILS', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: kApprovedColor)),
-            const Divider(height: 12, color: Colors.transparent),
-            Row(
-              children: [
-                const Icon(Icons.person_pin, size: 18, color: kApprovedColor),
-                const SizedBox(width: 8),
-                Expanded(child: Text('Approved By: $approverName (Role: $approverRole)', style: const TextStyle(fontSize: 15, color: kPrimaryDarkColor, fontWeight: FontWeight.w500))),
-                if (approverPhoneNumber != null && approverPhoneNumber.isNotEmpty)
-                    IconButton(
-                      icon: const Icon(Icons.phone, size: 20, color: kPrimaryDarkColor),
-                      onPressed: () async {
-                          final Uri phoneLaunchUri = Uri(scheme: 'tel', path: approverPhoneNumber);
-                          if (await canLaunchUrl(phoneLaunchUri)) {
-                              await launchUrl(phoneLaunchUri);
-                          }
-                      },
-                      tooltip: 'Call Approver: $approverPhoneNumber',
-                    ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                const Icon(Icons.access_time_filled, size: 18, color: kApprovedColor),
-                const SizedBox(width: 8),
-                Expanded(child: Text('Date/Time: ${_formatDateTime(approvalDateTime)}', style: const TextStyle(fontSize: 15, color: kPrimaryDarkColor, fontWeight: FontWeight.w500))),
-              ],
-            ),
-          ],
-        ),
+        decoration: BoxDecoration(color: kApprovedColor.withOpacity(0.05), borderRadius: BorderRadius.circular(8), border: Border.all(color: kApprovedColor.withOpacity(0.3))),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('APPROVAL DETAILS', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: kApprovedColor)),
+          const Divider(height: 12, color: Colors.transparent),
+          Row(children: [
+            const Icon(Icons.person_pin, size: 18, color: kApprovedColor),
+            const SizedBox(width: 8),
+            Expanded(child: Text('Approved By: $approverName (Role: $approverRole)', style: const TextStyle(fontSize: 15, color: kPrimaryDarkColor, fontWeight: FontWeight.w500))),
+            if (approverPhoneNumber != null && approverPhoneNumber.isNotEmpty)
+              IconButton(
+                  icon: const Icon(Icons.phone, size: 20, color: kPrimaryDarkColor),
+                  onPressed: () async {
+                    final phoneLaunchUri = Uri(scheme: 'tel', path: approverPhoneNumber);
+                    if (await canLaunchUrl(phoneLaunchUri)) await launchUrl(phoneLaunchUri);
+                  },
+                  tooltip: 'Call Approver: $approverPhoneNumber'),
+          ]),
+          const SizedBox(height: 8),
+          Row(children: [
+            const Icon(Icons.access_time_filled, size: 18, color: kApprovedColor),
+            const SizedBox(width: 8),
+            Expanded(child: Text('Date/Time: ${_formatDateTime(approvalDateTime)}', style: const TextStyle(fontSize: 15, color: kPrimaryDarkColor, fontWeight: FontWeight.w500))),
+          ])
+        ]),
       ),
     );
   }
 
-  // NEW: Function to build Driver Assignment Info
   Widget _buildDriverInfoRow(UserDetails? driverDetails, String? assignedDriverId) {
-    // Only show if a driver was assigned
-    if (assignedDriverId == null || assignedDriverId.trim().isEmpty || assignedDriverId.toUpperCase() == 'N/A') {
-      return const SizedBox.shrink();
-    }
-    
-    final driverName = driverDetails?.name ?? assignedDriverId; // Use ID if name is missing
+    if (assignedDriverId == null || assignedDriverId.trim().isEmpty || assignedDriverId.toUpperCase() == 'N/A') return const SizedBox.shrink();
+    final driverName = driverDetails?.name ?? assignedDriverId;
     final driverPhoneNumber = driverDetails?.phoneNumber;
     final driverRole = driverDetails?.role ?? 'N/A';
-
     return Padding(
       padding: const EdgeInsets.only(bottom: 12.0),
       child: Container(
         padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: Colors.blueGrey.withOpacity(0.05), // A slightly different color for clarity
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: Colors.blueGrey.withOpacity(0.3)),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('DRIVER ASSIGNMENT', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.blueGrey)),
-            const Divider(height: 12, color: Colors.transparent),
-            Row(
-              children: [
-                const Icon(Icons.person, size: 18, color: Colors.blueGrey),
-                const SizedBox(width: 8),
-                Expanded(child: Text('Assigned Driver: $driverName (Role: $driverRole)', style: const TextStyle(fontSize: 15, color: kPrimaryDarkColor, fontWeight: FontWeight.w500))),
-                if (driverPhoneNumber != null && driverPhoneNumber.isNotEmpty)
-                    IconButton(
-                      icon: const Icon(Icons.phone, size: 20, color: kPrimaryDarkColor),
-                      onPressed: () async {
-                          final Uri phoneLaunchUri = Uri(scheme: 'tel', path: driverPhoneNumber);
-                          if (await canLaunchUrl(phoneLaunchUri)) {
-                              await launchUrl(phoneLaunchUri);
-                          }
-                      },
-                      tooltip: 'Call Driver: $driverPhoneNumber',
-                    ),
-              ],
-            ),
-          ],
-        ),
+        decoration: BoxDecoration(color: Colors.blueGrey.withOpacity(0.05), borderRadius: BorderRadius.circular(8), border: Border.all(color: Colors.blueGrey.withOpacity(0.3))),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('DRIVER ASSIGNMENT', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.blueGrey)),
+          const Divider(height: 12, color: Colors.transparent),
+          Row(children: [
+            const Icon(Icons.person, size: 18, color: Colors.blueGrey),
+            const SizedBox(width: 8),
+            Expanded(child: Text('Assigned Driver: $driverName (Role: $driverRole)', style: const TextStyle(fontSize: 15, color: kPrimaryDarkColor, fontWeight: FontWeight.w500))),
+            if (driverPhoneNumber != null && driverPhoneNumber.isNotEmpty)
+              IconButton(
+                  icon: const Icon(Icons.phone, size: 20, color: kPrimaryDarkColor),
+                  onPressed: () async {
+                    final phoneLaunchUri = Uri(scheme: 'tel', path: driverPhoneNumber);
+                    if (await canLaunchUrl(phoneLaunchUri)) await launchUrl(phoneLaunchUri);
+                  },
+                  tooltip: 'Call Driver: $driverPhoneNumber'),
+          ])
+        ]),
       ),
     );
   }
 
   Widget _buildRejectedByInfoRow(String? rejectedBy, dynamic rejectionDateTime) {
-    if (rejectedBy == null || rejectedBy.trim().isEmpty || rejectedBy.toUpperCase() == 'N/A') {
-      return const SizedBox.shrink();
-    }
+    if (rejectedBy == null || rejectedBy.trim().isEmpty || rejectedBy.toUpperCase() == 'N/A') return const SizedBox.shrink();
     return Padding(
       padding: const EdgeInsets.only(bottom: 12.0),
       child: Container(
         padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: kWarning.withOpacity(0.05),
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: kWarning.withOpacity(0.3)),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('REJECTION DETAILS', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: kWarning)),
-            const Divider(height: 12, color: Colors.transparent),
-            Row(
-              children: [
-                const Icon(Icons.person_off, size: 18, color: kWarning),
-                const SizedBox(width: 8),
-                Expanded(child: Text('Rejected by: $rejectedBy', style: const TextStyle(fontSize: 15, color: kWarning, fontWeight: FontWeight.w500))),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                const Icon(Icons.access_time_filled, size: 18, color: kWarning),
-                const SizedBox(width: 8),
-                Expanded(child: Text('Date/Time: ${_formatDateTime(rejectionDateTime)}', style: const TextStyle(fontSize: 15, color: kWarning, fontWeight: FontWeight.w500))),
-              ],
-            ),
-          ],
-        ),
+        decoration: BoxDecoration(color: kWarning.withOpacity(0.05), borderRadius: BorderRadius.circular(8), border: Border.all(color: kWarning.withOpacity(0.3))),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('REJECTION DETAILS', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: kWarning)),
+          const Divider(height: 12, color: Colors.transparent),
+          Row(children: [const Icon(Icons.person_off, size: 18, color: kWarning), const SizedBox(width: 8), Expanded(child: Text('Rejected by: $rejectedBy', style: const TextStyle(fontSize: 15, color: kWarning, fontWeight: FontWeight.w500)))]),
+          const SizedBox(height: 8),
+          Row(children: [const Icon(Icons.access_time_filled, size: 18, color: kWarning), const SizedBox(width: 8), Expanded(child: Text('Date/Time: ${_formatDateTime(rejectionDateTime)}', style: const TextStyle(fontSize: 15, color: kWarning, fontWeight: FontWeight.w500)))]),
+        ]),
       ),
     );
   }
-  
-  // NEW: Function to display Cancellation Details
+
   Widget _buildCancellationInfoRow(String? cancellationReason, dynamic cancellationDateTime) {
-    if (cancellationReason == null || cancellationReason.trim().isEmpty) {
-      return const SizedBox.shrink();
-    }
+    if (cancellationReason == null || cancellationReason.trim().isEmpty) return const SizedBox.shrink();
     return Padding(
       padding: const EdgeInsets.only(bottom: 12.0),
       child: Container(
         padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: kWarning.withOpacity(0.05),
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: kWarning.withOpacity(0.3)),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('CANCELLATION DETAILS', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: kWarning)),
-            const Divider(height: 12, color: Colors.transparent),
-            Row(
-              children: [
-                const Icon(Icons.cancel, size: 18, color: kWarning),
-                const SizedBox(width: 8),
-                Expanded(child: Text('Reason: $cancellationReason', style: const TextStyle(fontSize: 15, color: kWarning, fontWeight: FontWeight.w500))),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                const Icon(Icons.access_time_filled, size: 18, color: kWarning),
-                const SizedBox(width: 8),
-                Expanded(child: Text('Date/Time: ${_formatDateTime(cancellationDateTime)}', style: const TextStyle(fontSize: 15, color: kWarning, fontWeight: FontWeight.w500))),
-              ],
-            ),
-          ],
-        ),
+        decoration: BoxDecoration(color: kWarning.withOpacity(0.05), borderRadius: BorderRadius.circular(8), border: Border.all(color: kWarning.withOpacity(0.3))),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('CANCELLATION DETAILS', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: kWarning)),
+          const Divider(height: 12, color: Colors.transparent),
+          Row(children: [const Icon(Icons.cancel, size: 18, color: kWarning), const SizedBox(width: 8), Expanded(child: Text('Reason: $cancellationReason', style: const TextStyle(fontSize: 15, color: kWarning, fontWeight: FontWeight.w500)))]),
+          const SizedBox(height: 8),
+          Row(children: [const Icon(Icons.access_time_filled, size: 18, color: kWarning), const SizedBox(width: 8), Expanded(child: Text('Date/Time: ${_formatDateTime(cancellationDateTime)}', style: const TextStyle(fontSize: 15, color: kWarning, fontWeight: FontWeight.w500)))]),
+        ]),
       ),
     );
   }
 
   Widget _buildStatusTag(String status) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      decoration: BoxDecoration(
-        color: _statusColor(status),
-        borderRadius: BorderRadius.circular(18),
-      ),
-      child: Text(
-        status,
-        style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16, letterSpacing: 0.8),
-      ),
-    );
+    return Container(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8), decoration: BoxDecoration(color: _statusColor(status), borderRadius: BorderRadius.circular(18)), child: Text(status, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16, letterSpacing: 0.8)));
   }
 
-  // MODIFIED: Helper function to perform the Firebase update for cancellation
   Future<void> _cancelBooking(String bookingId, String reason) async {
     final currentUserId = FirebaseAuth.instance.currentUser?.uid;
-    // Get the original user ID from the booking map for the subcollection path.
-    final bookingUserId = widget.booking['userId'] as String?; 
-    
+    final bookingUserId = widget.booking['userId'] as String?;
     if (currentUserId == null || bookingUserId == null) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Error: User/Booking ID missing. Cannot cancel.')));
+      if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Error: User/Booking ID missing. Cannot cancel.')));
       return;
     }
-    
-    // 1. Reference to the user's booking subcollection
-    final userBookingRef = FirebaseFirestore.instance.collection('user')
-        .doc(bookingUserId) // Use the user ID of the booking owner
-        .collection('bookings')
-        .doc(bookingId);
-
-    // 2. Reference to the approval status collection (for approver's view)
+    final userBookingRef = FirebaseFirestore.instance.collection('user').doc(bookingUserId).collection('bookings').doc(bookingId);
     final approvalStatusRef = FirebaseFirestore.instance.collection('approval_status').doc(bookingId);
-    
-    // Data for the update
-    final cancellationData = {
-      'status': 'CANCELED',
-      'cancellationReason': reason,
-      'cancellationDateTime': FieldValue.serverTimestamp(),
-      'cancellationBy': currentUserId, // Record who cancelled it (the current user)
-    };
-
+    final cancellationData = {'status': 'CANCELED', 'cancellationReason': reason, 'cancellationDateTime': FieldValue.serverTimestamp(), 'cancellationBy': currentUserId};
     try {
-      // Perform both updates as a batch for atomicity (safer)
       final batch = FirebaseFirestore.instance.batch();
-
-      // A. Update the user's booking document
-      batch.update(userBookingRef, cancellationData);
-
-      // B. Update the approval status document (required by user)
-      // Use set with merge to update status without overwriting everything else
-      batch.set(approvalStatusRef, cancellationData, SetOptions(merge: true));
-
-      // Commit the batch
-      await batch.commit();
+      // Need to find the correct staff ID for the booking in 'user' collection
+      final userQuery = await FirebaseFirestore.instance.collection('user').where('uid', isEqualTo: bookingUserId).limit(1).get();
+      if (userQuery.docs.isEmpty) {
+         if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Error: Cannot find user document to cancel booking.'), backgroundColor: kWarning));
+         return;
+      }
+      final staffNoId = userQuery.docs.first.id;
+      final userBookingRefCorrect = FirebaseFirestore.instance.collection('user').doc(staffNoId).collection('bookings').doc(bookingId);
       
-      // Update the local state for immediate visual feedback
-      widget.booking['status'] = 'CANCELED'; 
+      batch.update(userBookingRefCorrect, cancellationData);
+      batch.set(approvalStatusRef, cancellationData, SetOptions(merge: true));
+      await batch.commit();
+
+      // Update local map for immediate view change without full rebuild
+      widget.booking['status'] = 'CANCELED';
       widget.booking['cancellationReason'] = reason;
       widget.booking['cancellationDateTime'] = Timestamp.now();
-      
-      if(context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-            content: Text('Booking successfully canceled. Status updated to CANCELED.'),
-            backgroundColor: kComplete,
-        ));
-        // Pop the details page, forcing the previous list/calendar page to refresh.
-        Navigator.of(context).pop(); 
+
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Booking successfully canceled. Status updated to CANCELED.'), backgroundColor: kComplete));
+        Navigator.of(context).pop(true); // Pop with result to trigger refresh in MyBooking2Page
       }
     } catch (e) {
-      print("Error cancelling booking: $e");
-      if(context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-            content: Text('Failed to cancel booking. Please try again. Permission check?'),
-            backgroundColor: kWarning,
-        ));
-      }
+      if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Failed to cancel booking. Please try again. Permission check?'), backgroundColor: kWarning));
     }
   }
 
-  // MODIFIED: Reworked to call the new _cancelBooking function
   Future<void> _showCancelDialog(BuildContext context, String bookingId) async {
     String cancelReason = '';
     return showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (BuildContext dialogContext) {
+      builder: (dialogContext) {
         return AlertDialog(
           title: const Text('Cancel Booking'),
           content: SingleChildScrollView(
-            child: ListBody(
-              children: <Widget>[
-                const Text('Please provide a reason for cancellation:'),
-                const SizedBox(height: 10),
-                TextField(
-                  onChanged: (value) => cancelReason = value,
-                  maxLines: 3,
-                  decoration: const InputDecoration(hintText: 'Reason for cancellation', border: OutlineInputBorder()),
-                ),
-              ],
-            ),
+            child: ListBody(children: [
+              const Text('Please provide a reason for cancellation:'),
+              const SizedBox(height: 10),
+              TextField(onChanged: (v) => cancelReason = v, maxLines: 3, decoration: const InputDecoration(hintText: 'Reason for cancellation', border: OutlineInputBorder())),
+            ]),
           ),
-          actions: <Widget>[
+          actions: [
             TextButton(child: const Text('No'), onPressed: () => Navigator.of(dialogContext).pop()),
             TextButton(
               style: TextButton.styleFrom(foregroundColor: kWarning),
               child: const Text('Yes, Cancel'),
-              onPressed: () async { // Made async
+              onPressed: () async {
                 if (cancelReason.trim().isEmpty) {
-                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Cancellation reason is required.')));
+                  if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Cancellation reason is required.')));
                   return;
                 }
-                
-                // 1. Dismiss the reason dialog
-                Navigator.of(dialogContext).pop(); 
-                // 2. Perform the cancellation and pop the details page on success
-                await _cancelBooking(bookingId, cancelReason.trim()); 
+                Navigator.of(dialogContext).pop();
+                await _cancelBooking(bookingId, cancelReason.trim());
               },
-            ),
+            )
           ],
         );
       },
     );
   }
 
-  // MODIFIED: Reworked action buttons to include the "View/Update" button
   Widget _buildActionButtons(BuildContext context, FeedbackComplaintStatus? status) {
-    // Normalize status for consistent checking
-    final statusText = (widget.booking['status'] as String? ?? 'UNKNOWN').toUpperCase(); 
+    final statusText = (widget.booking['status'] as String? ?? 'UNKNOWN').toUpperCase();
     final bookingId = widget.booking['id'] ?? '';
-    
-    // Check if either feedback or complaint has been submitted
     final bool alreadySubmitted = status != null && (status.hasFeedback || status.hasComplaint);
 
-    // Show Cancel button for PENDING or APPROVED status
     if (statusText == 'PENDING' || statusText == 'APPROVED') {
       return SizedBox(
         width: double.infinity,
@@ -1102,372 +767,168 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
           onPressed: () => _showCancelDialog(context, bookingId),
           icon: const Icon(Icons.cancel_outlined, color: Colors.white),
           label: const Text('Cancel Booking', style: TextStyle(color: Colors.white)),
-          style: ElevatedButton.styleFrom(
-            backgroundColor: kWarning,
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-          ),
+          style: ElevatedButton.styleFrom(backgroundColor: kWarning, padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10))),
         ),
       );
-    } 
-    // Show buttons only if status is COMPLETE/COMPLETED and nothing has been submitted yet
-    else if ((statusText == 'COMPLETE' || statusText == 'COMPLETED') && !alreadySubmitted) {
-      return Row(
-        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-        children: [
-          Expanded(
-            child: OutlinedButton(
-              onPressed: () => _showFeedbackDialog(context),
-              style: OutlinedButton.styleFrom(
-                foregroundColor: kComplete,
-                side: const BorderSide(color: kComplete),
-                padding: const EdgeInsets.symmetric(vertical: 12),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-              ),
-              child: const Text('Add Feedback'),
-            ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
+    } else if ((statusText == 'COMPLETE' || statusText == 'COMPLETED') && !alreadySubmitted) {
+      return Row(children: [
+        Expanded(
+            child: OutlinedButton(onPressed: () => _showFeedbackDialog(context), style: OutlinedButton.styleFrom(foregroundColor: kComplete, side: const BorderSide(color: kComplete), padding: const EdgeInsets.symmetric(vertical: 12), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10))), child: const Text('Add Feedback'))),
+        const SizedBox(width: 10),
+        Expanded(
             child: ElevatedButton.icon(
-              onPressed: () => _showComplaintDialog(context),
-              icon: const Icon(Icons.warning_amber_rounded, color: Colors.white),
-              label: const Text('Complain', style: TextStyle(color: Colors.white)),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: kWarning,
-                padding: const EdgeInsets.symmetric(vertical: 12),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-              ),
-            ),
-          ),
-        ],
+                onPressed: () => _showComplaintDialog(context),
+                icon: const Icon(Icons.warning_amber_rounded, color: Colors.white),
+                label: const Text('Complain', style: TextStyle(color: Colors.white)),
+                style: ElevatedButton.styleFrom(backgroundColor: kWarning, padding: const EdgeInsets.symmetric(vertical: 12), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10))))),
+      ]);
+    } else if ((statusText == 'COMPLETE' || statusText == 'COMPLETED') && alreadySubmitted) {
+      final type = status!.hasComplaint ? 'COMPLAINT' : 'FEEDBACK';
+      return SizedBox(
+        width: double.infinity,
+        child: ElevatedButton.icon(
+          onPressed: () {
+            if (status.hasComplaint) _showComplaintDialog(context);
+            else _showFeedbackDialog(context);
+          },
+          icon: const Icon(Icons.edit_note, color: Colors.white),
+          label: Text('View/Update Your $type', style: const TextStyle(color: Colors.white)),
+          style: ElevatedButton.styleFrom(backgroundColor: kComplete, padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(30))),
+        ),
       );
     }
-    // NEW: Show View/Update button if already submitted and status is complete (matching image)
-    else if ((statusText == 'COMPLETE' || statusText == 'COMPLETED') && alreadySubmitted) {
-        final type = status.hasComplaint ? 'COMPLAINT' : 'FEEDBACK';
-        return SizedBox(
-            width: double.infinity,
-            child: ElevatedButton.icon(
-                onPressed: () {
-                  // Call the appropriate dialog based on what was submitted
-                  if (status.hasComplaint) {
-                      _showComplaintDialog(context); 
-                  } else {
-                      _showFeedbackDialog(context); 
-                  }
-                },
-                icon: const Icon(Icons.edit_note, color: Colors.white), 
-                label: Text('View/Update Your $type', style: const TextStyle(color: Colors.white)),
-                style: ElevatedButton.styleFrom(
-                    backgroundColor: kComplete, // Green color like the image
-                    padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(30)), // Rounder shape like the image
-                ),
-            ),
-        );
-    }
-    
-    return const SizedBox.shrink(); // Hide buttons if other statuses
+    return const SizedBox.shrink();
   }
-  
-  // FIXED: Reworked to remove 'Type:' label and rearrange elements for both Feedback and Complaint
+
   Widget _buildSubmittedFeedbackComplaint(FeedbackComplaintStatus status) {
-    if (!status.hasFeedback && !status.hasComplaint) {
-      return const SizedBox.shrink();
-    }
-    
+    if (!status.hasFeedback && !status.hasComplaint) return const SizedBox.shrink();
     final isFeedback = status.hasFeedback;
-    final data = status.hasFeedback ? status.feedbackData : status.complaintData;
+    final data = isFeedback ? status.feedbackData : status.complaintData;
+    if (data == null) return const SizedBox.shrink();
     final typeText = isFeedback ? 'FEEDBACK' : 'COMPLAINT';
-    final color = isFeedback ? kPrimaryColor : kWarning; // Use kPrimaryColor (Blue) for Feedback title/border
-    
-    if (data == null) {
-      return const SizedBox.shrink();
-    }
-    
+    final color = isFeedback ? kPrimaryColor : kWarning;
     final submittedAt = data['submittedAt'];
-    final formattedDate = _formatComplaintDateTime(submittedAt); 
-    
-    final String commentText = isFeedback 
-        ? (data['comment'] ?? 'No comments provided.') 
-        : (data['details'] ?? 'No details provided.');
+    final formattedDate = _formatComplaintDateTime(submittedAt);
+    final commentText = isFeedback ? (data['comment'] ?? 'No comments provided.') : (data['details'] ?? 'No details provided.');
+    final List<Widget> detailWidgets = [];
 
-    final List<Widget> detailWidgets = []; 
-
-    // --- Dynamic Details (Category, Rating) ---
-    if (!isFeedback) { // Complaint-specific details (Category, Rating)
-      final String category = data['category'] ?? 'N/A';
+    if (!isFeedback) {
+      final category = data['category'] ?? 'N/A';
       final double rating = (data['rating'] as num?)?.toDouble() ?? 0.0;
-      
-      // 1. Category 
-      detailWidgets.add(
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('Category:', style: TextStyle(fontSize: 15, color: Color(0xFF8B97A6))),
-            const SizedBox(height: 2),
-            Row(
-              children: [
-                const Icon(Icons.category, size: 16, color: kPrimaryColor),
-                const SizedBox(width: 5),
-                Text(category, style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: kPrimaryDarkColor)),
-              ],
-            ),
-            const SizedBox(height: 12),
-          ],
-        ),
-      );
-
-      // 2. Driver Rating
-      detailWidgets.add(
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('Driver Rating:', style: TextStyle(fontSize: 15, color: Color(0xFF8B97A6))),
-            const SizedBox(height: 2),
-            Row(
-              children: [
-                const Icon(Icons.star_rate, size: 16, color: kPending),
-                const SizedBox(width: 5),
-                Text('$rating / 5.0', style: const TextStyle(fontSize: 15)),
-              ],
-            ),
-            const SizedBox(height: 12),
-          ],
-        ),
-      );
+      detailWidgets.addAll([
+        const SizedBox(height: 4),
+        const Text('Category:', style: TextStyle(fontSize: 15, color: Color(0xFF8B97A6))),
+        const SizedBox(height: 4),
+        Row(children: [const Icon(Icons.category, size: 16, color: kPrimaryColor), const SizedBox(width: 5), Text(category, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: kPrimaryDarkColor))]),
+        const SizedBox(height: 12),
+        const Text('Driver Rating:', style: TextStyle(fontSize: 15, color: Color(0xFF8B97A6))),
+        const SizedBox(height: 4),
+        Row(children: [const Icon(Icons.star_rate, size: 16, color: kPending), const SizedBox(width: 5), Text('$rating / 5.0', style: const TextStyle(fontSize: 15))]),
+        const SizedBox(height: 12),
+      ]);
     } else {
-      // --- Feedback-specific details (Rating only) ---
       final double rating = (data['rating'] as num?)?.toDouble() ?? 0.0;
-      detailWidgets.add(
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('Rating:', style: TextStyle(fontSize: 15, color: Color(0xFF8B97A6))),
-            const SizedBox(height: 2),
-            Row(
-              children: [
-                const Icon(Icons.star_rate, size: 16, color: kPending),
-                const SizedBox(width: 5),
-                Text('$rating / 5.0', style: const TextStyle(fontSize: 15)),
-              ],
-            ),
-            const SizedBox(height: 12),
-          ],
-        ),
-      );
+      detailWidgets.addAll([
+        const SizedBox(height: 4),
+        const Text('Rating:', style: TextStyle(fontSize: 15, color: Color(0xFF8B97A6))),
+        const SizedBox(height: 4),
+        Row(children: [const Icon(Icons.star_rate, size: 16, color: kPending), const SizedBox(width: 5), Text('$rating / 5.0', style: const TextStyle(fontSize: 15))]),
+        const SizedBox(height: 12),
+      ]);
     }
-    
-    // 3. Comment (For both Feedback and Complaint)
-    detailWidgets.add(
-      Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-                const Text('Comment:', style: TextStyle(fontSize: 15, color: Color(0xFF8B97A6))),
-                const SizedBox(width: 5),
-                const Icon(Icons.notes, size: 16, color: Color(0xFF8B97A6)), // Using a notes icon for comment label
-            ],
-          ),
-          const SizedBox(height: 2),
-          Text(
-            commentText, 
-            style: const TextStyle(fontSize: 16, color: Color(0xFF2E3A59)), 
-          ),
-          const SizedBox(height: 12),
-        ],
-      ),
-    );
-    
-    // 4. Submitted On (Matching the line break style of the image, placed last as requested)
-    detailWidgets.add(
-      Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text('Submitted On:', style: TextStyle(fontSize: 15, color: Color(0xFF8B97A6))),
-          const SizedBox(height: 2),
-          Row(
-            children: [
-              const Icon(Icons.access_time, size: 16, color: Color(0xFF8B97A6)), // Using access_time
-              const SizedBox(width: 5),
-              Text(formattedDate, style: const TextStyle(fontSize: 15)),
-            ],
-          ),
-        ],
-      )
-    );
 
+    detailWidgets.addAll([
+      const Text('Comment:', style: TextStyle(fontSize: 15, color: Color(0xFF8B97A6))),
+      const SizedBox(height: 4),
+      Text(commentText, style: const TextStyle(fontSize: 16, color: Color(0xFF2E3A59))),
+      const SizedBox(height: 12),
+      const Text('Submitted On:', style: TextStyle(fontSize: 15, color: Color(0xFF8B97A6))),
+      const SizedBox(height: 4),
+      Row(children: [const Icon(Icons.access_time, size: 16, color: Color(0xFF8B97A6)), const SizedBox(width: 5), Text(formattedDate, style: const TextStyle(fontSize: 15))]),
+    ]);
 
-    // --- Final Widget Structure ---
     return Container(
       margin: const EdgeInsets.only(top: 20, bottom: 10),
       padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: color.withOpacity(0.05),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: color.withOpacity(0.3)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // 1. Title (Your Submitted COMPLAINT/FEEDBACK)
-          InkWell( // Toggle area covers the title row
-            onTap: () {
-              setState(() {
-                _isFeedbackComplaintVisible = !_isFeedbackComplaintVisible;
-              });
-            },
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                  Text(
-                    'Your Submitted $typeText', 
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: color), 
-                  ),
-                  // Toggle icon
-                  Icon(
-                      _isFeedbackComplaintVisible ? Icons.expand_less : Icons.expand_more, 
-                      color: color,
-                      size: 24,
-                  ),
-              ],
-            ),
-          ),
-
-          // Content that is only visible when toggled
-          if (_isFeedbackComplaintVisible) ...[
-            const Divider(height: 16, thickness: 1.0, color: Color(0xFFE9EDF3)), 
-            ...detailWidgets, // Insert all the reorganized details
-          ],
-        ],
-      ),
+      decoration: BoxDecoration(color: color.withOpacity(0.05), borderRadius: BorderRadius.circular(12), border: Border.all(color: color.withOpacity(0.3))),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        InkWell(
+          onTap: () => setState(() => _isFeedbackComplaintVisible = !_isFeedbackComplaintVisible),
+          child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Text('Your Submitted $typeText', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: color)), Icon(_isFeedbackComplaintVisible ? Icons.expand_less : Icons.expand_more, color: color, size: 24)]),
+        ),
+        if (_isFeedbackComplaintVisible) ...[
+          const Divider(height: 16, thickness: 1.0, color: Color(0xFFE9EDF3)),
+          ...detailWidgets
+        ]
+      ]),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final Map<String, dynamic> booking = widget.booking;
-    final String status = (booking['status'] as String? ?? 'UNKNOWN').toUpperCase();
-    final bool showApprovedDetails = status == 'APPROVED' || status == 'COMPLETE' || status == 'COMPLETED';
-    final bool showRejectedDetails = status == 'REJECTED';
-    final bool showCancellationDetails = status == 'CANCELED'; // NEW: Check for CANCELED status
-    
-    final String assignedDriver = booking['assignedDriver'] ?? 'N/A'; 
-    final dynamic approvalDateTime = booking['approvalDateTime'];
-    // final String approvedBy = booking['approvedBy'] ?? 'N/A'; // Already fetched in _approverDetails
+    final booking = widget.booking;
+    final status = (booking['status'] as String? ?? 'UNKNOWN').toUpperCase();
+    final showApprovedDetails = status == 'APPROVED' || status == 'COMPLETE' || status == 'COMPLETED';
+    final showRejectedDetails = status == 'REJECTED';
+    final showCancellationDetails = status == 'CANCELED' || status == 'CANCELLED';
+    final String assignedDriver = booking['assignedDriver'] ?? 'N/A';
+    final approvalDateTime = booking['approvalDateTime'];
     final String rejectedBy = booking['rejectedBy'] ?? 'N/A';
-    final dynamic rejectionDateTime = booking['rejectionDateTime'];
-    final String? estimatedKm = booking['estimatedKm']; 
-    final String? cancellationReason = booking['cancellationReason']; // NEW
-    final dynamic cancellationDateTime = booking['cancellationDateTime']; // NEW
+    final rejectionDateTime = booking['rejectionDateTime'];
+    final String? estimatedKm = booking['estimatedKm'] as String?;
+    final String? cancellationReason = booking['cancellationReason'] as String?;
+    final cancellationDateTime = booking['cancellationDateTime'];
 
     return Scaffold(
       backgroundColor: kBackgroundColor,
       appBar: AppBar(
         backgroundColor: kPrimaryColor,
         elevation: 0,
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back_ios_new_rounded, color: Colors.white),
-          onPressed: () => Navigator.pop(context),
-        ),
+        leading: IconButton(icon: const Icon(Icons.arrow_back_ios_new_rounded, color: Colors.white), onPressed: () => Navigator.pop(context)),
         title: const Text('Booking Details', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
       ),
       body: SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(16.0),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Center(
-                child: Padding(
-                  padding: const EdgeInsets.only(bottom: 20.0),
-                  child: _buildStatusTag(status),
-                ),
-              ),
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(12),
-                  boxShadow: [
-                    BoxShadow(color: Colors.black.withOpacity(0.06), blurRadius: 8, offset: const Offset(0, 3))
-                  ],
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
+          child: SingleChildScrollView(
+              padding: const EdgeInsets.all(16.0),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Center(child: Padding(padding: const EdgeInsets.only(bottom: 20.0), child: _buildStatusTag(status))),
+                Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(12), boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.06), blurRadius: 8, offset: const Offset(0, 3))]),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                     const Text('Vehicle Booking Information', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: kPrimaryColor)),
                     const SizedBox(height: 16),
-                    
                     if (_isLoadingUserDetails)
-                        const Center(child: Padding(padding: EdgeInsets.all(10.0), child: CircularProgressIndicator(color: kPrimaryColor)))
-                    
+                      const Center(child: Padding(padding: EdgeInsets.all(10.0), child: CircularProgressIndicator(color: kPrimaryColor)))
                     else if (showApprovedDetails) ...[
-                        // Display Approver Info
-                        _buildApprovedByInfoRow(_approverDetails, approvalDateTime),
-                        // Display Driver Info
-                        if (assignedDriver.toUpperCase() != 'N/A') 
-                          _buildDriverInfoRow(_driverDetails, assignedDriver),
+                      _buildApprovedByInfoRow(_approverDetails, approvalDateTime),
+                      if (assignedDriver.toUpperCase() != 'N/A') _buildDriverInfoRow(_driverDetails, assignedDriver),
                     ],
-                    
-                    if (showRejectedDetails)
-                      _buildRejectedByInfoRow(rejectedBy, rejectionDateTime),
-                      
-                    // NEW: Display Cancellation Details
-                    if (showCancellationDetails)
-                      _buildCancellationInfoRow(cancellationReason, cancellationDateTime),
-                    
+                    if (showRejectedDetails) _buildRejectedByInfoRow(rejectedBy, rejectionDateTime),
+                    if (showCancellationDetails) _buildCancellationInfoRow(cancellationReason, cancellationDateTime),
                     _buildInfoRow('Booking ID', booking['id'] ?? 'N/A'),
-                      
                     _buildInfoRow('Vehicle Type', '${booking['vehicle'] ?? 'N/A'} (${booking['model'] ?? 'N/A'})'),
                     _buildInfoRow('Plate Number', booking['plate'] ?? 'N/A'),
-                    _buildInfoRow('Pick-Up Date & Time', _formatDateTime(booking['pickupDate'])),
-                    _buildInfoRow('Return Date & Time', _formatDateTime(booking['returnDate'])),
+                    _buildInfoRow('Pick-Up Date & Time', _formatDateTime(booking['pickupDate'] ?? booking['pickupDateTime'])),
+                    _buildInfoRow('Return Date & Time', _formatDateTime(booking['returnDate'] ?? booking['returnDateTime'])),
                     _buildInfoRow('Number of Pax', (booking['pax'] ?? 0).toString()),
                     _buildInfoRow('Require Driver', (booking['requireDriver'] == true ? 'Yes' : 'No')),
-                    _buildInfoRow('Destination', booking['destination']),
-                    _buildInfoRow('Pick-Up Location', booking['pickupLocation']),
-                    _buildInfoRow('Return Location', booking['returnLocation']),
-                    
-                    if (estimatedKm != null && estimatedKm.isNotEmpty)
-                      _buildInfoRow('Estimated Distance (Road)', estimatedKm),
-                      
-                    _buildInfoRow('Purpose of Booking', booking['purpose']),
-                    
-                    // Document with preview
-                    _buildDownloadableInfoRow(context, 'Supported Document', booking['uploadedDocName']),
-                    
-                    if (status == 'REJECTED' && booking['rejectionReason'] != null)
-                      _buildInfoRow('Rejection Reason', booking['rejectionReason'], valueColor: kWarning),
-                  ],
+                    _buildInfoRow('Destination', booking['destination'] as String?),
+                    _buildInfoRow('Pick-Up Location', booking['pickupLocation'] as String?),
+                    _buildInfoRow('Return Location', booking['returnLocation'] as String?),
+                    if (estimatedKm != null && estimatedKm.isNotEmpty) _buildInfoRow('Estimated Distance (Road)', estimatedKm),
+                    _buildInfoRow('Purpose of Booking', booking['purpose'] as String?),
+                    _buildDownloadableInfoRow(context, 'Supported Document', booking['uploadedDocName'] ?? booking['uploadedDocumentName']),
+                    if (status == 'REJECTED' && booking['rejectionReason'] != null) _buildInfoRow('Rejection Reason', booking['rejectionReason'], valueColor: kWarning),
+                  ]),
                 ),
-              ),
-              const SizedBox(height: 30),
-              
-              // NEW: Conditional display of submitted feedback/complaint with toggle
-              if (_isLoadingStatus)
-                const Center(child: Padding(
-                  padding: EdgeInsets.all(20.0),
-                  child: CircularProgressIndicator(color: kPrimaryColor),
-                ))
-              else if (_status != null)
-                _buildSubmittedFeedbackComplaint(_status!),
-                
-              // NEW: Conditional action buttons based on status fetch
-              // Buttons will appear at the bottom via the bottomNavigationBar slot
-            ],
-          ),
-        ),
-      ),
-      // NEW: Button appears at the bottom
-      bottomNavigationBar: Padding(
-        padding: const EdgeInsets.all(16.0),
-        child: _isLoadingStatus 
-            ? const SizedBox.shrink() 
-            : _buildActionButtons(context, _status),
-      ),
+                const SizedBox(height: 30),
+                if (_isLoadingStatus)
+                  const Center(child: Padding(padding: EdgeInsets.all(20.0), child: CircularProgressIndicator(color: kPrimaryColor)))
+                else if (_status != null)
+                  _buildSubmittedFeedbackComplaint(_status!),
+              ]))),
+      bottomNavigationBar: Padding(padding: const EdgeInsets.all(16.0), child: _isLoadingStatus ? const SizedBox.shrink() : _buildActionButtons(context, _status)),
     );
   }
 }
@@ -1727,17 +1188,21 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
     Navigator.push(
       context,
       MaterialPageRoute(builder: (_) => BookingDetailsPage(booking: bookingMap)),
-    ).then((_) {
+    ).then((result) {
         // Refresh bookings when returning from BookingDetailsPage after a cancellation
-        if (_pageController.hasClients) {
-            final month = _monthForPage(_pageController.page?.round() ?? 120);
-            _fetchBookings(month); 
-            _fetchSuperBookings(month);
-            // Also update the list if a date is selected
-            if (_isMyCalendarActive) {
-                _bookingsForSelectedDateMy = _bookingsByDayMy[_selectedDateMy?.day];
-            } else {
-                _bookingsForSelectedDateSuper = _bookingsByDaySuper[_selectedDateSuper?.day];
+        if (result == true || result == null) { // result == true for cancellation, result == null if just popped.
+            if (_pageController.hasClients) {
+                final month = _monthForPage(_pageController.page?.round() ?? 120);
+                _fetchBookings(month).then((_) {
+                  if (_isMyCalendarActive) {
+                      _bookingsForSelectedDateMy = _bookingsByDayMy[_selectedDateMy?.day];
+                  }
+                }); 
+                _fetchSuperBookings(month).then((_) {
+                  if (!_isMyCalendarActive) {
+                      _bookingsForSelectedDateSuper = _bookingsByDaySuper[_selectedDateSuper?.day];
+                  }
+                });
             }
         }
     });
@@ -1863,9 +1328,10 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
     );
   }
 
+  // CORRECTED _buildCalendarToggle
   Widget _buildCalendarToggle() {
     return Container(
-      margin: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+           margin: const EdgeInsets.fromLTRB(12, 12, 12, 0),
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(10),
@@ -2080,6 +1546,7 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start, // Added for alignment
         children: [
           Text(dateTitle, style: const TextStyle(fontWeight: FontWeight.bold, color: kPrimaryDarkColor, fontSize: 16)),
           const SizedBox(height: 10),
@@ -2126,7 +1593,7 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
                   ],
                 ),
               );
-            })
+            }).toList()
           else
             const Text('No bookings for this date', style: TextStyle(color: Colors.black54)),
         ],
@@ -2152,6 +1619,7 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start, // Added for alignment
         children: [
           Text(dateTitle, style: const TextStyle(fontWeight: FontWeight.bold, color: kPrimaryDarkColor, fontSize: 16)),
           const SizedBox(height: 10),
@@ -2194,23 +1662,25 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
   }
   
   double _calendarHeightForPage(BuildContext context) {
+    // This logic calculates the required height dynamically to avoid overflow warnings
     final month = _monthForPage(_pageController.hasClients ? _pageController.page?.round() ?? 120 : 120);
     final daysInMonth = DateUtils.getDaysInMonth(month.year, month.month);
     final firstWeekday = DateTime(month.year, month.month, 1).weekday % 7;
     final rows = ((firstWeekday + daysInMonth + 6) ~/ 7);
     final screenW = MediaQuery.of(context).size.width;
-    final availableWidth = screenW - 48;
+    final horizontalPaddingAndMargin = 12.0 * 2 + 12.0 * 2; // from PageView margin and padding 
+    final availableWidth = screenW - horizontalPaddingAndMargin;
     final totalCrossSpacing = 8.0 * (7 - 1);                                                                                              
     final cellWidth = (availableWidth - totalCrossSpacing) / 7.0;
     
     final cellHeight = cellWidth * 1.0; 
     
-    final headerHeight = 44.0;
-    final weekHeaderHeight = 28.0;
-    final verticalGaps = 8.0 + 8.0;
+    final headerHeight = 44.0; // Estimate for _monthHeader
+    final weekHeaderHeight = 28.0; // Estimate for _weekHeader
+    final verticalGaps = 8.0 + 8.0; // Gaps between widgets in the column
     final gridSpacing = 8.0 * (rows > 0 ? (rows - 1) : 0);
     final totalHeight = headerHeight + weekHeaderHeight + verticalGaps + (rows * cellHeight) + gridSpacing;
     
-    return totalHeight + 12.0;
+    return totalHeight + 12.0; // Add a small buffer
   }
 }
