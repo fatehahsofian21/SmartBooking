@@ -1,4 +1,3 @@
-
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
@@ -19,7 +18,7 @@ class Booking {
   final String userId;
   final String vehiclePlate;
   final String vehicleModel;
-  final String vehicleType;
+  final String vehicleType; 
   final DateTime pickupDateTime;
   final DateTime returnDateTime;
   final String pickupLocation;
@@ -40,13 +39,14 @@ class Booking {
   final DateTime? rejectionDateTime;
   final String? cancellationReason;
   final DateTime? cancellationDateTime;
+  final String? rejecterName; 
 
   Booking({
     required this.bookingId,
     required this.userId,
     required this.vehiclePlate,
     required this.vehicleModel,
-    required this.vehicleType,
+    required this.vehicleType, 
     required this.pickupDateTime,
     required this.returnDateTime,
     required this.pickupLocation,
@@ -67,6 +67,7 @@ class Booking {
     this.rejectionDateTime,
     this.cancellationReason,
     this.cancellationDateTime,
+    this.rejecterName,
   });
 
   factory Booking.fromFirestore(Map<String, dynamic> data) {
@@ -77,18 +78,28 @@ class Booking {
       return null;
     }
 
-    String parseString(dynamic f) => (f is String) ? f : '';
+    String rawStatus = (data['status'] as String? ?? 'PENDING').toUpperCase();
+    if (rawStatus == 'CANCELED') { 
+        rawStatus = 'CANCELLED'; 
+    }
+    final status = rawStatus;
 
     final pickup = parseDateTime(data['pickupDateTime']) ?? parseDateTime(data['pickupDate']) ?? DateTime.now();
     final ret = parseDateTime(data['returnDateTime']) ?? parseDateTime(data['returnDate']) ?? DateTime.now();
-    final status = (data['status'] as String? ?? 'PENDING').toUpperCase();
+    
+    // FINAL FIX 1: Robust fetching of Vehicle Type/Model
+    // Use explicit keys from your documents (vehiclePlate, vehicleModel, vehicleType) with fallbacks
+    final vehiclePlate = data['vehiclePlate'] ?? data['plate'] ?? 'N/A';
+    final vehicleModel = data['vehicleModel'] ?? data['model'] ?? 'N/A'; 
+    final vehicleType = data['vehicleType'] ?? data['vehicle'] ?? 'N/A'; 
+    // END FINAL FIX 1
 
     return Booking(
       bookingId: data['id'] ?? data['bookingId'] ?? 'N/A',
       userId: data['userId'] ?? '',
-      vehiclePlate: data['plate'] ?? data['vehiclePlate'] ?? 'N/A',
-      vehicleModel: data['model'] ?? 'N/A',
-      vehicleType: data['vehicle'] ?? 'N/A',
+      vehiclePlate: vehiclePlate,
+      vehicleModel: vehicleModel, 
+      vehicleType: vehicleType, 
       pickupDateTime: pickup,
       returnDateTime: ret,
       pickupLocation: data['pickupLocation'] ?? 'N/A',
@@ -109,6 +120,7 @@ class Booking {
       rejectionDateTime: parseDateTime(data['rejectionDateTime']),
       cancellationReason: data['cancellationReason'],
       cancellationDateTime: parseDateTime(data['cancellationDateTime']),
+      rejecterName: data['rejecterName'] as String?, 
     );
   }
 }
@@ -147,10 +159,17 @@ class UserDetails {
   final String? name;
   final String? phoneNumber;
   final String? role;
-  UserDetails({this.name, this.phoneNumber, this.role});
+  final String? department; 
+  UserDetails({this.name, this.phoneNumber, this.role, this.department});
+  
   factory UserDetails.fromFirestore(Map<String, dynamic>? data, String defaultId) {
     if (data == null) return UserDetails(name: defaultId);
-    return UserDetails(name: data['name'] ?? defaultId, phoneNumber: data['phoneNumber'], role: data['role']);
+    return UserDetails(
+      name: data['name'] ?? defaultId, // If name is null, use the ID
+      phoneNumber: data['phoneNumber'], 
+      role: data['role'],
+      department: data['departmentName'], 
+    );
   }
 }
 
@@ -180,7 +199,7 @@ Color _statusColor(String status) {
       return kComplete;
     case 'REJECTED':
     case 'CANCELED':
-    case 'CANCELLED':
+    case 'CANCELLED': 
       return kWarning;
     default:
       return Colors.grey;
@@ -209,8 +228,9 @@ String _formatTimeFromObject(DateTime? dt) {
 String _formatComplaintDateTime(dynamic dt) {
   if (dt == null) return 'N/A';
   DateTime date;
-  if (dt is Timestamp) date = dt.toDate();
-  else if (dt is DateTime) date = dt;
+  if (dt is Timestamp) {
+    date = dt.toDate();
+  } else if (dt is DateTime) date = dt;
   else if (dt is String) {
     try {
       date = DateTime.parse(dt);
@@ -242,17 +262,59 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
   @override
   void initState() {
     super.initState();
+    
+    // CRITICAL FIX: Prioritize pre-populated names passed from MyBooking2Page (or the approval logic)
+    final prePopulatedApproverName = widget.booking['approverName'] as String?;
+    final prePopulatedDriverName = widget.booking['assignedDriverName'] as String?;
+    final prePopulatedRejecterName = widget.booking['rejecterName'] as String?;
+    
+    final approvedById = widget.booking['approvedBy'] as String? ?? 'N/A';
+    final assignedDriverId = widget.booking['assignedDriver'] as String? ?? 'N/A';
+    final rejectedById = widget.booking['rejectedBy'] as String? ?? 'N/A';
+
+    // 1. Initialize Approver/Rejecter Details
+    if (prePopulatedApproverName != null && prePopulatedApproverName.isNotEmpty) {
+        _approverDetails = UserDetails(name: prePopulatedApproverName, role: 'N/A');
+    } else if (prePopulatedRejecterName != null && prePopulatedRejecterName.isNotEmpty && widget.booking['status'] == 'REJECTED') {
+        // Use rejecterName if status is REJECTED
+        _approverDetails = UserDetails(name: prePopulatedRejecterName, role: 'N/A');
+    } else {
+        _approverDetails = UserDetails(name: approvedById, role: 'N/A');
+    }
+    
+    // 2. Initialize Driver Details
+    if (prePopulatedDriverName != null && prePopulatedDriverName.isNotEmpty) {
+      _driverDetails = UserDetails(name: prePopulatedDriverName, role: 'N/A');
+    } else {
+      _driverDetails = UserDetails(name: assignedDriverId, role: 'N/A');
+    }
+
     _fetchStatus();
-    _fetchUserDetails();
+    _fetchUserDetails(); // <-- This will attempt to find full UserDetails (phone, role)
   }
 
+  // Fetches Approver Name and Assigned Driver Name using their IDs/UIDs
   Future<void> _fetchUserDetails() async {
+    // Determine if we need an intensive lookup (i.e., if names are still just IDs)
+    bool needsLookup = (_approverDetails == null || _approverDetails!.name == widget.booking['approvedBy'] || _approverDetails!.name == widget.booking['rejectedBy']) || 
+                       (_driverDetails == null || _driverDetails!.name == widget.booking['assignedDriver']);
+
+    if (!needsLookup) {
+         setState(() => _isLoadingUserDetails = false);
+         return;
+    }
+    
     setState(() => _isLoadingUserDetails = true);
     final assignedDriverId = widget.booking['assignedDriver'] as String?;
     final approvedById = widget.booking['approvedBy'] as String?;
+    final rejectedById = widget.booking['rejectedBy'] as String?;
+    
     final ids = <String>{};
     if (assignedDriverId != null && assignedDriverId.trim().isNotEmpty && assignedDriverId.toUpperCase() != 'N/A') ids.add(assignedDriverId.trim());
     if (approvedById != null && approvedById.trim().isNotEmpty && approvedById.toUpperCase() != 'N/A') ids.add(approvedById.trim());
+    // Also include rejecter ID in lookup for role/phone
+    if (rejectedById != null && rejectedById.trim().isNotEmpty && rejectedById.toUpperCase() != 'N/A') ids.add(rejectedById.trim());
+    
     if (ids.isEmpty) {
       setState(() => _isLoadingUserDetails = false);
       return;
@@ -261,17 +323,21 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
       final fetched = <DocumentSnapshot<Map<String, dynamic>>>[];
       for (final id in ids) {
         try {
+          // 1. Try to fetch by Document ID (Staff ID)
           final doc = await FirebaseFirestore.instance.collection('user').doc(id).get();
           if (doc.exists) {
-            fetched.add(doc as DocumentSnapshot<Map<String, dynamic>>);
+            fetched.add(doc);
             continue;
           }
         } catch (_) {}
         try {
+          // 2. Try to fetch by UID (if the ID is an Auth UID)
           final q = await FirebaseFirestore.instance.collection('user').where('uid', isEqualTo: id).limit(1).get();
           if (q.docs.isNotEmpty) fetched.add(q.docs.first as DocumentSnapshot<Map<String, dynamic>>);
         } catch (_) {}
       }
+      
+      // Helper to resolve the correct document among the fetched set
       DocumentSnapshot<Map<String, dynamic>>? resolveDoc(String req) {
         for (final d in fetched) {
           final data = d.data();
@@ -284,18 +350,37 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
 
       UserDetails? driver;
       UserDetails? approver;
+      UserDetails? rejecter;
+      
       if (assignedDriverId != null) driver = UserDetails.fromFirestore(resolveDoc(assignedDriverId)?.data(), assignedDriverId);
       if (approvedById != null) approver = UserDetails.fromFirestore(resolveDoc(approvedById)?.data(), approvedById);
+      if (rejectedById != null) rejecter = UserDetails.fromFirestore(resolveDoc(rejectedById)?.data(), rejectedById);
+
 
       setState(() {
-        _driverDetails = driver;
-        _approverDetails = approver;
+        // Update Approver details: If the initial approverDetails was just an ID, update it with the full user object
+        if(_approverDetails != null && approvedById != null && approver != null && _approverDetails!.name == approvedById) {
+             _approverDetails = approver;
+        } 
+        
+        // Update Driver details: If the initial driverDetails was just an ID, update it with the full user object
+        if(_driverDetails != null && assignedDriverId != null && driver != null && _driverDetails!.name == assignedDriverId) {
+            _driverDetails = driver;
+        }
+        
+        // If status is REJECTED, and rejecter is a valid UserDetails object, prioritize the name
+        if(widget.booking['status'] == 'REJECTED' && rejecter != null && rejecter.name != rejectedById) {
+            // Overwrite approverDetails (which is used in _buildRejectedByInfoRow) with rejecter info for context
+            _approverDetails = rejecter;
+        } else if (widget.booking['status'] == 'REJECTED' && rejectedById != null && rejecter != null) {
+             // If we rely on the pre-populated rejecterName, still update role/phone from lookup
+             _approverDetails = UserDetails(name: _approverDetails?.name, phoneNumber: rejecter.phoneNumber, role: rejecter.role, department: rejecter.department);
+        }
+
         _isLoadingUserDetails = false;
       });
     } catch (e) {
       setState(() {
-        _driverDetails = null;
-        _approverDetails = null;
         _isLoadingUserDetails = false;
       });
     }
@@ -573,11 +658,13 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
     );
   }
 
+  // Builds the Approver Name & Details Row
   Widget _buildApprovedByInfoRow(UserDetails? approverDetails, dynamic approvalDateTime) {
     if (approvalDateTime == null) return const SizedBox.shrink();
-    final approverName = approverDetails?.name ?? 'Approver ID Missing';
+    // This will display the Name if fetched, otherwise the ID (as seen in the image)
+    final approverName = approverDetails?.name ?? 'Approver ID Missing'; 
     final approverPhoneNumber = approverDetails?.phoneNumber;
-    final approverRole = approverDetails?.role ?? 'N/A';
+    
     return Padding(
       padding: const EdgeInsets.only(bottom: 12.0),
       child: Container(
@@ -589,7 +676,8 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
           Row(children: [
             const Icon(Icons.person_pin, size: 18, color: kApprovedColor),
             const SizedBox(width: 8),
-            Expanded(child: Text('Approved By: $approverName (Role: $approverRole)', style: const TextStyle(fontSize: 15, color: kPrimaryDarkColor, fontWeight: FontWeight.w500))),
+            // FIX: Removed (Role: N/A)
+            Expanded(child: Text('Approved By: $approverName ', style: const TextStyle(fontSize: 15, color: kPrimaryDarkColor, fontWeight: FontWeight.w500))),
             if (approverPhoneNumber != null && approverPhoneNumber.isNotEmpty)
               IconButton(
                   icon: const Icon(Icons.phone, size: 20, color: kPrimaryDarkColor),
@@ -610,11 +698,15 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
     );
   }
 
+  // Builds the Assigned Driver Name & Details Row
   Widget _buildDriverInfoRow(UserDetails? driverDetails, String? assignedDriverId) {
-    if (assignedDriverId == null || assignedDriverId.trim().isEmpty || assignedDriverId.toUpperCase() == 'N/A') return const SizedBox.shrink();
-    final driverName = driverDetails?.name ?? assignedDriverId;
+    // Only show if a driver was explicitly assigned (not 'N/A' or 'NO_DRIVER' placeholders)
+    if (assignedDriverId == null || assignedDriverId.trim().isEmpty || assignedDriverId.toUpperCase() == 'N/A' || assignedDriverId.toUpperCase() == 'NO_DRIVER' || assignedDriverId.toUpperCase() == 'NO_DRIVER_REQUIRED') return const SizedBox.shrink();
+    
+    // This will display the Name if fetched, otherwise the ID (as seen in the image)
+    final driverName = driverDetails?.name ?? assignedDriverId; 
     final driverPhoneNumber = driverDetails?.phoneNumber;
-    final driverRole = driverDetails?.role ?? 'N/A';
+    
     return Padding(
       padding: const EdgeInsets.only(bottom: 12.0),
       child: Container(
@@ -626,7 +718,8 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
           Row(children: [
             const Icon(Icons.person, size: 18, color: Colors.blueGrey),
             const SizedBox(width: 8),
-            Expanded(child: Text('Assigned Driver: $driverName (Role: $driverRole)', style: const TextStyle(fontSize: 15, color: kPrimaryDarkColor, fontWeight: FontWeight.w500))),
+            // FIX: Removed (Role: N/A)
+            Expanded(child: Text('Assigned Driver: $driverName ', style: const TextStyle(fontSize: 15, color: kPrimaryDarkColor, fontWeight: FontWeight.w500))),
             if (driverPhoneNumber != null && driverPhoneNumber.isNotEmpty)
               IconButton(
                   icon: const Icon(Icons.phone, size: 20, color: kPrimaryDarkColor),
@@ -641,8 +734,13 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
     );
   }
 
+  // FIX 3: Prioritize rejecterName over rejectedBy ID/UID (and removed role display)
   Widget _buildRejectedByInfoRow(String? rejectedBy, dynamic rejectionDateTime) {
-    if (rejectedBy == null || rejectedBy.trim().isEmpty || rejectedBy.toUpperCase() == 'N/A') return const SizedBox.shrink();
+    final rejecterName = widget.booking['rejecterName'] ?? rejectedBy;
+    if (rejecterName == null || rejecterName.trim().isEmpty || rejecterName.toUpperCase() == 'N/A') return const SizedBox.shrink();
+    
+    final rejecterDetails = _approverDetails; 
+    
     return Padding(
       padding: const EdgeInsets.only(bottom: 12.0),
       child: Container(
@@ -651,7 +749,12 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           const Text('REJECTION DETAILS', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: kWarning)),
           const Divider(height: 12, color: Colors.transparent),
-          Row(children: [const Icon(Icons.person_off, size: 18, color: kWarning), const SizedBox(width: 8), Expanded(child: Text('Rejected by: $rejectedBy', style: const TextStyle(fontSize: 15, color: kWarning, fontWeight: FontWeight.w500)))]),
+          Row(children: [
+            const Icon(Icons.person_off, size: 18, color: kWarning), 
+            const SizedBox(width: 8), 
+            // FIX: Removed (Role: N/A)
+            Expanded(child: Text('Rejected by: $rejecterName', style: const TextStyle(fontSize: 15, color: kWarning, fontWeight: FontWeight.w500)))
+          ]),
           const SizedBox(height: 8),
           Row(children: [const Icon(Icons.access_time_filled, size: 18, color: kWarning), const SizedBox(width: 8), Expanded(child: Text('Date/Time: ${_formatDateTime(rejectionDateTime)}', style: const TextStyle(fontSize: 15, color: kWarning, fontWeight: FontWeight.w500)))]),
         ]),
@@ -688,9 +791,8 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
       if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Error: User/Booking ID missing. Cannot cancel.')));
       return;
     }
-    final userBookingRef = FirebaseFirestore.instance.collection('user').doc(bookingUserId).collection('bookings').doc(bookingId);
     final approvalStatusRef = FirebaseFirestore.instance.collection('approval_status').doc(bookingId);
-    final cancellationData = {'status': 'CANCELED', 'cancellationReason': reason, 'cancellationDateTime': FieldValue.serverTimestamp(), 'cancellationBy': currentUserId};
+    final cancellationData = {'status': 'CANCELLED', 'cancellationReason': reason, 'cancellationDateTime': FieldValue.serverTimestamp(), 'cancellationBy': currentUserId};
     try {
       final batch = FirebaseFirestore.instance.batch();
       // Need to find the correct staff ID for the booking in 'user' collection
@@ -707,12 +809,12 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
       await batch.commit();
 
       // Update local map for immediate view change without full rebuild
-      widget.booking['status'] = 'CANCELED';
+      widget.booking['status'] = 'CANCELLED'; // Use normalized status
       widget.booking['cancellationReason'] = reason;
       widget.booking['cancellationDateTime'] = Timestamp.now();
 
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Booking successfully canceled. Status updated to CANCELED.'), backgroundColor: kComplete));
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Booking successfully canceled. Status updated to CANCELLED.'), backgroundColor: kComplete));
         Navigator.of(context).pop(true); // Pop with result to trigger refresh in MyBooking2Page
       }
     } catch (e) {
@@ -783,13 +885,16 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
                 style: ElevatedButton.styleFrom(backgroundColor: kWarning, padding: const EdgeInsets.symmetric(vertical: 12), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10))))),
       ]);
     } else if ((statusText == 'COMPLETE' || statusText == 'COMPLETED') && alreadySubmitted) {
-      final type = status!.hasComplaint ? 'COMPLAINT' : 'FEEDBACK';
+      final type = status.hasComplaint ? 'COMPLAINT' : 'FEEDBACK';
       return SizedBox(
         width: double.infinity,
         child: ElevatedButton.icon(
           onPressed: () {
-            if (status.hasComplaint) _showComplaintDialog(context);
-            else _showFeedbackDialog(context);
+            if (status.hasComplaint) {
+              _showComplaintDialog(context);
+            } else {
+              _showFeedbackDialog(context);
+            }
           },
           icon: const Icon(Icons.edit_note, color: Colors.white),
           label: Text('View/Update Your $type', style: const TextStyle(color: Colors.white)),
@@ -878,6 +983,22 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
     final String? estimatedKm = booking['estimatedKm'] as String?;
     final String? cancellationReason = booking['cancellationReason'] as String?;
     final cancellationDateTime = booking['cancellationDateTime'];
+    
+    // Use fields from the Booking object for display (which were correctly loaded in Booking.fromFirestore)
+    // FINAL FIX: Read explicit keys from the map
+    final vehicleType = booking['vehicleType'] ?? booking['vehicle'] ?? 'N/A';
+    final vehicleModel = booking['vehicleModel'] ?? booking['model'] ?? 'N/A';
+    final plateNumber = booking['vehiclePlate'] ?? booking['plate'] ?? 'N/A';
+    
+    // Consolidate vehicle info to just Model (Plate Number)
+    String consolidatedVehicleInfo;
+    if (vehicleModel != 'N/A') {
+        // FINAL CONSOLIDATED FORMAT: Vehicle Model (Plate Number)
+        consolidatedVehicleInfo = '$vehicleModel (${plateNumber ?? 'N/A'})';
+    } else {
+        // Fallback: Just the plate number
+        consolidatedVehicleInfo = plateNumber; 
+    }
 
     return Scaffold(
       backgroundColor: kBackgroundColor,
@@ -901,14 +1022,22 @@ class _BookingDetailsPageState extends State<BookingDetailsPage> {
                     if (_isLoadingUserDetails)
                       const Center(child: Padding(padding: EdgeInsets.all(10.0), child: CircularProgressIndicator(color: kPrimaryColor)))
                     else if (showApprovedDetails) ...[
+                      // Displays Approver Name
                       _buildApprovedByInfoRow(_approverDetails, approvalDateTime),
-                      if (assignedDriver.toUpperCase() != 'N/A') _buildDriverInfoRow(_driverDetails, assignedDriver),
+                      // Displays Assigned Driver Name
+                      if (assignedDriver.toUpperCase() != 'N/A' && assignedDriver.toUpperCase() != 'NO_DRIVER_REQUIRED' && assignedDriver.toUpperCase() != 'NO_DRIVER') 
+                          _buildDriverInfoRow(_driverDetails, assignedDriver),
                     ],
+                    // FIX: Uses updated logic to show rejecter name
                     if (showRejectedDetails) _buildRejectedByInfoRow(rejectedBy, rejectionDateTime),
+                    
                     if (showCancellationDetails) _buildCancellationInfoRow(cancellationReason, cancellationDateTime),
+                    
                     _buildInfoRow('Booking ID', booking['id'] ?? 'N/A'),
-                    _buildInfoRow('Vehicle Type', '${booking['vehicle'] ?? 'N/A'} (${booking['model'] ?? 'N/A'})'),
-                    _buildInfoRow('Plate Number', booking['plate'] ?? 'N/A'),
+                    
+                    // FINAL FIX 4: Consolidated Vehicle Model and Plate Number Display
+                    _buildInfoRow('Vehicle Model (Plate Number)', consolidatedVehicleInfo),
+                    
                     _buildInfoRow('Pick-Up Date & Time', _formatDateTime(booking['pickupDate'] ?? booking['pickupDateTime'])),
                     _buildInfoRow('Return Date & Time', _formatDateTime(booking['returnDate'] ?? booking['returnDateTime'])),
                     _buildInfoRow('Number of Pax', (booking['pax'] ?? 0).toString()),
@@ -971,7 +1100,7 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
     _fetchSuperBookings(initialMonth); 
   }
   
-  // FIXED: Improved _fetchSuperBookings to handle Auth UID mapping to Staff Names
+  // FIXED: Fetching Requester Name and Department for Super Calendar
   Future<void> _fetchSuperBookings(DateTime month) async {
     setState(() {
       if (month.month != (_selectedDateSuper?.month ?? -1)) {
@@ -1009,7 +1138,7 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
               fetchFutures.add(
                 FirebaseFirestore.instance
                     .collection('user')
-                    .where('uid', whereIn: chunk) // Search by the UID field as shown in your screenshot
+                    .where('uid', whereIn: chunk) // Search by the UID field
                     .get()
               );
           }
@@ -1031,7 +1160,7 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
         
         // Filter out REJECTED and CANCELED status for Super Calendar as requested.
         if (booking.status == 'REJECTED' || 
-            booking.status == 'CANCELED') { 
+            booking.status == 'CANCELLED') { 
           continue;
         }
 
@@ -1039,12 +1168,12 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
         
         // Map actual name and department from the screenshot fields
         final requesterName = userData?['name'] ?? 'User ID: ${booking.userId}';
-        final requesterDept = userData?['departmentName'] ?? 'N/A';
+        final requesterDept = userData?['departmentName'] ?? 'N/A'; // <-- Fetched Department
         
         final superBooking = SuperBooking(
           booking: booking,
           requesterName: requesterName,
-          requesterDepartment: requesterDept,
+          requesterDepartment: requesterDept, // <-- Set Department
         );
 
         final day = booking.pickupDateTime.day; 
@@ -1068,9 +1197,7 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
     }
   }
 
-  // =========================================================================
   // FIXED: My Bookings Fetching Logic (Now correctly handles Staff No mapping)
-  // =========================================================================
   Future<void> _fetchBookings(DateTime month) async {
     final String currentUserId = _auth.currentUser?.uid ?? ''; 
     
@@ -1155,16 +1282,26 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
     });
   }
 
-  // FIX: Added 'userId', 'assignedDriver', and 'approvedBy' to the map passed to BookingDetailsPage for Feedback/Complaint saving and new info rows
-  void _navigateToBookingDetails(Booking booking) {
-    final bookingMap = {
+  // FIX: Passing the entire Firestore Document data map to BookingDetailsPage 
+  // to ensure all the approved/assigned names are immediately available.
+  void _navigateToBookingDetails(Booking booking) async {
+    
+    // CRITICAL: Fetch the entire raw document data to pass pre-populated names
+    // This assumes the booking ID in the Booking object is correct.
+    final userQuery = await FirebaseFirestore.instance.collection('user').where('uid', isEqualTo: booking.userId).limit(1).get();
+    if (userQuery.docs.isEmpty) return;
+    final staffNoId = userQuery.docs.first.id;
+    final docSnap = await FirebaseFirestore.instance.collection('user').doc(staffNoId).collection('bookings').doc(booking.bookingId).get();
+    
+    // Use the fetched map, or fallback to the already collected data if fetch fails
+    final Map<String, dynamic> rawBookingMap = docSnap.data() ?? {
         'id': booking.bookingId,
-        'userId': booking.userId, // <--- ADDED for Feedback/Complaint saving
-        'vehicle': booking.vehicleType,
+        'userId': booking.userId, 
+        'vehicle': booking.vehicleType, 
         'plate': booking.vehiclePlate,
         'status': booking.status,
-        'pickupDate': booking.pickupDateTime.toIso8601String(), 
-        'returnDate': booking.returnDateTime.toIso8601String(), 
+        'pickupDateTime': booking.pickupDateTime.toIso8601String(), 
+        'returnDateTime': booking.returnDateTime.toIso8601String(), 
         'model': booking.vehicleModel,
         'pax': booking.pax,
         'requireDriver': booking.requireDriver,
@@ -1175,22 +1312,26 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
         'purpose': booking.purpose,
         'uploadedDocName': booking.uploadedDocument,
         'uploadedDocumentBase64': booking.uploadedDocumentBase64, 
-        'assignedDriver': booking.assignedDriver, // <--- ADDED for Details/Feedback/Complaint
+        'assignedDriver': booking.assignedDriver, 
         'approvalDateTime': booking.approvalDateTime, 
-        'approvedBy': booking.approvedBy, // <--- ADDED for Details
+        'approvedBy': booking.approvedBy, 
         'rejectionReason': booking.rejectionReason,
         'rejectedBy': booking.rejectedBy,
         'rejectionDateTime': booking.rejectionDateTime,
-        'cancellationReason': booking.cancellationReason, // ADDED
-        'cancellationDateTime': booking.cancellationDateTime, // ADDED
+        'cancellationReason': booking.cancellationReason, 
+        'cancellationDateTime': booking.cancellationDateTime,
+        'rejecterName': booking.rejecterName, // Ensure rejecterName is passed if in the Booking object
     };
-
+    
+    // Ensure the ID is available for BookingDetailsPage
+    rawBookingMap['id'] = booking.bookingId; 
+    
     Navigator.push(
       context,
-      MaterialPageRoute(builder: (_) => BookingDetailsPage(booking: bookingMap)),
+      MaterialPageRoute(builder: (_) => BookingDetailsPage(booking: rawBookingMap)),
     ).then((result) {
         // Refresh bookings when returning from BookingDetailsPage after a cancellation
-        if (result == true || result == null) { // result == true for cancellation, result == null if just popped.
+        if (result == true || result == null) { 
             if (_pageController.hasClients) {
                 final month = _monthForPage(_pageController.page?.round() ?? 120);
                 _fetchBookings(month).then((_) {
@@ -1451,7 +1592,7 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
         }
 
         final isHoliday = hasBookings && bookingsForDay.any((b) => getStatus(b) == 'HOLIDAY');
-        final isRejectedOrCanceled = hasBookings && bookingsForDay.any((b) => getStatus(b) == 'REJECTED' || getStatus(b) == 'CANCELED'); // Check for CANCELED
+        final isRejectedOrCanceled = hasBookings && bookingsForDay.any((b) => getStatus(b) == 'REJECTED' || getStatus(b) == 'CANCELLED'); // Check for CANCELLED
         final isComplete = hasBookings && bookingsForDay.any((b) => getStatus(b) == 'COMPLETE' || getStatus(b) == 'COMPLETED');
         final isApproved = hasBookings && bookingsForDay.any((b) => getStatus(b) == 'APPROVED' || getStatus(b) == 'ONGOING');
         final isPending = hasBookings && bookingsForDay.any((b) => getStatus(b) == 'PENDING');
@@ -1468,7 +1609,7 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
           textColor = Colors.white;
         } 
         // Prioritize error states
-        else if (isHoliday || isRejectedOrCanceled) { // Includes CANCELED
+        else if (isHoliday || isRejectedOrCanceled) { // Includes CANCELLED
           borderColor = kWarning;
           borderWidth = 2.6;
         } 
@@ -1528,6 +1669,7 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
     );
   }
   
+  // Builds Super Calendar details, now with Requester Name and Department
   Widget _buildSuperCalendarDetails() {
     if (_selectedDateSuper == null) {
       return Container(
@@ -1546,7 +1688,7 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start, // Added for alignment
+        crossAxisAlignment: CrossAxisAlignment.start, 
         children: [
           Text(dateTitle, style: const TextStyle(fontWeight: FontWeight.bold, color: kPrimaryDarkColor, fontSize: 16)),
           const SizedBox(height: 10),
@@ -1576,9 +1718,10 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
                         children: [
                           Text(b.booking.vehiclePlate, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
                           const SizedBox(height: 6),
-                          // CHANGED: Use requesterName and requesterDepartment correctly
+                          // Displays Requester Name
                           Text(b.requesterName, style: const TextStyle(fontWeight: FontWeight.w600, color: kPrimaryDarkColor)), 
                           const SizedBox(height: 4),
+                          // Displays Requester Department
                           Text(b.requesterDepartment, style: const TextStyle(color: Colors.black54, fontSize: 13)), 
                           const SizedBox(height: 6),
                           Text(timeRange, style: const TextStyle(color: Colors.black87)),
@@ -1593,7 +1736,7 @@ class _MyBooking2PageState extends State<MyBooking2Page> {
                   ],
                 ),
               );
-            }).toList()
+            })
           else
             const Text('No bookings for this date', style: TextStyle(color: Colors.black54)),
         ],
