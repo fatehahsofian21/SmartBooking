@@ -1,23 +1,32 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io'; 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:google_maps_flutter/google_maps_flutter.dart';
-import 'package:geolocator/geolocator.dart'; // For getting user location
+import 'package:geolocator/geolocator.dart'; 
 
-// --- Brand Guideline Colors (Refined) ---
+// Imports for Document Picking
+import 'package:image_picker/image_picker.dart'; 
+import 'package:file_picker/file_picker.dart'; 
+import 'package:cloud_firestore/cloud_firestore.dart'; 
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:intl/intl.dart'; 
+
+// Fix Note: We need to import the target screen to navigate directly.
+import 'dashboard2.dart'; 
+import 'profile.dart'; // <--- Ensure this is imported for navigation
+
+// --- Brand Guideline Colors ---
 const Color kPrimaryColor = Color(0xFF007DC5);
 const Color kBackgroundColor = Color(0xFFF5F5F5);
 
 // --- IMPORTANT: REPLACE WITH YOUR API KEY ---
-// WARNING: Replace this placeholder key with your actual Google Maps API Key.
 const String kGoogleMapsApiKey = 'AIzaSyCARTrKnNBreG5gSj6ObaatLEaxZ9a0rek';
 
 class VBookingPage extends StatefulWidget {
-  // --- CHANGE: Add preSelectedPlate parameter to receive plate from Dashboard2Screen ---
   final String? preSelectedPlate;
-
   const VBookingPage({super.key, this.preSelectedPlate});
 
   @override
@@ -25,21 +34,18 @@ class VBookingPage extends StatefulWidget {
 }
 
 class _VBookingPageState extends State<VBookingPage> {
-  // --- CHANGE: Updated vehicle data to match Dashboard2Screen's data for selection ---
   final List<Map<String, String>> _availableVehicles = [
-    // plate, type, model fields are necessary for VBookingPage logic
-    {'plate': 'BNM7729', 'type': 'Car', 'model': 'Toyota Alphard'}, // 7 Seater
-    {'plate': 'VNH6542', 'type': 'Car', 'model': 'Toyota Camry'}, // 5 Seater
-    {'plate': 'WWJ6735', 'type': 'Van', 'model': 'Toyota Hiace'}, // 10 Seater
-    {'plate': 'BRU4484', 'type': 'Van', 'model': 'Nissan Urvan'}, // 14 Seater
-    {'plate': 'ABC4567', 'type': 'Bus', 'model': 'Hino S\'elega'}, // 44 Seater
+    {'plate': 'BNM7729', 'type': 'Car', 'model': 'Toyota Alphard'},
+    {'plate': 'VNH6542', 'type': 'Car', 'model': 'Toyota Camry'}, 
+    {'plate': 'WWJ6735', 'type': 'Van', 'model': 'Toyota Hiace'}, 
+    {'plate': 'BRU4484', 'type': 'Van', 'model': 'Nissan Urvan'}, 
+    {'plate': 'ABC4567', 'type': 'Bus', 'model': 'Hino S\'elega'}, 
   ];
 
-  // --- CHANGE: Updated base capacity to match the max pax in Dashboard2Screen data ---
   final Map<String, int> _baseCapacityByType = const {
-    'Car': 7, // Max pax in car list (Alphard)
-    'Van': 14, // Max pax in van list (Urvan)
-    'Bus': 44, // Max pax in bus list (Hino)
+    'Car': 7, 
+    'Van': 14, 
+    'Bus': 44, 
   };
 
   String? _selectedVehicleType;
@@ -53,8 +59,15 @@ class _VBookingPageState extends State<VBookingPage> {
   bool _sameLocation = false;
   int _pax = 1;
   bool _requireDriver = false;
-  String? _uploadedDocName;
+  
+  // CHANGED: We now store the Base64 string with the type prefix
+  String? _uploadedDocName; 
+  String? _base64DocString; 
   String? _purpose;
+
+  LatLng? _pickupCoords;
+  LatLng? _destinationCoords;
+  String? _estimatedKm; 
 
   String? _selectedVehicleTypeName() {
     if (_selectedVehicleType == null) return null;
@@ -90,16 +103,66 @@ class _VBookingPageState extends State<VBookingPage> {
     }
   }
 
+  Future<void> _calculateDistance() async {
+    if (_pickupCoords == null || _destinationCoords == null) {
+      setState(() => _estimatedKm = null);
+      return;
+    }
+    setState(() => _estimatedKm = 'Calculating...');
+
+    final String origins = '${_pickupCoords!.latitude},${_pickupCoords!.longitude}';
+    final String destinations = '${_destinationCoords!.latitude},${_destinationCoords!.longitude}';
+
+    final url = Uri.parse(
+      'https://maps.googleapis.com/maps/api/distancematrix/json?units=metric&origins=$origins&destinations=$destinations&key=$kGoogleMapsApiKey',
+    );
+
+    try {
+      final response = await http.get(url);
+      if (response.statusCode == 200) {
+        final jsonResp = json.decode(response.body);
+        final status = jsonResp['status'];
+
+        if (status == 'OK') {
+          final elements = jsonResp['rows'][0]['elements'][0];
+          final elementStatus = elements['status'];
+
+          if (elementStatus == 'OK') {
+            final distanceText = elements['distance']['text']; 
+            if (mounted) {
+              setState(() => _estimatedKm = distanceText);
+            }
+          } else {
+            if (mounted) {
+              setState(() => _estimatedKm = 'Distance not available.');
+            }
+          }
+        } else {
+          if (mounted) {
+            setState(() => _estimatedKm = 'Error: $status');
+          }
+        }
+      } else {
+        if (mounted) {
+          setState(() => _estimatedKm = 'HTTP Error: ${response.statusCode}');
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _estimatedKm = 'Network or API error.');
+      }
+    }
+  }
+
   @override
   void initState() {
     super.initState();
     _paxController.text = _pax.toString();
-    // --- CHANGE: Pre-select the vehicle if a plate is passed ---
     if (widget.preSelectedPlate != null) {
       final plateExists = _availableVehicles.any((v) => v['plate'] == widget.preSelectedPlate);
       if (plateExists) {
         _selectedVehicleType = widget.preSelectedPlate;
-        _ensurePaxWithinLimit(); // Ensure pax is within limit for the newly selected vehicle
+        _ensurePaxWithinLimit();
       }
     }
   }
@@ -111,6 +174,289 @@ class _VBookingPageState extends State<VBookingPage> {
     _destinationController.dispose();
     _paxController.dispose();
     super.dispose();
+  }
+
+  // =========================================================================
+  // Document Processing
+  // =========================================================================
+
+  Future<void> _pickAndProcessDocument() async {
+    final source = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Select Document Source'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.camera_alt),
+              title: const Text('Take Picture'),
+              onTap: () => Navigator.of(ctx).pop('camera'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.image),
+              title: const Text('Select from Gallery'),
+              onTap: () => Navigator.of(ctx).pop('gallery'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.file_copy),
+              title: const Text('Select File (PDF/Doc)'),
+              onTap: () => Navigator.of(ctx).pop('file'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (source == null) return; 
+
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => const Center(child: CircularProgressIndicator(color: kPrimaryColor)),
+    );
+    
+    File? file;
+    String? fileName;
+    String fileTypePrefix = ''; // This will store data:image/..., data:application/pdf..., etc.
+
+    try {
+      if (source == 'camera' || source == 'gallery') {
+        final picker = ImagePicker();
+        final XFile? xFile = await picker.pickImage(
+          source: (source == 'camera' ? ImageSource.camera : ImageSource.gallery),
+          imageQuality: 25, 
+          maxWidth: 800,
+        );
+
+        if (xFile != null) {
+          file = File(xFile.path);
+          fileName = xFile.name;
+          // Determine generic image type
+          fileTypePrefix = 'data:image/jpeg;base64,'; 
+        }
+      } else if (source == 'file') {
+        final result = await FilePicker.platform.pickFiles(
+          type: FileType.custom,
+          // Added doc and docx to allowed extensions
+          allowedExtensions: ['pdf', 'jpg', 'png', 'doc', 'docx'], 
+        );
+
+        if (result != null && result.files.single.path != null) {
+          file = File(result.files.single.path!);
+          fileName = result.files.single.name;
+          
+          // Logic to name the format based on extension
+          String ext = result.files.single.extension?.toLowerCase() ?? '';
+          
+          if (ext == 'pdf') {
+            fileTypePrefix = 'data:application/pdf;base64,';
+          } else if (['doc', 'docx'].contains(ext)) {
+            fileTypePrefix = 'data:application/msword;base64,'; // Standard mime for doc
+          } else if (['jpg', 'jpeg', 'png'].contains(ext)) {
+            fileTypePrefix = 'data:image/jpeg;base64,';
+          } else {
+            // Fallback
+            fileTypePrefix = 'data:application/octet-stream;base64,';
+          }
+        }
+      }
+
+      if (file != null) {
+        // CHECK SIZE: Firestore limit is 1MB. 
+        // Base64 increases size by ~33%. Safe limit is around 700KB (0.7MB).
+        final int sizeInBytes = await file.length();
+        final double sizeInMb = sizeInBytes / (1024 * 1024);
+
+        if (sizeInMb > 0.7) { 
+           throw 'File is too large (${sizeInMb.toStringAsFixed(2)} MB). Please use a file smaller than 700KB.';
+        }
+
+        final bytes = await file.readAsBytes();
+        final rawBase64 = base64Encode(bytes);
+        
+        // Combine Prefix + Base64
+        final finalString = '$fileTypePrefix$rawBase64';
+
+        if (!mounted) return;
+        Navigator.of(context).pop(); 
+
+        setState(() {
+          _uploadedDocName = fileName;
+          _base64DocString = finalString; 
+        });
+
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Document "$fileName" attached successfully!'))
+        );
+      } else {
+        if (!mounted) return;
+        Navigator.of(context).pop(); 
+      }
+    } catch (e) {
+      if (!mounted) return;
+      Navigator.of(context).pop(); 
+      print('Pick/Convert Error: ${e.toString()}'); 
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Error: ${e.toString()}'), backgroundColor: Colors.red)
+      );
+      setState(() {
+        _uploadedDocName = null;
+        _base64DocString = null;
+      });
+    }
+  }
+
+  // =========================================================================
+  // FIXED: Profile Fetching Logic (Using 'uid' field to find document)
+  // =========================================================================
+  Future<Map<String, dynamic>> _fetchUserProfile() async {
+    final currentUserId = FirebaseAuth.instance.currentUser?.uid;
+    if (currentUserId == null) {
+      throw Exception('User not logged in or authenticated.');
+    }
+
+    // Since the Document ID is a StaffNo, we query the 'user' collection
+    // to find the document where the 'uid' field matches the current login UID.
+    final querySnapshot = await FirebaseFirestore.instance
+        .collection('user')
+        .where('uid', isEqualTo: currentUserId)
+        .limit(1)
+        .get();
+
+    if (querySnapshot.docs.isNotEmpty) {
+      return querySnapshot.docs.first.data();
+    }
+    return {};
+  }
+
+
+  // =========================================================================
+  // Booking Submission - FIX APPLIED HERE
+  // =========================================================================
+  Future<String> _generateBookingId(DateTime bookingDate) async {
+    final String yearShort = DateFormat('yy').format(bookingDate);
+    final String idPrefix = 'V$yearShort'; 
+    final counterRef = FirebaseFirestore.instance.collection('counters').doc(idPrefix);
+    
+    int currentCount = 0;
+
+    await FirebaseFirestore.instance.runTransaction((transaction) async {
+      final snapshot = await transaction.get(counterRef);
+      if (snapshot.exists) {
+        final data = snapshot.data();
+        if (data != null) {
+           currentCount = (data['count'] ?? 0) as int;
+        }
+      }
+      currentCount++;
+      transaction.set(counterRef, {'count': currentCount}, SetOptions(merge: true));
+    });
+
+    final idSuffix = currentCount.toString().padLeft(6, '0');
+    return '$idPrefix$idSuffix'; 
+  }
+
+  Future<void> _onBookingSubmitted() async {
+    // Show loading
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => const Center(child: CircularProgressIndicator(color: kPrimaryColor)),
+    );
+
+    try {
+      // 1. Fetch user profile to get the Staff No and Name
+      final userProfile = await _fetchUserProfile();
+      final String staffNo = userProfile['noStaff'] ?? 'UnknownStaff';
+      final String fullName = userProfile['name'] ?? 'Unknown User';
+
+      final bookingId = await _generateBookingId(_pickupDateTime!);
+      final vehicle = _availableVehicles.firstWhere(
+          (v) => (v['plate'] ?? '') == _selectedVehicleType,
+          orElse: () => const {},
+      );
+
+      final bookingData = {
+        'bookingId': bookingId,
+        'userId': FirebaseAuth.instance.currentUser?.uid, 
+        'userName': fullName, // FIXED: Added name of user
+        'staffNo': staffNo,    // FIXED: Added staff no in info
+        'vehiclePlate': _selectedVehicleType,
+        'vehicleModel': vehicle['model'],
+        'vehicleType': vehicle['type'],
+        'pickupDateTime': _pickupDateTime!.toIso8601String(),
+        'returnDateTime': _returnDateTime!.toIso8601String(),
+        'pickupLocation': _pickupLocationController.text,
+        'returnLocation': _sameLocation ? _pickupLocationController.text : _returnLocationController.text,
+        'destination': _destinationController.text,
+        'estimatedKm': _estimatedKm, 
+        'pax': _pax,
+        'requireDriver': _requireDriver,
+        'purpose': _purpose,
+        'uploadedDocumentName': _uploadedDocName,
+        'uploadedDocumentBase64': _base64DocString, 
+        'status': 'Pending',
+        'timestamp': FieldValue.serverTimestamp(),
+      };
+
+      // 2. Save booking to user's side (FIXED: Use staffNo as Document ID instead of UID)
+      await FirebaseFirestore.instance
+          .collection('user') 
+          .doc(staffNo) 
+          .collection('bookings') 
+          .doc(bookingId) 
+          .set(bookingData);
+
+      // 3. Save a copy to the approval_status collection
+      await FirebaseFirestore.instance
+          .collection('approval_status') 
+          .doc(bookingId) 
+          .set(bookingData); 
+          
+      if (!mounted) return;
+      Navigator.of(context).pop(); // Pop loading
+
+      showDialog(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: Colors.green.shade100,
+          title: const Text('Booking Submitted'),
+          content: Text('Your booking request has been successfully submitted with ID: $bookingId'),
+          actions: [
+            TextButton(
+              onPressed: () {
+                Navigator.of(ctx).pop(); 
+                Navigator.of(context).pushAndRemoveUntil(
+                  MaterialPageRoute(builder: (_) => const Dashboard2Screen()), 
+                  (route) => false,
+                );
+              },
+              child: const Text('OK', style: TextStyle(color: Colors.green, fontWeight: FontWeight.bold)),
+            ),
+          ],
+        ),
+      );
+    } catch (e) {
+        if (!mounted) return;
+        Navigator.of(context).pop(); 
+        
+        String errorMessage = e.toString();
+        showDialog(
+            context: context,
+            builder: (ctx) => AlertDialog(
+                backgroundColor: Colors.red.shade100,
+                title: const Text('Booking Failed'),
+                content: Text('Error: $errorMessage'),
+                actions: [
+                    TextButton(
+                        onPressed: () => Navigator.of(ctx).pop(),
+                        child: const Text('OK', style: TextStyle(color: Colors.red)),
+                    ),
+                ],
+            ),
+        );
+    }
   }
 
   @override
@@ -125,14 +471,7 @@ class _VBookingPageState extends State<VBookingPage> {
         backgroundColor: kPrimaryColor,
         elevation: 0,
         iconTheme: const IconThemeData(color: Colors.white),
-        title: const Text(
-          'Vehicle Booking',
-          style: TextStyle(
-            fontSize: 20,
-            fontWeight: FontWeight.bold,
-            color: Colors.white,
-          ),
-        ),
+        title: const Text('Vehicle Booking', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: Colors.white)),
       ),
       body: SafeArea(
         child: SingleChildScrollView(
@@ -141,23 +480,14 @@ class _VBookingPageState extends State<VBookingPage> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const SizedBox(height: 6.0),
-              const Text(
-                'Select Vehicle *',
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w700,
-                  color: Colors.black87,
-                ),
-              ),
+              const Text('Select Vehicle *', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
               const SizedBox(height: 12.0),
               DropdownButtonFormField<String>(
-                // Use _selectedVehicleType to show the pre-selected value
                 initialValue: _selectedVehicleType,
                 decoration: InputDecoration(
                   filled: true,
                   fillColor: Colors.white,
                   border: OutlineInputBorder(borderRadius: BorderRadius.circular(10.0)),
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                 ),
                 hint: const Text('Select vehicle'),
                 items: _availableVehicles.map((v) {
@@ -178,16 +508,13 @@ class _VBookingPageState extends State<VBookingPage> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Row(
-                    children: [
-                      const Text('Pax *:', style: TextStyle(fontWeight: FontWeight.w700, color: Colors.black87)),
+                  Row(children: [
+                      const Text('Pax *:', style: TextStyle(fontWeight: FontWeight.w700)),
                       const SizedBox(width: 8),
                       _buildPaxControl(),
-                    ],
-                  ),
-                  Row(
-                    children: [
-                      const Text('Require Driver', style: TextStyle(fontWeight: FontWeight.w700, color: Colors.black87)),
+                  ]),
+                  Row(children: [
+                      const Text('Require Driver', style: TextStyle(fontWeight: FontWeight.w700)),
                       const SizedBox(width: 8),
                       Switch(
                         value: _requireDriver,
@@ -199,28 +526,30 @@ class _VBookingPageState extends State<VBookingPage> {
                         },
                         activeThumbColor: kPrimaryColor,
                       ),
-                    ],
-                  ),
+                  ]),
                 ],
               ),
               const SizedBox(height: 6),
               Text(
-                (typeName == null)
-                    ? 'Select a vehicle to see capacity.'
-                    : 'Max pax for $typeName$withDriverNote: $effMax',
-                style: const TextStyle(fontSize: 12, color: Colors.black54, fontWeight: FontWeight.w500),
+                (typeName == null) ? 'Select a vehicle to see capacity.' : 'Max pax for $typeName$withDriverNote: $effMax',
+                style: const TextStyle(fontSize: 12, color: Colors.black54),
               ),
               const SizedBox(height: 16),
-              const Text('Destination *', style: TextStyle(fontWeight: FontWeight.w700, color: Colors.black87)),
+              const Text('Destination *', style: TextStyle(fontWeight: FontWeight.w700)),
               const SizedBox(height: 8),
               TextField(
                 controller: _destinationController,
                 readOnly: true,
                 onTap: () async {
-                  // Real map picker navigation
                   final loc = await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const MapPickerPage()));
                   if (loc != null && loc is Map<String, dynamic>) {
-                    setState(() => _destinationController.text = loc['address'] ?? '');
+                    setState(() {
+                       _destinationController.text = loc['address'] ?? '';
+                       final lat = loc['lat'] as double?;
+                       final lng = loc['lng'] as double?;
+                       _destinationCoords = (lat != null && lng != null) ? LatLng(lat, lng) : null;
+                       _calculateDistance();
+                    });
                   }
                 },
                 decoration: InputDecoration(
@@ -231,6 +560,20 @@ class _VBookingPageState extends State<VBookingPage> {
                   suffixIcon: const Icon(Icons.map, color: kPrimaryColor),
                 ),
               ),
+              if (_estimatedKm != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8.0),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.route, color: Colors.black54, size: 16),
+                      const SizedBox(width: 4),
+                      Text(
+                        'Est. Distance (Road): $_estimatedKm',
+                        style: const TextStyle(fontSize: 14, color: Colors.black54, fontWeight: FontWeight.w600),
+                      ),
+                    ],
+                  ),
+                ),
               const SizedBox(height: 16),
               Row(
                 children: [
@@ -247,72 +590,46 @@ class _VBookingPageState extends State<VBookingPage> {
                     onChanged: (v) {
                       setState(() {
                         _sameLocation = v ?? false;
-                        if (_sameLocation) {
-                          _returnLocationController.text = _pickupLocationController.text;
-                        }
+                        if (_sameLocation) _returnLocationController.text = _pickupLocationController.text;
                       });
                     },
                   ),
-                  const Text('Return location same as pickup', style: TextStyle(color: Colors.black87)),
+                  const Text('Return location same as pickup'),
                 ],
               ),
               const SizedBox(height: 12),
               _buildPurposeField(isRequired: true),
               const SizedBox(height: 16),
-              const Text('Supported Document (optional)', style: TextStyle(fontWeight: FontWeight.w700, color: Colors.black87)),
+              const Text('Supported Document (optional)', style: TextStyle(fontWeight: FontWeight.w700)),
               const SizedBox(height: 8),
               Row(
                 children: [
                   ElevatedButton.icon(
                     style: ElevatedButton.styleFrom(backgroundColor: kPrimaryColor),
-                    onPressed: () async {
-                      final source = await showModalBottomSheet<String?>(context: context, builder: (ctx) {
-                        return SafeArea(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              ListTile(
-                                leading: const Icon(Icons.insert_drive_file),
-                                title: const Text('Files (PDF)'),
-                                onTap: () => Navigator.of(ctx).pop('files'),
-                              ),
-                              ListTile(
-                                leading: const Icon(Icons.photo_library),
-                                title: const Text('Photos'),
-                                onTap: () => Navigator.of(ctx).pop('photos'),
-                              ),
-                              ListTile(
-                                leading: const Icon(Icons.close),
-                                title: const Text('Cancel'),
-                                onTap: () => Navigator.of(ctx).pop(null),
-                              ),
-                            ],
-                          ),
-                        );
-                      });
-
-                      if (source == 'files') {
-                        final pdf = await showDialog<String?>(context: context, builder: (ctx) {
-                          return SimpleDialog(
-                            title: const Text('Select PDF'),
-                            children: [
-                              SimpleDialogOption(onPressed: () => Navigator.pop(ctx, 'surat_kebenaran.pdf'), child: const Text('surat_kebenaran.pdf')),
-                              SimpleDialogOption(onPressed: () => Navigator.pop(ctx, 'approval_letter.pdf'), child: const Text('approval_letter.pdf')),
-                              SimpleDialogOption(onPressed: () => Navigator.pop(ctx, 'travel_request.pdf'), child: const Text('travel_request.pdf')),
-                              SimpleDialogOption(onPressed: () => Navigator.pop(ctx, null), child: const Text('Cancel')),
-                            ],
-                          );
-                        });
-                        if (pdf != null) setState(() => _uploadedDocName = pdf);
-                      } else if (source == 'photos') {
-                        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please choose a PDF from Files (not photos)')));
-                      }
-                    },
-                    icon: const Icon(Icons.upload_file, color: Colors.white),
-                    label: const Text('Upload Document', style: TextStyle(color: Colors.white)),
+                    onPressed: _pickAndProcessDocument, // Calls the Base64 logic
+                    icon: const Icon(Icons.attach_file, color: Colors.white),
+                    label: const Text('Attach Document', style: TextStyle(color: Colors.white)),
                   ),
                   const SizedBox(width: 12),
-                  if (_uploadedDocName != null) Expanded(child: Text(_uploadedDocName!, style: const TextStyle(color: Colors.black54))),
+                  if (_uploadedDocName != null) 
+                    Expanded(
+                      child: Text(
+                        _uploadedDocName!, 
+                        style: const TextStyle(color: Colors.black54),
+                        overflow: TextOverflow.ellipsis,
+                      )
+                    ),
+                  if (_uploadedDocName != null) 
+                    IconButton( 
+                      icon: const Icon(Icons.clear, color: Colors.red),
+                      onPressed: () {
+                        setState(() {
+                          _uploadedDocName = null;
+                          _base64DocString = null;
+                        });
+                        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Document removed.')));
+                      },
+                    ),
                 ],
               ),
               const SizedBox(height: 22),
@@ -325,76 +642,92 @@ class _VBookingPageState extends State<VBookingPage> {
     );
   }
 
-  Future<void> _onBookingSubmitted() async {
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: Colors.green.shade100,
-        title: const Text('Booking Submitted'),
-        content: const Text('Your booking request has been successfully submitted.'),
-        actions: [
-          TextButton(
-            onPressed: () {
-              // NOTE: Assuming '/myBookingPage' is a defined route or MyBooking2Page
-              Navigator.of(ctx).pop();
-              // Replace with your actual navigation logic after booking
-              // Example: Navigator.push(context, MaterialPageRoute(builder: (_) => const MyBooking2Page()));
-            },
-            child: const Text('OK', style: TextStyle(color: Colors.green, fontWeight: FontWeight.bold)),
-          ),
-        ],
-      ),
-    );
-  }
-
+  // =========================================================================
+  // FIXED: Logic to check Phone (Always) and License (Conditional)
+  // =========================================================================
   Widget _buildSubmitButton() {
     return SizedBox(
       width: double.infinity,
       height: 50.0,
       child: ElevatedButton(
-        style: ElevatedButton.styleFrom(
-          backgroundColor: kPrimaryColor,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(10.0),
-          ),
-        ),
-        onPressed: () {
-          if (_selectedVehicleType == null) {
-            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please select a vehicle')));
+        style: ElevatedButton.styleFrom(backgroundColor: kPrimaryColor, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10.0))),
+        onPressed: () async {
+          // --- Basic Field Validation ---
+          if (_selectedVehicleType == null || _pickupDateTime == null || _destinationCoords == null || _purpose == null || _purpose!.trim().isEmpty) {
+            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please fill all required fields')));
             return;
           }
-          if (_pickupDateTime == null || _returnDateTime == null) {
-            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please select pickup and return date/time')));
-            return;
+          if (_pax > _effectiveMaxPax()) return;
+
+          // --- Profile Requirement Validation ---
+          showDialog(
+              context: context,
+              barrierDismissible: false,
+              builder: (ctx) => const Center(child: CircularProgressIndicator(color: kPrimaryColor)),
+          );
+
+          Map<String, dynamic> userProfile;
+          try {
+              userProfile = await _fetchUserProfile();
+          } catch (e) {
+              if (mounted) Navigator.of(context).pop(); 
+              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Authentication error.'))); 
+              return;
           }
-          if (_purpose == null || _purpose!.trim().isEmpty) {
-            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please enter the purpose of booking')));
-            return;
-          }
-          final effMax = _effectiveMaxPax();
-          if (_pax > effMax) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text('Pax exceeds limit ($effMax). Please reduce pax or change vehicle/driver.')),
-            );
-            return;
-          }
-          if (_pax < 1) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(content: Text('Pax must be at least 1.')),
-            );
-            return;
+          
+          final String? phoneNumber = userProfile['phoneNumber'] as String?;
+          final dynamic licenseExpiry = userProfile['licenseExpiry'];
+          final String? licensePhoto = userProfile['licensePhoto'];
+          
+          if (mounted) Navigator.of(context).pop(); // Dismiss loading
+
+          List<String> missingItems = [];
+
+          // 1. Phone Number is ALWAYS required for every user
+          if (phoneNumber == null || phoneNumber.trim().isEmpty) {
+              missingItems.add("phone number");
+          } 
+          
+          // 2. License Info is ONLY required if 'Require Driver' is OFF (self-drive)
+          if (!_requireDriver) {
+              if (licenseExpiry == null || licensePhoto == null || licensePhoto.trim().isEmpty) {
+                 missingItems.add("license info (expiry & photo)");
+              }
           }
 
+          if (missingItems.isNotEmpty) {
+              String errorMessage = 'Your ${missingItems.join(" and ")} is missing. Please complete your profile to proceed.';
+
+              showDialog(
+                  context: context,
+                  builder: (ctx) => AlertDialog(
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15)),
+                      backgroundColor: Colors.red.shade50,
+                      title: const Text('Profile Incomplete', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.red)),
+                      content: Text(errorMessage),
+                      actions: [
+                          TextButton(
+                              onPressed: () => Navigator.of(ctx).pop(),
+                              child: const Text('Cancel', style: TextStyle(color: Colors.grey)),
+                          ),
+                          ElevatedButton(
+                              style: ElevatedButton.styleFrom(backgroundColor: kPrimaryColor),
+                              onPressed: () {
+                                  Navigator.of(ctx).pop(); 
+                                  Navigator.push(context, MaterialPageRoute(builder: (_) => const ProfileScreen()));
+                              },
+                              child: const Text('Go to Profile', style: TextStyle(color: Colors.white)),
+                          ),
+                      ],
+                  ),
+              );
+              return;
+          }
+          
+          // Proceed to submission only if all profile checks pass
           _onBookingSubmitted();
         },
-        child: const Text(
-          'Submit Booking',
-          style: TextStyle(
-            color: Colors.white,
-            fontSize: 18.0,
-            fontWeight: FontWeight.bold,
-          ),
-        ),
+        child: const Text('Submit Booking', style: TextStyle(color: Colors.white, fontSize: 18.0, fontWeight: FontWeight.bold)),
       ),
     );
   }
@@ -403,7 +736,7 @@ class _VBookingPageState extends State<VBookingPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(label, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: Colors.black87)),
+        Text(label, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
         const SizedBox(height: 8),
         TextField(
           controller: controller,
@@ -411,12 +744,18 @@ class _VBookingPageState extends State<VBookingPage> {
           enabled: enabled,
           onTap: enabled
               ? () async {
-                  // Real map picker navigation
                   final loc = await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const MapPickerPage()));
                   if (loc != null && loc is Map<String, dynamic>) {
                     setState(() {
                       controller.text = loc['address'] ?? '';
-                      if (_sameLocation) _returnLocationController.text = loc['address'] ?? '';
+                      final lat = loc['lat'] as double?;
+                      final lng = loc['lng'] as double?;
+                      
+                      if (controller == _pickupLocationController) {
+                         _pickupCoords = (lat != null && lng != null) ? LatLng(lat, lng) : null;
+                         if (_sameLocation) _returnLocationController.text = loc['address'] ?? '';
+                         _calculateDistance(); 
+                      } 
                     });
                   }
                 }
@@ -435,7 +774,6 @@ class _VBookingPageState extends State<VBookingPage> {
 
   Widget _buildPaxControl() {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
       decoration: BoxDecoration(borderRadius: BorderRadius.circular(8), border: Border.all(color: const Color(0xFFDDDDDD)), color: Colors.white),
       child: Row(
         children: [
@@ -447,7 +785,6 @@ class _VBookingPageState extends State<VBookingPage> {
               });
             },
             icon: const Icon(Icons.remove, color: kPrimaryColor),
-            visualDensity: VisualDensity.compact,
           ),
           SizedBox(
             width: 40,
@@ -456,34 +793,19 @@ class _VBookingPageState extends State<VBookingPage> {
               textAlign: TextAlign.center,
               keyboardType: TextInputType.number,
               inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-              decoration: const InputDecoration(
-                border: InputBorder.none,
-                contentPadding: EdgeInsets.zero,
-              ),
-              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-              onChanged: (value) {
-                setState(() {
-                  _pax = int.tryParse(value) ?? 1;
-                });
-              },
+              onChanged: (value) => setState(() => _pax = int.tryParse(value) ?? 1),
             ),
           ),
           IconButton(
             onPressed: () {
-              final max = _effectiveMaxPax();
-              if (_pax >= max) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text('Max pax reached ($max).')),
-                );
-                return;
-              }
-              setState(() {
-                _pax = _pax + 1;
-                _paxController.text = _pax.toString();
-              });
+               if (_pax < _effectiveMaxPax()) {
+                setState(() {
+                   _pax = _pax + 1;
+                   _paxController.text = _pax.toString();
+                });
+               }
             },
             icon: const Icon(Icons.add, color: kPrimaryColor),
-            visualDensity: VisualDensity.compact,
           ),
         ],
       ),
@@ -496,29 +818,10 @@ class _VBookingPageState extends State<VBookingPage> {
       initialDate: DateTime.now(),
       firstDate: DateTime.now(),
       lastDate: DateTime.now().add(const Duration(days: 365)),
-      builder: (context, child) {
-        return Theme(
-          data: ThemeData.light().copyWith(
-            colorScheme: const ColorScheme.light(primary: kPrimaryColor),
-          ),
-          child: child!,
-        );
-      },
     );
     if (date == null) return;
 
-    final time = await showTimePicker(
-      context: context,
-      initialTime: TimeOfDay.now(),
-      builder: (context, child) {
-        return Theme(
-          data: ThemeData.light().copyWith(
-            colorScheme: const ColorScheme.light(primary: kPrimaryColor),
-          ),
-          child: child!,
-        );
-      },
-    );
+    final time = await showTimePicker(context: context, initialTime: TimeOfDay.now());
     if (time == null) return;
 
     final dt = DateTime(date.year, date.month, date.day, time.hour, time.minute);
@@ -531,27 +834,12 @@ class _VBookingPageState extends State<VBookingPage> {
     });
   }
 
-  String _formatDateTime(DateTime dt) {
-    return '${dt.day}/${dt.month}/${dt.year} ${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
-  }
-
   Widget _buildDateTimeSelection() {
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text('Pick-Up & Return Date & Time *', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: Colors.black87)),
-        const SizedBox(height: 8.0),
-        _buildDateTimePickerField(
-          isPickup: true,
-          dateTime: _pickupDateTime,
-          label: 'Pick-Up Date & Time',
-        ),
+        _buildDateTimePickerField(isPickup: true, dateTime: _pickupDateTime, label: 'Pick-Up Date & Time'),
         const SizedBox(height: 10.0),
-        _buildDateTimePickerField(
-          isPickup: false,
-          dateTime: _returnDateTime,
-          label: 'Return Date & Time',
-        ),
+        _buildDateTimePickerField(isPickup: false, dateTime: _returnDateTime, label: 'Return Date & Time'),
       ],
     );
   }
@@ -562,58 +850,29 @@ class _VBookingPageState extends State<VBookingPage> {
       child: Container(
         padding: const EdgeInsets.symmetric(vertical: 12.0, horizontal: 16.0),
         decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(10.0), border: Border.all(color: const Color(0xFFDDDDDD))),
-        child: Row(
-          children: [
+        child: Row(children: [
             const Icon(Icons.calendar_today, color: kPrimaryColor),
             const SizedBox(width: 12.0),
-            Text(
-              dateTime != null ? _formatDateTime(dateTime) : label,
-              style: TextStyle(color: dateTime != null ? Colors.black87 : Colors.grey.shade600),
-            )
-          ],
-        ),
+            Text(dateTime != null ? DateFormat('dd/MM/yyyy HH:mm').format(dateTime) : label)
+        ]),
       ),
     );
   }
 
   Widget _buildPurposeField({bool isRequired = false}) {
-    final label = isRequired ? 'Purpose of Booking *' : 'Purpose of Booking (optional)';
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          label,
-          style: const TextStyle(
-            fontSize: 14,
-            fontWeight: FontWeight.w700,
-            color: Colors.black87,
-          ),
-        ),
-        const SizedBox(height: 8.0),
-        TextField(
-          maxLines: 3,
-          decoration: InputDecoration(
-            hintText: 'Enter purpose (e.g. official meeting, site visit)',
-            filled: true,
-            fillColor: Colors.white,
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(10.0),
-              borderSide: const BorderSide(color: Color(0xFFDDDDDD)),
-            ),
-          ),
-          onChanged: (value) {
-            setState(() {
-              _purpose = value;
-            });
-          },
-        ),
-      ],
+    return TextField(
+      maxLines: 3,
+      decoration: InputDecoration(
+        hintText: 'Purpose of Booking...',
+        filled: true,
+        fillColor: Colors.white,
+        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10.0)),
+      ),
+      onChanged: (value) => setState(() => _purpose = value),
     );
   }
 }
 
-
-// --- RESTORED Map Picker Page for Google Maps Integration ---
 class MapPickerPage extends StatefulWidget {
   const MapPickerPage({super.key});
 
@@ -631,17 +890,12 @@ class _MapPickerPageState extends State<MapPickerPage> {
   String? _sessionToken;
 
   bool _isLoading = false;
-  String? _errorMessage;
-
-  // State variable for the current location suggestion
-  String? _currentLocationSuggestion;
-
-  static const LatLng _initialCenter = LatLng(3.1576, 101.7122); // Fallback center (Kuala Lumpur, MY)
+  
+  static const LatLng _initialCenter = LatLng(3.1576, 101.7122); 
 
   @override
   void initState() {
     super.initState();
-    // Unique session token for Places Autocomplete/Details
     _sessionToken = DateTime.now().millisecondsSinceEpoch.toString();
   }
 
@@ -658,40 +912,26 @@ class _MapPickerPageState extends State<MapPickerPage> {
     LocationPermission permission;
 
     serviceEnabled = await Geolocator.isLocationServiceEnabled();
-    if (!serviceEnabled && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Location services are disabled.')));
-      return;
-    }
+    if (!serviceEnabled) return;
 
     permission = await Geolocator.checkPermission();
     if (permission == LocationPermission.denied) {
       permission = await Geolocator.requestPermission();
-      if (permission == LocationPermission.denied && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Location permissions were denied.')));
-        return;
-      }
+      if (permission == LocationPermission.denied) return;
     }
 
-    if (permission == LocationPermission.deniedForever && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Location permissions are permanently denied.')));
-      return;
-    }
+    if (permission == LocationPermission.deniedForever) return;
 
     try {
       final Position position = await Geolocator.getCurrentPosition(desiredAccuracy: LocationAccuracy.high);
       final userLocation = LatLng(position.latitude, position.longitude);
-
-      _mapController?.animateCamera(CameraUpdate.newLatLngZoom(userLocation, 16.0));
       
-      // Reverse geocode to get the address and set it as a suggestion
-      await _reverseGeocode(userLocation, updateSearchText: false);
-
+      if (!mounted) return;
+      
+      _mapController?.animateCamera(CameraUpdate.newLatLngZoom(userLocation, 16.0));
+      await _reverseGeocode(userLocation);
     } catch (e) {
-      if (mounted) {
-        // Fallback to initial center if location fails
-        _mapController?.animateCamera(CameraUpdate.newLatLngZoom(_initialCenter, 12.0));
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not get location. Showing default map view. Error: $e')));
-      }
+      // ignore error
     }
   }
 
@@ -700,161 +940,104 @@ class _MapPickerPageState extends State<MapPickerPage> {
       setState(() => _predictions = []);
       return;
     }
-    setState(() {
-      _isLoading = true;
-      _errorMessage = null;
-    });
+    setState(() => _isLoading = true);
+
     try {
-      // Use current map center/marker as location bias for better local results
       final biasLat = _selectedMarker?.position.latitude ?? _initialCenter.latitude;
       final biasLng = _selectedMarker?.position.longitude ?? _initialCenter.longitude;
-      final locationBias = 'circle:20000@$biasLat,$biasLng'; // 20km radius bias
+      final locationBias = 'circle:20000@$biasLat,$biasLng'; 
       
-      // Google Places Autocomplete API call
       final url = Uri.parse(
           'https://maps.googleapis.com/maps/api/place/autocomplete/json?input=${Uri.encodeQueryComponent(input)}&key=$kGoogleMapsApiKey&sessiontoken=$_sessionToken&locationbias=${Uri.encodeQueryComponent(locationBias)}&components=country:MY');
-      final resp = await http.get(url).timeout(const Duration(seconds: 10));
+      
+      final resp = await http.get(url);
       if (resp.statusCode == 200) {
         final jsonResp = json.decode(resp.body) as Map<String, dynamic>;
-        final status = jsonResp['status'] as String?;
-        if (status == 'OK') {
+        if (jsonResp['status'] == 'OK') {
           final preds = (jsonResp['predictions'] as List<dynamic>?) ?? [];
           setState(() {
             _predictions = preds.map((p) {
               final s = p as Map<String, dynamic>;
-              final structured = s['structured_formatting'] as Map<String, dynamic>?;
-              final primary = structured?['main_text'] as String? ?? (s['description'] as String? ?? '');
-              final secondary = structured?['secondary_text'] as String? ?? '';
-              return {'description': s['description'] as String? ?? primary, 'place_id': s['place_id'] as String? ?? '', 'primary': primary, 'secondary': secondary};
+              return {
+                'description': s['description'] as String,
+                'place_id': s['place_id'] as String,
+              };
             }).toList();
-            if (_predictions.isEmpty) _errorMessage = 'No results found.';
           });
-        } else {
-          _errorMessage = jsonResp['error_message'] ?? 'Error fetching places: $status';
         }
-      } else {
-        _errorMessage = 'Server error. Please try again.';
       }
     } catch (e) {
-      _errorMessage = 'Could not connect. Please check your network.';
+      // handle error
     } finally {
-      setState(() => _isLoading = false);
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
   Future<void> _selectPrediction(Map<String, String> pred) async {
     final placeId = pred['place_id'];
-    if (placeId == null || placeId.isEmpty) return;
+    if (placeId == null) return;
     
-    // Invalidate the old session token and generate a new one
+    setState(() {
+      _predictions = [];
+      _searchController.text = pred['description']!;
+      FocusScope.of(context).unfocus();
+    });
+
     final currentSessionToken = _sessionToken;
     _sessionToken = DateTime.now().millisecondsSinceEpoch.toString();
 
-    // Get Place Details
     final url = Uri.parse('https://maps.googleapis.com/maps/api/place/details/json?place_id=$placeId&key=$kGoogleMapsApiKey&sessiontoken=$currentSessionToken');
+    
     try {
       final resp = await http.get(url);
-      if (resp.statusCode != 200) return;
-      final jsonResp = json.decode(resp.body) as Map<String, dynamic>;
-      final result = jsonResp['result'] as Map<String, dynamic>?;
-      if (result == null) return;
-      final geometry = result['geometry'] as Map<String, dynamic>?;
-      final location = geometry?['location'] as Map<String, dynamic>?;
-      final lat = (location?['lat'] as num?)?.toDouble() ?? _initialCenter.latitude;
-      final lng = (location?['lng'] as num?)?.toDouble() ?? _initialCenter.longitude;
-      final formatted = result['formatted_address'] as String? ?? pred['description']!;
-      final pos = LatLng(lat, lng);
+      if (resp.statusCode == 200) {
+        final jsonResp = json.decode(resp.body) as Map<String, dynamic>;
+        final result = jsonResp['result'] as Map<String, dynamic>;
+        final location = result['geometry']['location'];
+        final lat = location['lat'];
+        final lng = location['lng'];
+        final pos = LatLng(lat, lng);
 
-      // Move camera and set marker
-      _mapController?.animateCamera(CameraUpdate.newLatLngZoom(pos, 16));
-      await _reverseGeocode(pos); // Reverse geocode to confirm address and update marker/address state
-      
-      // Update search text and clear predictions
-      setState(() {
-        _searchController.text = formatted;
-        _predictions = [];
-      });
-
-    } catch (e) {
-      if(mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error fetching place details: $e')));
-    }
-  }
-
-  // Reverse geocoding: LatLng -> Address
-  Future<void> _reverseGeocode(LatLng pos, {bool updateSearchText = true}) async {
-    final url = Uri.parse('https://maps.googleapis.com/maps/api/geocode/json?latlng=${pos.latitude},${pos.longitude}&key=$kGoogleMapsApiKey');
-    final resp = await http.get(url);
-    if (resp.statusCode != 200) return;
-    final jsonResp = json.decode(resp.body) as Map<String, dynamic>?;
-    final results = (jsonResp?['results'] as List<dynamic>?) ?? [];
-    if (results.isEmpty) return;
-    final formatted = results.first['formatted_address'] as String? ?? '';
-    setState(() {
-      _selectedMarker = Marker(
-        markerId: const MarkerId('selected'),
-        position: pos,
-        infoWindow: InfoWindow(title: formatted),
-        icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueRed),
-      );
-
-      _selectedAddress = formatted; // Always update the selected address
-      _predictions = [];
-
-      if (updateSearchText) {
-        _searchController.text = formatted;
-        _currentLocationSuggestion = null; // Hide suggestion once a selection is made
-      } else {
-        // This is the initial load from user's current location, set the suggestion text
-        _currentLocationSuggestion = formatted;
+        _mapController?.animateCamera(CameraUpdate.newLatLngZoom(pos, 16));
+        
+        await _reverseGeocode(pos); 
       }
-    });
+    } catch (e) {
+      // handle error
+    }
   }
 
-  Widget _buildBody() {
-    if (_isLoading) return const Center(child: CircularProgressIndicator());
-    if (_errorMessage != null) return Center(child: Padding(padding: const EdgeInsets.all(20.0), child: Text(_errorMessage!, textAlign: TextAlign.center, style: TextStyle(color: Colors.red.shade700))));
-    
-    // Show search predictions if user is typing
-    if (_predictions.isNotEmpty) {
-      return ListView.separated(
-        itemCount: _predictions.length,
-        separatorBuilder: (_, __) => const Divider(height: 1),
-        itemBuilder: (ctx, i) {
-          final p = _predictions[i];
-          return ListTile(
-            leading: const Icon(Icons.location_on_outlined, color: kPrimaryColor),
-            title: Text(p['primary'] ?? p['description'] ?? ''),
-            subtitle: (p['secondary'] != null && (p['secondary'] ?? '').isNotEmpty) ? Text(p['secondary']!) : null,
-            onTap: () => _selectPrediction(p),
-          );
-        },
-      );
+  Future<void> _reverseGeocode(LatLng pos) async {
+    final url = Uri.parse('https://maps.googleapis.com/maps/api/geocode/json?latlng=${pos.latitude},${pos.longitude}&key=$kGoogleMapsApiKey');
+    try {
+      final resp = await http.get(url);
+      if (resp.statusCode == 200) {
+        final jsonResp = json.decode(resp.body);
+        final results = jsonResp['results'] as List;
+        if (results.isNotEmpty) {
+          final address = results.first['formatted_address'];
+          if (!mounted) return;
+          setState(() {
+            _selectedAddress = address;
+            _searchController.text = address; 
+            _selectedMarker = Marker(
+              markerId: const MarkerId('selected'),
+              position: pos,
+              icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueRed),
+            );
+          });
+        }
+      }
+    } catch (e) {
+      // handle error
     }
-    
-    // Default view is the map
-    return GoogleMap(
-      initialCameraPosition: const CameraPosition(target: _initialCenter, zoom: 12),
-      onMapCreated: (GoogleMapController controller) {
-        _mapController = controller;
-        // This automatically detects user location and sets the initial suggestion
-        _getCurrentLocationAndSetMarker(); 
-      },
-      markers: _selectedMarker != null ? {_selectedMarker!} : {},
-      myLocationEnabled: true,
-      myLocationButtonEnabled: true,
-      onTap: (latlng) async {
-        // On map tap, reverse geocode and update marker/address
-        await _reverseGeocode(latlng);
-        _mapController?.animateCamera(CameraUpdate.newLatLngZoom(latlng, 16));
-      },
-    );
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Pick Location', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+        title: const Text('Pick Location', style: TextStyle(color: Colors.white)),
         backgroundColor: kPrimaryColor,
         iconTheme: const IconThemeData(color: Colors.white),
       ),
@@ -864,79 +1047,84 @@ class _MapPickerPageState extends State<MapPickerPage> {
             padding: const EdgeInsets.all(12.0),
             child: TextField(
               controller: _searchController,
-              autofocus: true,
               decoration: InputDecoration(
                 hintText: 'Search places...',
                 filled: true,
                 fillColor: Colors.white,
                 border: OutlineInputBorder(borderRadius: BorderRadius.circular(10.0)),
                 prefixIcon: const Icon(Icons.search),
-                suffixIcon: _searchController.text.isNotEmpty
-                    ? IconButton(
-                        icon: const Icon(Icons.clear),
-                        onPressed: () {
-                          _searchController.clear();
-                          setState(() {
-                            _predictions = [];
-                            _errorMessage = null;
-                            // When cleared, if a marker is present, re-show the location suggestion
-                            if (_selectedAddress != null) {
-                               _currentLocationSuggestion = _selectedAddress;
-                            }
-                          });
-                        },
-                      )
-                    : null,
+                suffixIcon: IconButton(
+                  icon: const Icon(Icons.clear),
+                  onPressed: () {
+                    _searchController.clear();
+                    setState(() => _predictions = []);
+                  },
+                ),
               ),
               onChanged: (v) {
-                // When user starts typing, hide the current location suggestion
-                if (_currentLocationSuggestion != null) {
-                  setState(() {
-                    _currentLocationSuggestion = null;
-                  });
-                }
                 _debounce?.cancel();
-                _debounce = Timer(const Duration(milliseconds: 400), () => _searchPlaces(v));
+                _debounce = Timer(const Duration(milliseconds: 500), () => _searchPlaces(v));
               },
             ),
           ),
-
-          // Current Location Suggestion Widget (only visible on initial load for pickup/return)
-          if (_currentLocationSuggestion != null && _predictions.isEmpty && _searchController.text.isEmpty)
-            Material(
-              elevation: 2,
-              child: ListTile(
-                leading: const Icon(Icons.my_location, color: kPrimaryColor),
-                title: const Text('Use current location', style: TextStyle(fontWeight: FontWeight.bold)),
-                subtitle: Text(_currentLocationSuggestion!, maxLines: 1, overflow: TextOverflow.ellipsis),
-                onTap: () {
-                  // When tapped, populate the search bar and hide the suggestion
-                  setState(() {
-                    _searchController.text = _currentLocationSuggestion!;
-                    _currentLocationSuggestion = null; // Hide the suggestion
-                    // Since _selectedMarker is already set to current location in initState, 
-                    // we just update the text and can select the address.
-                  });
-                },
-              ),
-            ),
-            
-          Expanded(child: _buildBody()),
           
-          // Selection footer
+          Expanded(
+            child: Stack(
+              children: [
+                GoogleMap(
+                  initialCameraPosition: const CameraPosition(target: _initialCenter, zoom: 12),
+                  onMapCreated: (controller) {
+                    _mapController = controller;
+                    _getCurrentLocationAndSetMarker();
+                  },
+                  markers: _selectedMarker != null ? {_selectedMarker!} : {},
+                  myLocationEnabled: true,
+                  myLocationButtonEnabled: true,
+                  onTap: (latlng) async {
+                     setState(() => _predictions = []);
+                     _mapController?.animateCamera(CameraUpdate.newLatLng(latlng));
+                     await _reverseGeocode(latlng);
+                  },
+                ),
+
+                if (_predictions.isNotEmpty)
+                  Container(
+                    color: Colors.white.withOpacity(0.95), 
+                    child: ListView.separated(
+                      itemCount: _predictions.length,
+                      separatorBuilder: (_, __) => const Divider(),
+                      itemBuilder: (ctx, i) {
+                        final p = _predictions[i];
+                        return ListTile(
+                          leading: const Icon(Icons.location_on, color: kPrimaryColor),
+                          title: Text(p['description'] ?? ''),
+                          onTap: () => _selectPrediction(p),
+                        );
+                      },
+                    ),
+                  ),
+                  
+                 if (_isLoading)
+                   const Center(child: CircularProgressIndicator()),
+              ],
+            ),
+          ),
+          
           if (_selectedAddress != null)
             Container(
-              padding: const EdgeInsets.all(12.0),
-              decoration: BoxDecoration(color: Colors.white, boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.1), blurRadius: 8, offset: const Offset(0, -2))]),
+              padding: const EdgeInsets.all(16.0),
+              color: Colors.white,
               child: Row(
                 children: [
-                  const Icon(Icons.location_on, color: kPrimaryColor),
-                  const SizedBox(width: 12),
-                  Expanded(child: Text(_selectedAddress!, maxLines: 2, overflow: TextOverflow.ellipsis)),
-                  const SizedBox(width: 8),
+                  Expanded(child: Text(_selectedAddress!, maxLines: 2)),
+                  const SizedBox(width: 10),
                   ElevatedButton(
                     style: ElevatedButton.styleFrom(backgroundColor: kPrimaryColor),
-                    onPressed: () => Navigator.of(context).pop({'address': _selectedAddress, 'lat': _selectedMarker?.position.latitude, 'lng': _selectedMarker?.position.longitude}),
+                    onPressed: () => Navigator.of(context).pop({
+                      'address': _selectedAddress, 
+                      'lat': _selectedMarker?.position.latitude, 
+                      'lng': _selectedMarker?.position.longitude
+                    }),
                     child: const Text('Select', style: TextStyle(color: Colors.white)),
                   ),
                 ],
